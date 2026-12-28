@@ -1,0 +1,2571 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>🍽️</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #2c1d14;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+
+  #app-root {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    touch-action: none;
+  }
+
+  #game-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+  }
+
+  #game-canvas.dragging {
+    cursor: grabbing;
+  }
+
+  /* Wordless icon-only sound toggle (pure SVG geometry, zero text or numbers) */
+  #sound-toggle {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    border: 3px solid rgba(255, 248, 235, 0.85);
+    background: rgba(68, 42, 26, 0.55);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 10;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+    transition: transform 0.16s ease, background 0.2s ease;
+    touch-action: manipulation;
+  }
+
+  #sound-toggle:active {
+    transform: scale(0.9);
+  }
+
+  #sound-toggle svg {
+    width: 26px;
+    height: 26px;
+    fill: none;
+    stroke: #fff7e8;
+    stroke-width: 2.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  #sound-toggle.muted {
+    background: rgba(120, 52, 42, 0.62);
+  }
+
+  #sound-toggle .mute-slash {
+    display: none;
+    stroke: #ffb3a7;
+  }
+
+  #sound-toggle.muted .sound-waves {
+    opacity: 0.22;
+  }
+
+  #sound-toggle.muted .mute-slash {
+    display: block;
+  }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+<div id="app-root">
+  <canvas id="game-canvas"></canvas>
+  <button id="sound-toggle" type="button">
+    <svg viewBox="0 0 24 24">
+      <path d="M11 5L6 9H3v6h3l5 4V5z" fill="rgba(255,247,232,0.22)"/>
+      <g class="sound-waves">
+        <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+        <path d="M18.5 6a8.5 8.5 0 0 1 0 12"/>
+      </g>
+      <path class="mute-slash" d="M4 4l16 16"/>
+    </svg>
+  </button>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =========================================================================
+     1. QUANTIFIED CORE SPECIFICATION CONSTANTS (核の指示文の数値定義)
+     ========================================================================= */
+  const SPEC = Object.freeze({
+    DISH_STAGES: 3,                 // 料理の3段階 (1:小さい料理, 2:大きい料理, 3:詰まりやすい料理)
+    ACCUMULATION_TYPES: 2,          // 2つの蓄積 (1:積み上がる空皿の山, 2:大きくなるお腹)
+    DISH_CONSUMED_PER_FEED: 1,      // 口へ運ぶたび1品消える
+    PLATES_ADDED_PER_FEED: 1,       // 1品完食ごとに空の皿が1枚積み上がる
+    WATER_CUPS_ON_TABLE: 1,         // テーブル常設のコップの水1個
+    TRAY_SLOTS: 3,                  // カウンター上に並ぶ料理トレイ数 (3皿同時配置で順番選択が可能)
+    STAGE2_UNLOCK_PLATES: 3,        // 3皿完食で第2段階（大きい料理）解放
+    STAGE3_UNLOCK_PLATES: 7,        // 7皿完食で第3段階（のどに詰まりやすい料理）解放
+    MOUTH_EAT_RADIUS: 1.35,         // 口元の寛容な捕食判定半径 (3Dワールド単位)
+    HYDRATED_THRESHOLD: 0.45,       // 詰まりやすい料理をスムーズに飲める水分閾値
+    CHOKE_LOAD_THRESHOLD: 1.0,      // のど詰まり発火閾値
+    COUNTER_TOP_Y: 0.80,            // カウンター天板高さ
+    CHEF_HEAD_TOP_Y: 2.40,          // 店長の背丈（コック帽頂点高さ: 約12皿積層で突破）
+    MAX_COLUMN_TOP_Y: 3.55,         // 1列目タワー上限（突破後は隣列へ追加積層し1列目は店長越え維持）
+    PLATE_STEP_HEIGHT: {
+      small: 0.125,
+      large: 0.150,
+      dry: 0.170
+    },
+    BELLY_GAIN: {
+      small: 0.036,
+      large: 0.064,
+      dry: 0.082
+    }
+  });
+
+  // 排他的到達状態ID
+  const OUTCOME_STATES = Object.freeze({
+    SMOOTH_SWALLOW: 'STATE_SMOOTH_SWALLOW',     // 通常完食・蓄積進行状態
+    TOWER_CROWNED: 'STATE_TOWER_CROWNED',       // 目標成立状態：皿の山が店長の背を越えた祝福状態
+    THROAT_JAMMED: 'STATE_THROAT_JAMMED',       // 目標不成立状態(過負荷破綻・自動補正なし)：のど詰まりロック状態
+    DROP_MISSED: 'STATE_DROP_MISSED',           // 目標不成立状態(空振り落下・自動補正なし)：口元外ドロップ帰還状態
+    JAM_REJECTED: 'STATE_JAM_REJECTED',         // 詰まり中につき料理投入拒否（頬で反発）
+    WATER_CLEARED: 'STATE_WATER_CLEARED'        // 水分補給による詰まり解消・潤い充填状態
+  });
+
+  // 店長の状態ID（連鎖伝播先）
+  const CHEF_STATES = Object.freeze({
+    CALM: 'CHEF_CALM',
+    HURRY: 'CHEF_HURRY',
+    PANIC_WATER: 'CHEF_PANIC_WATER',
+    TOWER_SHOCKED: 'CHEF_TOWER_SHOCKED'
+  });
+
+  /* =========================================================================
+     2. PURE STATE TRANSITION EVALUATOR (入力変数の直接条件評価・動画モック禁止対応)
+     ========================================================================= */
+  function evaluateInteractionTransition(input, snapshot) {
+    const dx = input.dropPos.x - snapshot.mouthPos.x;
+    const dy = input.dropPos.y - snapshot.mouthPos.y;
+    const dz = input.dropPos.z - snapshot.mouthPos.z;
+    const distToMouth = Math.hypot(dx, dy, dz);
+
+    // 水コップ操作（タップまたは口元へのドラッグ）
+    if (input.itemType === 'water') {
+      const isWaterValid = Boolean(input.isDirectTap) || distToMouth <= SPEC.MOUTH_EAT_RADIUS * 1.15;
+      if (!isWaterValid) {
+        return {
+          outcomeId: OUTCOME_STATES.DROP_MISSED,
+          distToMouth,
+          nextThroatLoad: snapshot.throatLoad,
+          nextHydration: snapshot.hydration,
+          nextMouthLocked: snapshot.mouthLocked,
+          platesDelta: 0,
+          bellyDelta: 0,
+          nextTowerTopY: snapshot.plateTowerTopY,
+          nextChefState: snapshot.chefState
+        };
+      }
+      const nextChef = snapshot.plateTowerTopY >= snapshot.chefHeadTopY
+        ? CHEF_STATES.TOWER_SHOCKED
+        : CHEF_STATES.CALM;
+      return {
+        outcomeId: OUTCOME_STATES.WATER_CLEARED,
+        distToMouth,
+        nextThroatLoad: 0.0,
+        nextHydration: 1.0,
+        nextMouthLocked: false,
+        platesDelta: 0,
+        bellyDelta: 0.008,
+        nextTowerTopY: snapshot.plateTowerTopY,
+        nextChefState: nextChef
+      };
+    }
+
+    // 料理ドラッグ時に口元判定圏外で離した場合：自動補正（自動吸引）せず元の皿へ帰還
+    if (distToMouth > SPEC.MOUTH_EAT_RADIUS) {
+      return {
+        outcomeId: OUTCOME_STATES.DROP_MISSED,
+        distToMouth,
+        nextThroatLoad: snapshot.throatLoad,
+        nextHydration: snapshot.hydration,
+        nextMouthLocked: snapshot.mouthLocked,
+        platesDelta: 0,
+        bellyDelta: 0,
+        nextTowerTopY: snapshot.plateTowerTopY,
+        nextChefState: snapshot.chefState
+      };
+    }
+
+    // すでにのど詰まりロック中（mouthLocked === true）に料理を運んだ場合：頬で弾かれ投入不可
+    if (snapshot.mouthLocked) {
+      return {
+        outcomeId: OUTCOME_STATES.JAM_REJECTED,
+        distToMouth,
+        nextThroatLoad: snapshot.throatLoad,
+        nextHydration: snapshot.hydration,
+        nextMouthLocked: true,
+        platesDelta: 0,
+        bellyDelta: 0,
+        nextTowerTopY: snapshot.plateTowerTopY,
+        nextChefState: CHEF_STATES.PANIC_WATER
+      };
+    }
+
+    // 食べる速さ（前回完食からの経過秒数 feedIntervalSec）と料理段階・水分量からのど負荷を算出
+    const interval = Math.max(0.1, Number(input.feedIntervalSec) || 2.5);
+    const rapidPenalty = interval < 1.35 ? (1.35 - interval) * 0.52 : 0.0;
+    const isHydrated = snapshot.hydration >= SPEC.HYDRATED_THRESHOLD;
+
+    let loadDelta = 0;
+    let hydrationCost = 0;
+    if (input.itemType === 'small') {
+      // 小さい料理を挟むと喉が通りやすく負荷が和らぐ
+      loadDelta = (isHydrated ? -0.14 : 0.08) + rapidPenalty * 0.25;
+      hydrationCost = 0.10;
+    } else if (input.itemType === 'large') {
+      // 大きい料理は連続ハイペースで運ぶと詰まり負荷が急上昇する
+      loadDelta = (isHydrated ? 0.20 : 0.38) + rapidPenalty * 1.25;
+      hydrationCost = 0.26;
+    } else if (input.itemType === 'dry') {
+      // 第3段階（詰まりやすい料理）：事前に水を飲んでいればスムーズ、水なしだと過負荷発火
+      loadDelta = isHydrated ? (0.22 + rapidPenalty * 0.35) : (1.04 + rapidPenalty * 0.6);
+      hydrationCost = isHydrated ? 0.55 : 0.25;
+    }
+
+    const nextThroatLoad = Math.max(0, snapshot.throatLoad + loadDelta);
+    const nextHydration = Math.max(0, snapshot.hydration - hydrationCost);
+
+    // 過負荷によるのど詰まり発火（時間経過での自動解除なし・水操作のみ有効）
+    if (nextThroatLoad >= SPEC.CHOKE_LOAD_THRESHOLD) {
+      return {
+        outcomeId: OUTCOME_STATES.THROAT_JAMMED,
+        distToMouth,
+        nextThroatLoad: Math.min(1.4, nextThroatLoad),
+        nextHydration,
+        nextMouthLocked: true,
+        platesDelta: SPEC.PLATES_ADDED_PER_FEED,
+        bellyDelta: SPEC.BELLY_GAIN[input.itemType] * 0.5,
+        nextTowerTopY: snapshot.plateTowerTopY + SPEC.PLATE_STEP_HEIGHT[input.itemType],
+        nextChefState: CHEF_STATES.PANIC_WATER
+      };
+    }
+
+    // スムーズ完食成功：皿の高さとお腹の大きさを蓄積更新
+    const stepH = SPEC.PLATE_STEP_HEIGHT[input.itemType] || 0.13;
+    const nextTowerTopY = snapshot.plateTowerTopY + stepH;
+    const crossedChef = nextTowerTopY >= snapshot.chefHeadTopY;
+    const fastPace = interval < 1.35 || nextThroatLoad >= 0.62;
+
+    return {
+      outcomeId: crossedChef ? OUTCOME_STATES.TOWER_CROWNED : OUTCOME_STATES.SMOOTH_SWALLOW,
+      distToMouth,
+      nextThroatLoad,
+      nextHydration,
+      nextMouthLocked: false,
+      platesDelta: SPEC.PLATES_ADDED_PER_FEED,
+      bellyDelta: SPEC.BELLY_GAIN[input.itemType] || 0.04,
+      nextTowerTopY,
+      nextChefState: crossedChef
+        ? CHEF_STATES.TOWER_SHOCKED
+        : (fastPace ? CHEF_STATES.HURRY : CHEF_STATES.CALM)
+    };
+  }
+
+  /* =========================================================================
+     3. PROCEDURAL WEBAUDIO SYNTHESIZER (外部音声なし・コミカル効果音合成)
+     ========================================================================= */
+  class DinerSoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.master = null;
+      this.muted = false;
+      this.unlocked = false;
+      this.lastMouthCue = 0;
+    }
+
+    unlock() {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!this.ctx) {
+        this.ctx = new AudioCtx();
+        const comp = this.ctx.createDynamicsCompressor();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = this.muted ? 0.0001 : 0.72;
+        comp.connect(this.master);
+        this.master.connect(this.ctx.destination);
+        this.out = comp;
+      }
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      if (!this.unlocked && this.ctx) {
+        try {
+          const b = this.ctx.createBuffer(1, 1, 22050);
+          const s = this.ctx.createBufferSource();
+          s.buffer = b;
+          s.connect(this.ctx.destination);
+          s.start(0);
+          this.unlocked = true;
+        } catch (_) {}
+      }
+    }
+
+    setMuted(flag) {
+      this.muted = Boolean(flag);
+      if (this.master && this.ctx) {
+        this.master.gain.setTargetAtTime(this.muted ? 0.0001 : 0.72, this.ctx.currentTime, 0.03);
+      }
+    }
+
+    tone(freq0, freq1, dur, type = 'sine', gainPeak = 0.16, delay = 0) {
+      if (!this.ctx || !this.out || this.muted) return;
+      const t0 = this.ctx.currentTime + delay;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(30, freq0), t0);
+      if (freq1 && freq1 !== freq0) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq1), t0 + dur);
+      }
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(gainPeak, t0 + Math.min(0.018, dur * 0.25));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(g);
+      g.connect(this.out);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.015);
+    }
+
+    playPickup(itemType) {
+      const base = itemType === 'water' ? 540 : (itemType === 'small' ? 480 : (itemType === 'large' ? 360 : 310));
+      this.tone(base, base * 1.48, 0.11, 'sine', 0.15);
+    }
+
+    playMouthOpenCue() {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastMouthCue < 0.45) return;
+      this.lastMouthCue = now;
+      this.tone(330, 440, 0.12, 'triangle', 0.08);
+    }
+
+    playSwallow(itemType, plateCount) {
+      if (itemType === 'small') {
+        this.tone(520, 780, 0.11, 'sine', 0.17, 0);
+        this.tone(660, 990, 0.10, 'triangle', 0.11, 0.06);
+      } else if (itemType === 'large') {
+        this.tone(240, 340, 0.12, 'triangle', 0.18, 0);
+        this.tone(270, 390, 0.12, 'triangle', 0.17, 0.12);
+        this.tone(420, 680, 0.14, 'sine', 0.16, 0.24);
+      } else {
+        this.tone(300, 460, 0.13, 'triangle', 0.17, 0);
+        this.tone(520, 880, 0.16, 'sine', 0.18, 0.13);
+      }
+      // 空皿がカシャンと積まれる陶器の軽快な音（皿が増えるほど少し音階が上がる）
+      const clinkPitch = Math.min(1760, 820 + plateCount * 36);
+      this.tone(clinkPitch, clinkPitch * 1.18, 0.09, 'sine', 0.13, 0.18);
+      this.tone(clinkPitch * 1.5, clinkPitch * 1.52, 0.07, 'sine', 0.08, 0.20);
+      // お腹がぽよんと膨らむ可愛い弾성音
+      this.tone(145, 225, 0.19, 'sine', 0.15, 0.22);
+    }
+
+    playThroatJam() {
+      // 怖くないコミカルな「むぐぐっ・ぷくーっ」ほっぺ膨らみ音
+      this.tone(260, 175, 0.16, 'triangle', 0.20, 0);
+      this.tone(220, 320, 0.14, 'sine', 0.18, 0.14);
+      this.tone(195, 145, 0.22, 'triangle', 0.19, 0.27);
+    }
+
+    playJamBounce() {
+      this.tone(320, 180, 0.13, 'sine', 0.16, 0);
+      this.tone(240, 150, 0.11, 'triangle', 0.12, 0.07);
+    }
+
+    playWaterHint() {
+      this.tone(740, 1120, 0.10, 'sine', 0.10, 0);
+      this.tone(980, 1380, 0.12, 'sine', 0.10, 0.09);
+    }
+
+    playWaterDrink(wasJammed) {
+      // ゴクゴク…ぷはーっ！
+      const bubbles = [420, 500, 590, 700];
+      bubbles.forEach((f, idx) => {
+        this.tone(f * 0.85, f * 1.32, 0.09, 'sine', 0.16, idx * 0.085);
+      });
+      if (wasJammed) {
+        const relief = [523.25, 659.25, 783.99, 1046.5];
+        relief.forEach((f, idx) => {
+          this.tone(f, f * 1.04, 0.22, 'triangle', 0.14, 0.34 + idx * 0.055);
+        });
+      } else {
+        this.tone(880, 1174.66, 0.18, 'sine', 0.12, 0.34);
+      }
+    }
+
+    playDropMiss() {
+      this.tone(240, 165, 0.09, 'triangle', 0.12, 0);
+    }
+
+    playTowerCrownedFanfare() {
+      const notes = [523.25, 659.25, 783.99, 1046.5, 987.77, 1046.5, 1318.5];
+      const times = [0, 0.09, 0.18, 0.28, 0.42, 0.52, 0.65];
+      notes.forEach((f, i) => {
+        this.tone(f, f * 1.02, 0.26, 'triangle', 0.18, times[i]);
+        this.tone(f * 0.5, f * 0.5, 0.24, 'sine', 0.11, times[i]);
+      });
+    }
+  }
+
+  const sound = new DinerSoundEngine();
+
+  /* =========================================================================
+     4. PROCEDURAL TEXTURES FOR PBR MATERIALS (木目・市松床・壁紙)
+     ========================================================================= */
+  function makeCheckerFloorTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const g = c.getContext('2d');
+    const cells = 8;
+    const s = 512 / cells;
+    for (let y = 0; y < cells; y++) {
+      for (let x = 0; x < cells; x++) {
+        g.fillStyle = (x + y) % 2 === 0 ? '#fff3df' : '#e69b6c';
+        g.fillRect(x * s, y * s, s, s);
+        g.strokeStyle = 'rgba(130, 78, 46, 0.12)';
+        g.lineWidth = 2;
+        g.strokeRect(x * s + 1, y * s + 1, s - 2, s - 2);
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3.5, 3.0);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function makeWoodTexture(baseHex, grainHex) {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 256;
+    const g = c.getContext('2d');
+    g.fillStyle = baseHex;
+    g.fillRect(0, 0, 512, 256);
+    g.strokeStyle = grainHex;
+    for (let i = 0; i < 46; i++) {
+      const y = (i / 46) * 256;
+      g.globalAlpha = 0.08 + (i % 5) * 0.025;
+      g.lineWidth = 2 + (i % 3);
+      g.beginPath();
+      g.moveTo(0, y);
+      g.bezierCurveTo(170, y + Math.sin(i) * 7, 340, y - Math.cos(i) * 7, 512, y);
+      g.stroke();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  /* =========================================================================
+     5. THREE.JS SCENE, PBR ENVIRONMENT, SHADOWS & PERSPECTIVE CAMERA
+     ========================================================================= */
+  const canvas = document.getElementById('game-canvas');
+  const soundBtn = document.getElementById('sound-toggle');
+
+  soundBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    sound.unlock();
+    sound.setMuted(!sound.muted);
+    soundBtn.classList.toggle('muted', sound.muted);
+  });
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    powerPreference: 'high-performance'
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xfff1dc);
+  scene.fog = new THREE.Fog(0xfff1dc, 12, 26);
+
+  // プロシージャルスタジオ環境マップ生成（PBRの艶やかな反射用）
+  function buildStudioEnvironment() {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0xffe9cc);
+
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(14, 24, 16),
+      new THREE.MeshBasicMaterial({ color: 0xfff3e0, side: THREE.BackSide })
+    );
+    envScene.add(dome);
+
+    const panelMat1 = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const panel1 = new THREE.Mesh(new THREE.PlaneGeometry(8, 5), panelMat1);
+    panel1.position.set(-5, 6, 5);
+    panel1.lookAt(0, 0, 0);
+    envScene.add(panel1);
+
+    const panelMat2 = new THREE.MeshBasicMaterial({ color: 0xffd199 });
+    const panel2 = new THREE.Mesh(new THREE.PlaneGeometry(9, 4), panelMat2);
+    panel2.position.set(5, 4, -4);
+    panel2.lookAt(0, 0, 0);
+    envScene.add(panel2);
+
+    const floorBounce = new THREE.Mesh(
+      new THREE.PlaneGeometry(18, 18),
+      new THREE.MeshBasicMaterial({ color: 0xd18c58 })
+    );
+    floorBounce.rotation.x = -Math.PI / 2;
+    floorBounce.position.y = -3;
+    envScene.add(floorBounce);
+
+    const rt = pmrem.fromScene(envScene, 0.04);
+    scene.environment = rt.texture;
+    pmrem.dispose();
+  }
+  buildStudioEnvironment();
+
+  // 透視投影カメラ（操作と進行に応じてドリー・オービット・仰角が動的に変化）
+  const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 50);
+  const cameraRig = {
+    basePos: new THREE.Vector3(0.42, 2.08, 4.35),
+    baseLook: new THREE.Vector3(0.40, 1.32, 0.10),
+    currentPos: new THREE.Vector3(0.42, 2.08, 4.35),
+    currentLook: new THREE.Vector3(0.40, 1.32, 0.10),
+    orbitYaw: 0,
+    orbitPitch: 0,
+    aspectZoom: 1.0
+  };
+
+  // 照明（環境光 + 半球光 + 太陽光シャドウ + 厨房の暖色リムライト）
+  const hemiLight = new THREE.HemisphereLight(0xfff9ee, 0xc98a5b, 0.62);
+  scene.add(hemiLight);
+
+  const ambientLight = new THREE.AmbientLight(0xfff0dd, 0.24);
+  scene.add(ambientLight);
+
+  const sunLight = new THREE.DirectionalLight(0xfff6e5, 1.32);
+  sunLight.position.set(-4.2, 7.4, 5.1);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.width = 2048;
+  sunLight.shadow.mapSize.height = 2048;
+  sunLight.shadow.camera.near = 1.0;
+  sunLight.shadow.camera.far = 20.0;
+  sunLight.shadow.camera.left = -4.6;
+  sunLight.shadow.camera.right = 4.8;
+  sunLight.shadow.camera.top = 5.6;
+  sunLight.shadow.camera.bottom = -2.0;
+  sunLight.shadow.bias = -0.0005;
+  scene.add(sunLight);
+
+  const kitchenLight = new THREE.PointLight(0xffb56b, 0.68, 11);
+  kitchenLight.position.set(1.0, 2.8, -1.5);
+  scene.add(kitchenLight);
+
+  /* =========================================================================
+     6. 3D DINER ENVIRONMENT (床・壁・日差し窓・雲・ペンダント照明・カウンター)
+     ========================================================================= */
+  const worldGroup = new THREE.Group();
+  scene.add(worldGroup);
+
+  const floorTex = makeCheckerFloorTexture();
+  const woodCounterTex = makeWoodTexture('#c9854c', '#7a441f');
+  const woodDarkTex = makeWoodTexture('#8c532b', '#4d2810');
+
+  const floorMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(18, 14),
+    new THREE.MeshStandardMaterial({
+      map: floorTex,
+      roughness: 0.52,
+      metalness: 0.04
+    })
+  );
+  floorMesh.rotation.x = -Math.PI / 2;
+  floorMesh.receiveShadow = true;
+  worldGroup.add(floorMesh);
+
+  // 奥の壁と厨房カウンター開口部
+  const backWallMat = new THREE.MeshStandardMaterial({ color: 0xffe4be, roughness: 0.82, metalness: 0.02 });
+  const wainscotMat = new THREE.MeshStandardMaterial({ map: woodDarkTex, roughness: 0.55, metalness: 0.05 });
+
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(16, 6.5, 0.25), backWallMat);
+  backWall.position.set(0, 3.25, -2.35);
+  backWall.receiveShadow = true;
+  worldGroup.add(backWall);
+
+  const backWainscot = new THREE.Mesh(new THREE.BoxGeometry(16, 1.35, 0.30), wainscotMat);
+  backWainscot.position.set(0, 0.675, -2.30);
+  backWainscot.receiveShadow = true;
+  worldGroup.add(backWainscot);
+
+  // 厨房の飾り棚と銅のフライパン（全て3Dメッシュ・文字看板は一切なし）
+  const shelfMesh = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.10, 0.38), wainscotMat);
+  shelfMesh.position.set(0.7, 2.75, -2.06);
+  shelfMesh.castShadow = true;
+  shelfMesh.receiveShadow = true;
+  worldGroup.add(shelfMesh);
+
+  const copperMat = new THREE.MeshStandardMaterial({ color: 0xd97b43, roughness: 0.28, metalness: 0.78 });
+  [-0.55, 0.35, 1.25].forEach((px, idx) => {
+    const panGroup = new THREE.Group();
+    panGroup.position.set(px, 2.38, -2.12);
+    const panBody = new THREE.Mesh(new THREE.CylinderGeometry(0.20 - idx * 0.02, 0.17 - idx * 0.02, 0.06, 24), copperMat);
+    panBody.rotation.x = Math.PI / 2;
+    panBody.castShadow = true;
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.24, 10), copperMat);
+    handle.position.y = 0.24;
+    panGroup.add(panBody, handle);
+    worldGroup.add(panGroup);
+  });
+
+  // 左側の明るい窓と外を流れる3Dの雲（無操作30秒以上でも世界が生き続ける）
+  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.25, 6.5, 10), backWallMat);
+  leftWall.position.set(-4.3, 3.25, 0.8);
+  leftWall.receiveShadow = true;
+  worldGroup.add(leftWall);
+
+  const skyBackdrop = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.4, 2.2),
+    new THREE.MeshBasicMaterial({ color: 0x9be2ff })
+  );
+  skyBackdrop.position.set(-4.15, 2.35, 0.15);
+  skyBackdrop.rotation.y = Math.PI / 2;
+  worldGroup.add(skyBackdrop);
+
+  const windowClouds = [];
+  const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  for (let i = 0; i < 3; i++) {
+    const cg = new THREE.Group();
+    const p1 = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 12), cloudMat);
+    const p2 = new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 12), cloudMat);
+    const p3 = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), cloudMat);
+    p2.position.set(0, -0.04, 0.18);
+    p3.position.set(0, -0.04, -0.18);
+    cg.add(p1, p2, p3);
+    cg.position.set(-4.10, 2.15 + (i % 2) * 0.35, -0.9 + i * 0.95);
+    cg.scale.set(0.35, 0.8, 1.0);
+    worldGroup.add(cg);
+    windowClouds.push({ mesh: cg, speed: 0.14 + i * 0.04 });
+  }
+
+  // 窓枠メッシュ
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0xfff8ec, roughness: 0.4 });
+  const frameTop = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 3.5), frameMat);
+  frameTop.position.set(-4.12, 3.45, 0.15);
+  const frameBot = frameTop.clone();
+  frameBot.position.y = 1.25;
+  const frameMid = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.2, 0.10), frameMat);
+  frameMid.position.set(-4.12, 2.35, 0.15);
+  worldGroup.add(frameTop, frameBot, frameMid);
+
+  // 揺れるペンダントランプ2灯
+  const pendantLamps = [];
+  const shadeMat = new THREE.MeshStandardMaterial({
+    color: 0xff9f43,
+    roughness: 0.35,
+    metalness: 0.15,
+    emissive: 0xffaa44,
+    emissiveIntensity: 0.18
+  });
+  [-0.5, 1.35].forEach((lx, i) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(lx, 4.3, 0.35);
+    const cord = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.014, 0.014, 1.15, 8),
+      new THREE.MeshStandardMaterial({ color: 0x4a3525, roughness: 0.7 })
+    );
+    cord.position.y = -0.57;
+    const shade = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.24, 24, 1, true), shadeMat);
+    shade.position.y = -1.16;
+    const bulb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfff7d6 })
+    );
+    bulb.position.y = -1.22;
+    pivot.add(cord, shade, bulb);
+    worldGroup.add(pivot);
+    pendantLamps.push({ pivot, phase: i * 1.7 });
+  });
+
+  // 食堂の木製カウンターテーブル（お客さんの膨らむお腹を隠さないよう x = -0.56 から右へ配置）
+  const counterGroup = new THREE.Group();
+  worldGroup.add(counterGroup);
+
+  const counterTopMat = new THREE.MeshStandardMaterial({
+    map: woodCounterTex,
+    roughness: 0.34,
+    metalness: 0.05
+  });
+  const counterTop = new THREE.Mesh(new THREE.BoxGeometry(3.08, 0.12, 1.24), counterTopMat);
+  counterTop.position.set(0.96, SPEC.COUNTER_TOP_Y - 0.06, 0.44);
+  counterTop.castShadow = true;
+  counterTop.receiveShadow = true;
+  counterGroup.add(counterTop);
+
+  // カウンター角の丸み縁取り
+  const frontTrim = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 3.08, 16), counterTopMat);
+  frontTrim.rotation.z = Math.PI / 2;
+  frontTrim.position.set(0.96, SPEC.COUNTER_TOP_Y - 0.06, 1.06);
+  frontTrim.castShadow = true;
+  counterGroup.add(frontTrim);
+
+  const counterBase = new THREE.Mesh(
+    new THREE.BoxGeometry(2.92, 0.68, 1.06),
+    new THREE.MeshStandardMaterial({ color: 0xf4dec0, roughness: 0.68 })
+  );
+  counterBase.position.set(0.96, 0.34, 0.44);
+  counterBase.castShadow = true;
+  counterBase.receiveShadow = true;
+  counterGroup.add(counterBase);
+
+  // 空皿タワーの専用コースター台座（店長のすぐ横 x = 2.04, z = -0.02）
+  const stackPadPos = new THREE.Vector3(2.04, SPEC.COUNTER_TOP_Y, -0.02);
+  const stackPad = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.40, 0.43, 0.03, 32),
+    new THREE.MeshStandardMaterial({ color: 0x9e5a2b, roughness: 0.45, metalness: 0.1 })
+  );
+  stackPad.position.set(stackPadPos.x, SPEC.COUNTER_TOP_Y + 0.015, stackPadPos.z);
+  stackPad.receiveShadow = true;
+  counterGroup.add(stackPad);
+
+  // 店長の背丈（y = 2.40）を視覚的に比較しやすい真鍮のベル付き身長ポール（文字・目盛り数字なし）
+  const heightPoleGroup = new THREE.Group();
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xf5c249, roughness: 0.24, metalness: 0.82 });
+  const poleRod = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, SPEC.CHEF_HEAD_TOP_Y - SPEC.COUNTER_TOP_Y, 14), brassMat);
+  poleRod.position.set(1.58, (SPEC.CHEF_HEAD_TOP_Y + SPEC.COUNTER_TOP_Y) * 0.5, -0.34);
+  poleRod.castShadow = true;
+  const bellArm = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.36, 12), brassMat);
+  bellArm.rotation.z = Math.PI / 2;
+  bellArm.position.set(1.74, SPEC.CHEF_HEAD_TOP_Y, -0.34);
+  const topStarBell = new THREE.Mesh(new THREE.SphereGeometry(0.085, 20, 16), brassMat);
+  topStarBell.position.set(1.90, SPEC.CHEF_HEAD_TOP_Y, -0.34);
+  topStarBell.castShadow = true;
+  heightPoleGroup.add(poleRod, bellArm, topStarBell);
+  worldGroup.add(heightPoleGroup);
+
+  /* =========================================================================
+     7. EATER CHARACTER (お客さん：膨らむお腹・ぷっくり頬・大きな口・コミカルな手)
+     ========================================================================= */
+  const eater = {
+    root: new THREE.Group(),
+    bellyMesh: null,
+    headGroup: null,
+    jawGroup: null,
+    mouthInterior: null,
+    cheekL: null,
+    cheekR: null,
+    eyeOpenL: null,
+    eyeOpenR: null,
+    eyeHappyL: null,
+    eyeHappyR: null,
+    eyeJamL: null,
+    eyeJamR: null,
+    armL: null,
+    armR: null,
+    thoughtBubble: null,
+    mouthRing: null,
+    mouthWorldPos: new THREE.Vector3(-1.02, 1.38, 0.68),
+    bellyLevel: 0,       // 蓄積②：食べた料理で連続増加するお腹サイズ
+    bellyBump: 0,
+    mouthOpen: 0.15,
+    targetMouthOpen: 0.15,
+    chewTimer: 0,
+    missTiltTimer: 0,
+    celebrateTimer: 0,
+    blinkTimer: 2.2,
+    isBlinking: false
+  };
+
+  function buildEaterCharacter() {
+    // カウンター左前の丸椅子に座り、カメラと料理の両方へ3/4正面を向く（お腹が100%見える配置）
+    const stoolGroup = new THREE.Group();
+    stoolGroup.position.set(-1.32, 0, 0.56);
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd8dee6, roughness: 0.22, metalness: 0.85 });
+    const cushionMat = new THREE.MeshStandardMaterial({ color: 0xe04f3e, roughness: 0.42, metalness: 0.05 });
+    const stoolBase = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.05, 24), chromeMat);
+    stoolBase.position.y = 0.025;
+    stoolBase.receiveShadow = true;
+    const stoolLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.52, 16), chromeMat);
+    stoolLeg.position.y = 0.28;
+    stoolLeg.castShadow = true;
+    const stoolSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.30, 0.11, 28), cushionMat);
+    stoolSeat.position.y = 0.56;
+    stoolSeat.castShadow = true;
+    stoolSeat.receiveShadow = true;
+    stoolGroup.add(stoolBase, stoolLeg, stoolSeat);
+    worldGroup.add(stoolGroup);
+
+    eater.root.position.set(-1.32, 0.61, 0.56);
+    eater.root.rotation.y = 0.82;
+    worldGroup.add(eater.root);
+
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xffd5b5, roughness: 0.52, metalness: 0.02 });
+    const shirtMat = new THREE.MeshStandardMaterial({ color: 0xffb84d, roughness: 0.62, metalness: 0.03 });
+    const bellyShirtMat = new THREE.MeshStandardMaterial({ color: 0xffe082, roughness: 0.52, metalness: 0.04 });
+    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x4b7bec, roughness: 0.68 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x4a2f20, roughness: 0.65 });
+    const cheekMat = new THREE.MeshStandardMaterial({
+      color: 0xff7b89,
+      roughness: 0.42,
+      emissive: 0xff4d6d,
+      emissiveIntensity: 0.10
+    });
+
+    // ちょこんと座った両足
+    [-0.14, 0.14].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, 0.34, 16), pantsMat);
+      leg.position.set(lx, -0.06, 0.18);
+      leg.rotation.x = Math.PI / 3;
+      leg.castShadow = true;
+      const shoe = new THREE.Mesh(new THREE.SphereGeometry(0.10, 16, 12), cushionMat);
+      shoe.scale.set(1.0, 0.72, 1.35);
+      shoe.position.set(lx, -0.19, 0.33);
+      shoe.castShadow = true;
+      eater.root.add(leg, shoe);
+    });
+
+    // 胴体ベース
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.28, 24, 20), shirtMat);
+    torso.scale.set(1.02, 1.22, 0.94);
+    torso.position.set(0, 0.32, 0);
+    torso.castShadow = true;
+    torso.receiveShadow = true;
+    eater.root.add(torso);
+
+    // 蓄積②：食べるたびに丸く大きくなる3Dお腹メッシュ（愛嬌のあるまんまる風船型）
+    eater.bellyMesh = new THREE.Mesh(new THREE.SphereGeometry(0.26, 28, 24), bellyShirtMat);
+    eater.bellyMesh.position.set(0, 0.27, 0.13);
+    eater.bellyMesh.castShadow = true;
+    eater.bellyMesh.receiveShadow = true;
+    eater.root.add(eater.bellyMesh);
+
+    // 両腕（詰まった時の胸トントン・背越え達成時のお腹ぽんぽんアニメーション）
+    function makeArm(side) {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.27, 0.48, 0.04);
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.058, 0.28, 14), shirtMat);
+      upper.position.set(side * 0.06, -0.12, 0.08);
+      upper.rotation.z = side * 0.35;
+      upper.rotation.x = -0.45;
+      upper.castShadow = true;
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 14), skinMat);
+      hand.position.set(side * 0.10, -0.24, 0.19);
+      hand.castShadow = true;
+      pivot.add(upper, hand);
+      eater.root.add(pivot);
+      return pivot;
+    }
+    eater.armL = makeArm(-1);
+    eater.armR = makeArm(1);
+
+    // 頭部・表情パーツ
+    eater.headGroup = new THREE.Group();
+    eater.headGroup.position.set(0, 0.78, 0.04);
+    eater.root.add(eater.headGroup);
+
+    const headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.27, 28, 24), skinMat);
+    headSphere.scale.set(1.04, 0.98, 1.0);
+    headSphere.castShadow = true;
+    headSphere.receiveShadow = true;
+    eater.headGroup.add(headSphere);
+
+    // 丸みのある髪の毛メッシュ
+    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.282, 24, 18, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
+    hairCap.rotation.x = -0.22;
+    hairCap.position.y = 0.02;
+    hairCap.castShadow = true;
+    const hairTuft = new THREE.Mesh(new THREE.SphereGeometry(0.09, 14, 12), hairMat);
+    hairTuft.scale.set(0.7, 1.3, 0.7);
+    hairTuft.position.set(0, 0.29, 0.06);
+    hairTuft.rotation.x = 0.35;
+    eater.headGroup.add(hairCap, hairTuft);
+
+    // ぷっくり膨らむ両頬球体（のど詰まり時に風船のように大きく膨らむ）
+    eater.cheekL = new THREE.Mesh(new THREE.SphereGeometry(0.095, 20, 16), cheekMat);
+    eater.cheekL.position.set(-0.18, -0.04, 0.19);
+    eater.cheekR = new THREE.Mesh(new THREE.SphereGeometry(0.095, 20, 16), cheekMat);
+    eater.cheekR.position.set(0.18, -0.04, 0.19);
+    eater.headGroup.add(eater.cheekL, eater.cheekR);
+
+    // 目（通常目・にっこり目・詰まり時の白黒まんまる目）
+    const darkEyeMat = new THREE.MeshStandardMaterial({ color: 0x24160e, roughness: 0.18 });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    function buildEyeCluster(side) {
+      const ex = side * 0.105;
+      const ey = 0.055;
+      const ez = 0.238;
+
+      const openG = new THREE.Group();
+      openG.position.set(ex, ey, ez);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.036, 14, 12), darkEyeMat);
+      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 8), whiteMat);
+      glint.position.set(-0.012, 0.014, 0.028);
+      openG.add(pupil, glint);
+      eater.headGroup.add(openG);
+
+      const happyArc = new THREE.Mesh(
+        new THREE.TorusGeometry(0.040, 0.011, 8, 16, Math.PI),
+        darkEyeMat
+      );
+      happyArc.position.set(ex, ey - 0.01, ez + 0.01);
+      happyArc.visible = false;
+      eater.headGroup.add(happyArc);
+
+      const jamG = new THREE.Group();
+      jamG.position.set(ex, ey + 0.01, ez + 0.01);
+      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.052, 16, 12), whiteMat);
+      sclera.scale.set(1, 1, 0.55);
+      const tinyPupil = new THREE.Mesh(new THREE.SphereGeometry(0.020, 10, 10), darkEyeMat);
+      tinyPupil.position.z = 0.026;
+      jamG.add(sclera, tinyPupil);
+      jamG.visible = false;
+      eater.headGroup.add(jamG);
+
+      return { openG, happyArc, jamG };
+    }
+    const leftEyes = buildEyeCluster(-1);
+    const rightEyes = buildEyeCluster(1);
+    eater.eyeOpenL = leftEyes.openG;
+    eater.eyeOpenR = rightEyes.openG;
+    eater.eyeHappyL = leftEyes.happyArc;
+    eater.eyeHappyR = rightEyes.happyArc;
+    eater.eyeJamL = leftEyes.jamG;
+    eater.eyeJamR = rightEyes.jamG;
+
+    // 大きく開く立体口と顎
+    const mouthCavMat = new THREE.MeshStandardMaterial({ color: 0x7d1e2d, roughness: 0.7 });
+    const tongueMat = new THREE.MeshStandardMaterial({ color: 0xff7b8a, roughness: 0.5 });
+    eater.mouthInterior = new THREE.Group();
+    eater.mouthInterior.position.set(0, -0.085, 0.232);
+    const cavity = new THREE.Mesh(new THREE.SphereGeometry(0.085, 18, 14), mouthCavMat);
+    cavity.scale.set(1.15, 0.95, 0.55);
+    const tongue = new THREE.Mesh(new THREE.SphereGeometry(0.052, 14, 10), tongueMat);
+    tongue.position.set(0, -0.032, 0.02);
+    tongue.scale.set(1.1, 0.55, 0.8);
+    eater.mouthInterior.add(cavity, tongue);
+    eater.headGroup.add(eater.mouthInterior);
+
+    eater.jawGroup = new THREE.Mesh(new THREE.SphereGeometry(0.09, 16, 12), skinMat);
+    eater.jawGroup.scale.set(1.2, 0.45, 0.7);
+    eater.jawGroup.position.set(0, -0.14, 0.21);
+    eater.headGroup.add(eater.jawGroup);
+
+    // 口元のガイド光リング（料理を近づけた時に光って「ここへ運べば食べられる」と非言語で伝える）
+    eater.mouthRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.22, 0.018, 12, 32),
+      new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.0 })
+    );
+    eater.mouthRing.position.set(0, -0.085, 0.30);
+    eater.headGroup.add(eater.mouthRing);
+
+    // のど詰まり時に頭上に出る非言語の「3D水滴吹き出し」
+    eater.thoughtBubble = new THREE.Group();
+    eater.thoughtBubble.position.set(0.08, 0.54, 0.12);
+    const bubbleCloudMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.3,
+      transparent: true,
+      opacity: 0.95
+    });
+    const bMain = new THREE.Mesh(new THREE.SphereGeometry(0.18, 20, 16), bubbleCloudMat);
+    bMain.scale.set(1.15, 0.95, 0.6);
+    const bDot1 = new THREE.Mesh(new THREE.SphereGeometry(0.048, 12, 10), bubbleCloudMat);
+    bDot1.position.set(-0.06, -0.20, 0);
+    const bDot2 = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), bubbleCloudMat);
+    bDot2.position.set(-0.09, -0.28, 0);
+
+    // 吹き出しの中の水滴3Dメッシュ
+    const dropMat = new THREE.MeshPhysicalMaterial({
+      color: 0x2bc4ff,
+      roughness: 0.12,
+      metalness: 0.05,
+      clearcoat: 1.0
+    });
+    const dropGroup = new THREE.Group();
+    dropGroup.position.z = 0.09;
+    const dropBall = new THREE.Mesh(new THREE.SphereGeometry(0.068, 16, 14), dropMat);
+    dropBall.position.y = -0.025;
+    const dropTip = new THREE.Mesh(new THREE.ConeGeometry(0.064, 0.11, 16), dropMat);
+    dropTip.position.y = 0.045;
+    dropGroup.add(dropBall, dropTip);
+
+    eater.thoughtBubble.add(bMain, bDot1, bDot2, dropGroup);
+    eater.thoughtBubble.visible = false;
+    eater.headGroup.add(eater.thoughtBubble);
+  }
+  buildEaterCharacter();
+
+  /* =========================================================================
+     8. CHEF / MANAGER CHARACTER (店長：慌て方の段階変化とコック帽頂点 y = 2.40)
+     ========================================================================= */
+  const chef = {
+    root: new THREE.Group(),
+    bodyGroup: null,
+    headGroup: null,
+    hatGroup: null,
+    armL: null,
+    armR: null,
+    browL: null,
+    browR: null,
+    mouthMesh: null,
+    sweatDrops: [],
+    state: CHEF_STATES.CALM,
+    serveAnim: 0
+  };
+
+  function buildChefCharacter() {
+    chef.root.position.set(0.95, 0, -0.62);
+    worldGroup.add(chef.root);
+
+    const coatMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 });
+    const apronMat = new THREE.MeshStandardMaterial({ color: 0xd9483b, roughness: 0.60 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xffcfa8, roughness: 0.52 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x2f1d14, roughness: 0.45 });
+    const scarfMat = new THREE.MeshStandardMaterial({ color: 0xf7b731, roughness: 0.5 });
+
+    // 脚
+    [-0.14, 0.14].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.075, 0.78, 14), darkMat);
+      leg.position.set(lx, 0.39, 0);
+      leg.castShadow = true;
+      chef.root.add(leg);
+    });
+
+    chef.bodyGroup = new THREE.Group();
+    chef.bodyGroup.position.set(0, 0.78, 0);
+    chef.root.add(chef.bodyGroup);
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.27, 0.68, 22), coatMat);
+    torso.position.y = 0.34;
+    torso.castShadow = true;
+    torso.receiveShadow = true;
+    const apron = new THREE.Mesh(new THREE.CylinderGeometry(0.256, 0.276, 0.52, 22, 1, false, -Math.PI * 0.42, Math.PI * 0.84), apronMat);
+    apron.position.y = 0.28;
+    const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.042, 10, 20), scarfMat);
+    scarf.rotation.x = Math.PI / 2;
+    scarf.position.y = 0.66;
+    chef.bodyGroup.add(torso, apron, scarf);
+
+    function makeChefArm(side) {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.28, 0.58, 0.02);
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.058, 0.36, 14), coatMat);
+      sleeve.position.set(side * 0.07, -0.16, 0.06);
+      sleeve.rotation.z = side * 0.25;
+      sleeve.castShadow = true;
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.072, 14, 12), skinMat);
+      hand.position.set(side * 0.11, -0.34, 0.11);
+      hand.castShadow = true;
+      pivot.add(sleeve, hand);
+      chef.bodyGroup.add(pivot);
+      return pivot;
+    }
+    chef.armL = makeChefArm(-1);
+    chef.armR = makeChefArm(1);
+
+    // 頭（0.78 + 0.88 = 1.66中心）
+    chef.headGroup = new THREE.Group();
+    chef.headGroup.position.set(0, 0.88, 0.02);
+    chef.bodyGroup.add(chef.headGroup);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.23, 24, 20), skinMat);
+    head.castShadow = true;
+    chef.headGroup.add(head);
+
+    // 鼻と口ひげと表情豊かな眉毛・口
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.048, 14, 12), skinMat);
+    nose.position.set(0, -0.01, 0.22);
+    chef.headGroup.add(nose);
+
+    [-1, 1].forEach((s) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.030, 12, 10), darkMat);
+      eye.position.set(s * 0.085, 0.045, 0.205);
+      chef.headGroup.add(eye);
+
+      const stache = new THREE.Mesh(new THREE.SphereGeometry(0.062, 14, 10), darkMat);
+      stache.scale.set(1.3, 0.52, 0.65);
+      stache.position.set(s * 0.058, -0.068, 0.205);
+      stache.rotation.z = -s * 0.22;
+      chef.headGroup.add(stache);
+    });
+
+    chef.browL = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.022, 0.025), darkMat);
+    chef.browL.position.set(-0.088, 0.11, 0.205);
+    chef.browR = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.022, 0.025), darkMat);
+    chef.browR.position.set(0.088, 0.11, 0.205);
+    chef.headGroup.add(chef.browL, chef.browR);
+
+    chef.mouthMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.045, 14, 12),
+      new THREE.MeshStandardMaterial({ color: 0x7d1e2d, roughness: 0.6 })
+    );
+    chef.mouthMesh.position.set(0, -0.125, 0.195);
+    chef.mouthMesh.scale.set(1.0, 0.45, 0.5);
+    chef.headGroup.add(chef.mouthMesh);
+
+    // 高いコック帽（頂点がワールド座標 y = 2.40m になるよう設計）
+    // bodyGroup.y(0.78) + headGroup.y(0.88) + hatGroup.y(0.18) + puffTop(0.56) = 2.40m!
+    chef.hatGroup = new THREE.Group();
+    chef.hatGroup.position.set(0, 0.18, -0.01);
+    const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.185, 0.26, 24), coatMat);
+    hatBand.position.y = 0.13;
+    hatBand.castShadow = true;
+    const hatPuff = new THREE.Mesh(new THREE.SphereGeometry(0.24, 24, 18), coatMat);
+    hatPuff.scale.set(1.05, 0.92, 1.05);
+    hatPuff.position.y = 0.34;
+    hatPuff.castShadow = true;
+    chef.hatGroup.add(hatBand, hatPuff);
+    chef.headGroup.add(chef.hatGroup);
+
+    // 慌てた時に飛び散る3D汗粒メッシュ
+    const sweatMat = new THREE.MeshPhysicalMaterial({ color: 0x5cd6ff, roughness: 0.1, clearcoat: 1.0 });
+    for (let i = 0; i < 4; i++) {
+      const sd = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), sweatMat);
+      sd.scale.set(0.8, 1.35, 0.8);
+      sd.visible = false;
+      chef.headGroup.add(sd);
+      chef.sweatDrops.push({ mesh: sd, phase: i * 1.57 });
+    }
+  }
+  buildChefCharacter();
+
+  /* =========================================================================
+     9. WATER CUP ON COUNTER (タップまたは口元ドラッグでいつでも飲めるコップの水)
+     ========================================================================= */
+  const waterCup = {
+    homePos: new THREE.Vector3(-0.22, SPEC.COUNTER_TOP_Y, 0.80),
+    group: new THREE.Group(),
+    liquidMesh: null,
+    beaconRing: null,
+    autoDrinkAnim: 0,
+    hopAnim: 0,
+    urgentBeacon: false
+  };
+
+  function buildWaterCup() {
+    // コースター
+    const coaster = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.20, 0.21, 0.02, 24),
+      new THREE.MeshStandardMaterial({ color: 0x45aaf2, roughness: 0.45 })
+    );
+    coaster.position.set(waterCup.homePos.x, SPEC.COUNTER_TOP_Y + 0.01, waterCup.homePos.z);
+    coaster.receiveShadow = true;
+    worldGroup.add(coaster);
+
+    // 緊急・事前水分ヒント用の発光リング
+    waterCup.beaconRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.25, 0.022, 12, 32),
+      new THREE.MeshBasicMaterial({ color: 0x18dcff, transparent: true, opacity: 0.0 })
+    );
+    waterCup.beaconRing.rotation.x = Math.PI / 2;
+    waterCup.beaconRing.position.set(waterCup.homePos.x, SPEC.COUNTER_TOP_Y + 0.025, waterCup.homePos.z);
+    worldGroup.add(waterCup.beaconRing);
+
+    waterCup.group.position.copy(waterCup.homePos);
+    waterCup.group.position.y += 0.02;
+    worldGroup.add(waterCup.group);
+
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe6f9ff,
+      roughness: 0.08,
+      metalness: 0.02,
+      transmission: 0.65,
+      transparent: true,
+      opacity: 0.62,
+      clearcoat: 1.0
+    });
+    const waterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x2bcbff,
+      roughness: 0.10,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.86,
+      clearcoat: 0.9
+    });
+
+    const liquid = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.096, 0.23, 22), waterMat);
+    liquid.position.y = 0.135;
+    waterCup.liquidMesh = liquid;
+
+    // 氷キューブ2個
+    const iceMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.15, transparent: true, opacity: 0.85 });
+    const ice1 = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.065, 0.065), iceMat);
+    ice1.position.set(-0.025, 0.22, 0.02);
+    ice1.rotation.set(0.3, 0.5, 0.2);
+    const ice2 = ice1.clone();
+    ice2.position.set(0.032, 0.21, -0.02);
+    ice2.rotation.set(-0.4, 0.2, 0.5);
+
+    // ストロー
+    const strawMat = new THREE.MeshStandardMaterial({ color: 0xff6b81, roughness: 0.35 });
+    const straw = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.34, 10), strawMat);
+    straw.position.set(0.04, 0.20, 0);
+    straw.rotation.z = -0.22;
+
+    const glassOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.108, 0.29, 24), glassMat);
+    glassOuter.position.y = 0.145;
+    glassOuter.castShadow = true;
+
+    // 大きな透明タップ当たり判定球
+    const hitProxy = new THREE.Mesh(
+      new THREE.SphereGeometry(0.38, 12, 10),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitProxy.position.y = 0.16;
+    hitProxy.userData = { pickKind: 'water' };
+
+    waterCup.group.add(liquid, ice1, ice2, straw, glassOuter, hitProxy);
+    waterCup.ice1 = ice1;
+    waterCup.ice2 = ice2;
+  }
+  buildWaterCup();
+
+  /* =========================================================================
+     10. 3-STAGE 3D DISH FACTORY & TRAY SLOTS (3段階の立体料理メッシュ生成)
+     ========================================================================= */
+  const TRAY_POSITIONS = [
+    new THREE.Vector3(0.34, SPEC.COUNTER_TOP_Y, 0.58),
+    new THREE.Vector3(0.94, SPEC.COUNTER_TOP_Y, 0.58),
+    new THREE.Vector3(1.54, SPEC.COUNTER_TOP_Y, 0.58)
+  ];
+
+  // 木製ランチョンマット3枚
+  const trayWoodMat = new THREE.MeshStandardMaterial({ map: woodDarkTex, roughness: 0.52 });
+  TRAY_POSITIONS.forEach((pos) => {
+    const matMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.28, 0.018, 28), trayWoodMat);
+    matMesh.position.set(pos.x, SPEC.COUNTER_TOP_Y + 0.009, pos.z);
+    matMesh.receiveShadow = true;
+    worldGroup.add(matMesh);
+  });
+
+  // 皿ベースメッシュ作成（完食後にそのまま空皿タワーにも同デザインで積まれる！）
+  function createPlateMesh(category, plateColorHex, rimColorHex) {
+    const plateGroup = new THREE.Group();
+    const radius = category === 'small' ? 0.18 : (category === 'large' ? 0.255 : 0.235);
+    const height = category === 'small' ? 0.045 : (category === 'large' ? 0.062 : 0.072);
+
+    const ceramicMat = new THREE.MeshStandardMaterial({
+      color: plateColorHex,
+      roughness: category === 'dry' ? 0.48 : 0.18,
+      metalness: 0.04
+    });
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: rimColorHex,
+      roughness: 0.22,
+      metalness: 0.08
+    });
+
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius * 0.68, height, 28), ceramicMat);
+    body.position.y = height * 0.5;
+    body.castShadow = true;
+    body.receiveShadow = true;
+
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(radius * 0.96, 0.018, 10, 28), rimMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = height;
+
+    const well = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius * 0.78, radius * 0.66, 0.008, 24),
+      new THREE.MeshStandardMaterial({ color: 0xfffcf5, roughness: 0.20 })
+    );
+    well.position.y = height + 0.001;
+
+    plateGroup.add(body, rim, well);
+    plateGroup.userData = { radius, height };
+    return plateGroup;
+  }
+
+  // 段階ごとの具体的な3D料理モデル（文字がなくても見た目だけで「小さい・大きい・詰まりやすい」が一目瞭然）
+  const DISH_CATALOG = {
+    small: [
+      {
+        plateColor: 0xdff9fb,
+        rimColor: 0x7ed6df,
+        buildFood(g) {
+          // ぷるぷるカスタードプリン＋さくらんぼ（一口でツルッ）
+          const pudMat = new THREE.MeshPhysicalMaterial({ color: 0xffd15c, roughness: 0.16, clearcoat: 0.9 });
+          const caraMat = new THREE.MeshPhysicalMaterial({ color: 0x783912, roughness: 0.12, clearcoat: 1.0 });
+          const cherryMat = new THREE.MeshPhysicalMaterial({ color: 0xff3b5c, roughness: 0.12, clearcoat: 1.0 });
+          const pud = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.095, 0.088, 22), pudMat);
+          pud.position.y = 0.044;
+          pud.castShadow = true;
+          const cara = new THREE.Mesh(new THREE.CylinderGeometry(0.069, 0.073, 0.022, 22), caraMat);
+          cara.position.y = 0.082;
+          const cherry = new THREE.Mesh(new THREE.SphereGeometry(0.028, 14, 12), cherryMat);
+          cherry.position.set(0, 0.112, 0);
+          g.add(pud, cara, cherry);
+        }
+      },
+      {
+        plateColor: 0xffeaa7,
+        rimColor: 0xfdcb6e,
+        buildFood(g) {
+          // ミニお寿司2貫（サーモン＆たまご）
+          const riceMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65 });
+          const salmonMat = new THREE.MeshPhysicalMaterial({ color: 0xff7f50, roughness: 0.18, clearcoat: 0.8 });
+          const eggMat = new THREE.MeshStandardMaterial({ color: 0xffd32a, roughness: 0.35 });
+          [-0.052, 0.052].forEach((sx, idx) => {
+            const rice = new THREE.Mesh(new THREE.SphereGeometry(0.042, 14, 12), riceMat);
+            rice.scale.set(0.85, 0.72, 1.35);
+            rice.position.set(sx, 0.030, 0);
+            const top = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.022, 0.118), idx === 0 ? salmonMat : eggMat);
+            top.position.set(sx, 0.056, 0);
+            top.castShadow = true;
+            g.add(rice, top);
+          });
+        }
+      }
+    ],
+    large: [
+      {
+        plateColor: 0xffffff,
+        rimColor: 0xff6b6b,
+        buildFood(g) {
+          // 特大ふわふわオムライス（たっぷりケチャップ）
+          const eggMat = new THREE.MeshStandardMaterial({ color: 0xffce45, roughness: 0.28 });
+          const ketchupMat = new THREE.MeshPhysicalMaterial({ color: 0xe63946, roughness: 0.12, clearcoat: 1.0 });
+          const peaMat = new THREE.MeshStandardMaterial({ color: 0x51cf66, roughness: 0.4 });
+          const dome = new THREE.Mesh(new THREE.SphereGeometry(0.165, 24, 18), eggMat);
+          dome.scale.set(1.22, 0.68, 0.86);
+          dome.position.y = 0.045;
+          dome.castShadow = true;
+          const sauce = new THREE.Mesh(new THREE.SphereGeometry(0.085, 18, 12), ketchupMat);
+          sauce.scale.set(1.35, 0.42, 0.75);
+          sauce.position.set(0, 0.102, 0.01);
+          g.add(dome, sauce);
+          [-0.14, 0.15].forEach((px) => {
+            const pea = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 10), peaMat);
+            pea.position.set(px, 0.026, 0.11);
+            g.add(pea);
+          });
+        }
+      },
+      {
+        plateColor: 0xfff5eb,
+        rimColor: 0xe67e22,
+        buildFood(g) {
+          // 山盛りジューシーハンバーグ＆ブロッコリー・にんじん
+          const meatMat = new THREE.MeshStandardMaterial({ color: 0x6f3b20, roughness: 0.48 });
+          const glazeMat = new THREE.MeshPhysicalMaterial({ color: 0x4a1f0c, roughness: 0.15, clearcoat: 0.9 });
+          const brocMat = new THREE.MeshStandardMaterial({ color: 0x2ecc71, roughness: 0.65 });
+          const carrotMat = new THREE.MeshStandardMaterial({ color: 0xff7f2a, roughness: 0.35 });
+          const patty = new THREE.Mesh(new THREE.SphereGeometry(0.15, 24, 18), meatMat);
+          patty.scale.set(1.12, 0.64, 0.98);
+          patty.position.set(-0.02, 0.055, 0);
+          patty.castShadow = true;
+          const sauce = new THREE.Mesh(new THREE.SphereGeometry(0.105, 18, 14), glazeMat);
+          sauce.scale.set(1.1, 0.45, 0.95);
+          sauce.position.set(-0.02, 0.098, 0);
+          const broc = new THREE.Mesh(new THREE.SphereGeometry(0.048, 12, 10), brocMat);
+          broc.position.set(0.13, 0.046, 0.07);
+          const carrot = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.026, 16), carrotMat);
+          carrot.position.set(0.12, 0.022, -0.07);
+          g.add(patty, sauce, broc, carrot);
+        }
+      }
+    ],
+    dry: [
+      {
+        plateColor: 0xead2ac,
+        rimColor: 0xa67c52,
+        buildFood(g) {
+          // 第3段階：ほくほく丸ごと焼き芋（パサパサ粉っぽさが一目で分かる紫皮＋黄金の断面）
+          const skinMat = new THREE.MeshStandardMaterial({ color: 0x7d3257, roughness: 0.85 });
+          const insideMat = new THREE.MeshStandardMaterial({ color: 0xf7c942, roughness: 0.92 });
+          const leftHalf = new THREE.Mesh(new THREE.SphereGeometry(0.125, 20, 14), skinMat);
+          leftHalf.scale.set(1.42, 0.72, 0.72);
+          leftHalf.position.set(-0.03, 0.062, -0.03);
+          leftHalf.rotation.y = 0.25;
+          leftHalf.castShadow = true;
+          const goldenCore = new THREE.Mesh(new THREE.SphereGeometry(0.105, 18, 14), insideMat);
+          goldenCore.scale.set(1.32, 0.76, 0.65);
+          goldenCore.position.set(0.02, 0.074, 0.03);
+          goldenCore.rotation.y = -0.18;
+          goldenCore.castShadow = true;
+          g.add(leftHalf, goldenCore);
+        }
+      },
+      {
+        plateColor: 0xd6cfc2,
+        rimColor: 0x6e6559,
+        buildFood(g) {
+          // 第3段階：ぷっくり特大焼き餅（海苔巻き＋こんがり膨らんだお餅）
+          const mochiMat = new THREE.MeshStandardMaterial({ color: 0xfcfaf2, roughness: 0.78 });
+          const toastMat = new THREE.MeshStandardMaterial({ color: 0xd68c3a, roughness: 0.70 });
+          const noriMat = new THREE.MeshStandardMaterial({ color: 0x1d2b22, roughness: 0.88 });
+          const block = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.095, 0.16), mochiMat);
+          block.position.y = 0.052;
+          block.castShadow = true;
+          const puff = new THREE.Mesh(new THREE.SphereGeometry(0.088, 18, 14), toastMat);
+          puff.scale.set(1.1, 0.78, 0.95);
+          puff.position.y = 0.105;
+          const nori = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.102, 0.168), noriMat);
+          nori.position.y = 0.052;
+          g.add(block, puff, nori);
+        }
+      },
+      {
+        plateColor: 0xf3e5ab,
+        rimColor: 0xc2954e,
+        buildFood(g) {
+          // 第3段階：厚切り大判カステラ2段重ね（乾いたスポンジ質感）
+          const spongeMat = new THREE.MeshStandardMaterial({ color: 0xfce172, roughness: 0.92 });
+          const crustMat = new THREE.MeshStandardMaterial({ color: 0x8f4716, roughness: 0.84 });
+          [0, 1].forEach((idx) => {
+            const slice = new THREE.Group();
+            slice.position.set((idx - 0.5) * 0.045, 0.045 + idx * 0.072, 0);
+            slice.rotation.y = idx === 0 ? 0.18 : -0.26;
+            const sponge = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.068, 0.13), spongeMat);
+            sponge.castShadow = true;
+            const topCrust = new THREE.Mesh(new THREE.BoxGeometry(0.212, 0.015, 0.132), crustMat);
+            topCrust.position.y = 0.036;
+            slice.add(sponge, topCrust);
+            g.add(slice);
+          });
+        }
+      }
+    ]
+  };
+
+  /* =========================================================================
+     11. CORE GAME STATE & MULTI-ENTITY PROPAGATION ENGINE
+     ========================================================================= */
+  const gameState = {
+    platesCount: 0,                      // 蓄積①：積み上がった空皿枚数
+    plateTowerTopY: SPEC.COUNTER_TOP_Y,  // 1列目メイン皿タワー頂点高さ（店長の背丈 y=2.40 と直接比較）
+    extraColumnsHeights: [SPEC.COUNTER_TOP_Y, SPEC.COUNTER_TOP_Y],
+    throatLoad: 0.0,                     // のどの詰まり度 (0.0 .. 1.4)
+    hydration: 0.65,                     // のどの潤い度 (0.0 .. 1.0)
+    mouthLocked: false,                  // 過負荷のど詰まりロック中フラグ（自動解除なし）
+    towerCrowned: false,                 // 店長背越え達成済みフラグ
+    currentStage: 1,                     // 1..3 (皿枚数に応じて解放伝播)
+    lastEatTime: -10,                    // 前回完食時刻（食べる速さ計測用）
+    lastOutcomeId: OUTCOME_STATES.SMOOTH_SWALLOW,
+    idleTime: 0,
+    dishSerial: 0
+  };
+
+  const activeTrays = [null, null, null];
+  const stackedPlates = [];
+  const particles = [];
+  const confettiPieces = [];
+
+  // タワー頂部の祝福3D王冠・星リング（店長の背を越えた瞬間に空間構成へ出現）
+  const crownBanner = new THREE.Group();
+  crownBanner.visible = false;
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xffd43b,
+    roughness: 0.18,
+    metalness: 0.85,
+    emissive: 0xffaa00,
+    emissiveIntensity: 0.25
+  });
+  const crownRing = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.032, 12, 28), goldMat);
+  crownRing.rotation.x = Math.PI / 2;
+  crownBanner.add(crownRing);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 8), goldMat);
+    spike.position.set(Math.cos(a) * 0.20, 0.09, Math.sin(a) * 0.20);
+    crownBanner.add(spike);
+  }
+  worldGroup.add(crownBanner);
+
+  // 初期・無操作時の非言語ドラッグ誘導アーク（小さな金の粒が料理から口元へふんわり流れる）
+  const guideMotes = [];
+  const guideMat = new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.75 });
+  for (let i = 0; i < 7; i++) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), guideMat.clone());
+    worldGroup.add(m);
+    guideMotes.push({ mesh: m, offset: i / 7 });
+  }
+
+  // 連鎖②：皿の枚数に応じて料理段階を1→2→3へ解放し、常に選択の余地がある組み合わせを出す
+  function chooseCategoryForSlot(slotIndex) {
+    const count = gameState.platesCount;
+    if (count < SPEC.STAGE2_UNLOCK_PLATES) {
+      gameState.currentStage = 1;
+      return 'small';
+    }
+    if (count < SPEC.STAGE3_UNLOCK_PLATES) {
+      gameState.currentStage = 2;
+      // 3枠のうち少なくとも1枠は小さい料理、残り枠に大きい料理を混ぜて配分の駆け引きを作る
+      const otherCategories = activeTrays
+        .filter((d, idx) => d && idx !== slotIndex)
+        .map((d) => d.category);
+      if (!otherCategories.includes('small')) return 'small';
+      if (!otherCategories.includes('large')) return 'large';
+      return (gameState.dishSerial % 2 === 0) ? 'large' : 'small';
+    }
+    gameState.currentStage = 3;
+    // 第3段階では「小さい料理」「大きい料理」「詰まりやすい料理」をバランスよく混在配置
+    const present = activeTrays
+      .filter((d, idx) => d && idx !== slotIndex)
+      .map((d) => d.category);
+    if (!present.includes('dry')) return 'dry';
+    if (!present.includes('small')) return 'small';
+    if (!present.includes('large')) return 'large';
+    const cycle = ['dry', 'large', 'small'];
+    return cycle[gameState.dishSerial % cycle.length];
+  }
+
+  function spawnDishInSlot(slotIndex, animatePop = true) {
+    if (activeTrays[slotIndex]) {
+      worldGroup.remove(activeTrays[slotIndex].group);
+      activeTrays[slotIndex] = null;
+    }
+    const category = chooseCategoryForSlot(slotIndex);
+    const variants = DISH_CATALOG[category];
+    const variant = variants[gameState.dishSerial % variants.length];
+    gameState.dishSerial += 1;
+
+    const dishGroup = new THREE.Group();
+    const homePos = TRAY_POSITIONS[slotIndex].clone();
+    homePos.y += 0.018;
+    dishGroup.position.copy(homePos);
+
+    const plateMesh = createPlateMesh(category, variant.plateColor, variant.rimColor);
+    dishGroup.add(plateMesh);
+
+    const foodGroup = new THREE.Group();
+    foodGroup.position.y = plateMesh.userData.height;
+    variant.buildFood(foodGroup);
+    dishGroup.add(foodGroup);
+
+    // 詰まりやすい料理（dry）用の乾いた粉・湯気パーティクル目印リング
+    let dryHalo = null;
+    if (category === 'dry') {
+      dryHalo = new THREE.Mesh(
+        new THREE.TorusGeometry(0.25, 0.012, 8, 24),
+        new THREE.MeshBasicMaterial({ color: 0xf6b93b, transparent: true, opacity: 0.55 })
+      );
+      dryHalo.rotation.x = Math.PI / 2;
+      dryHalo.position.y = 0.02;
+      dishGroup.add(dryHalo);
+    }
+
+    // 寛容で大きなタッチ判定球
+    const hitProxy = new THREE.Mesh(
+      new THREE.SphereGeometry(0.39, 12, 10),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitProxy.position.y = 0.14;
+    hitProxy.userData = { pickKind: 'dish', slotIndex };
+    dishGroup.add(hitProxy);
+
+    if (animatePop) {
+      dishGroup.scale.setScalar(0.05);
+      chef.serveAnim = 1.0;
+    }
+
+    worldGroup.add(dishGroup);
+
+    activeTrays[slotIndex] = {
+      slotIndex,
+      category,
+      plateColor: variant.plateColor,
+      rimColor: variant.rimColor,
+      group: dishGroup,
+      foodGroup,
+      dryHalo,
+      homePos,
+      canBeEaten: !gameState.mouthLocked,
+      spawnScale: animatePop ? 0.05 : 1.0,
+      returnLerp: 0,
+      steamTimer: Math.random() * 0.8
+    };
+  }
+
+  for (let s = 0; s < SPEC.TRAY_SLOTS; s++) {
+    spawnDishInSlot(s, false);
+  }
+
+  // 蓄積①：食べた料理に対応する3D空皿メッシュを皿タワーへ物理積層
+  function addEmptyPlateToTower(category, plateColor, rimColor, targetTopYFromEval) {
+    const emptyPlate = createPlateMesh(category, plateColor, rimColor);
+    const stepH = SPEC.PLATE_STEP_HEIGHT[category] || 0.13;
+
+    let colX = stackPadPos.x;
+    let colZ = stackPadPos.z;
+    let placeY = gameState.plateTowerTopY;
+
+    if (gameState.plateTowerTopY < SPEC.MAX_COLUMN_TOP_Y) {
+      placeY = gameState.plateTowerTopY;
+      gameState.plateTowerTopY = targetTopYFromEval;
+    } else {
+      // 1列目が天井近くまで達した後は、店長越えタワーを残したまま隣列にも皿を積み続ける
+      const colIdx = gameState.platesCount % 2;
+      colX = stackPadPos.x + (colIdx === 0 ? 0.34 : -0.30);
+      colZ = stackPadPos.z + (colIdx === 0 ? 0.34 : 0.36);
+      placeY = gameState.extraColumnsHeights[colIdx];
+      gameState.extraColumnsHeights[colIdx] += stepH;
+    }
+
+    const indexInStack = stackedPlates.length;
+    const jitterX = Math.sin(indexInStack * 1.9) * 0.018;
+    const jitterZ = Math.cos(indexInStack * 2.3) * 0.018;
+    emptyPlate.position.set(colX + jitterX, placeY + 0.45, colZ + jitterZ);
+    emptyPlate.rotation.y = indexInStack * 0.55;
+    worldGroup.add(emptyPlate);
+
+    stackedPlates.push({
+      mesh: emptyPlate,
+      baseX: colX + jitterX,
+      baseZ: colZ + jitterZ,
+      targetY: placeY + 0.025,
+      vy: 0,
+      index: indexInStack,
+      isMainCol: placeY < SPEC.MAX_COLUMN_TOP_Y
+    });
+  }
+
+  // 連鎖伝播エンジン：お腹・口ロック状態 → 全料理トレイ＆水コップの論理ステータスと店長状態を一括同期
+  function propagateSystemChain() {
+    // 要素A (Eater.mouthLocked / hydration / throatLoad) → 要素B (TraySystem & WaterCup)
+    const hasDryDish = activeTrays.some((d) => d && d.category === 'dry');
+    for (let i = 0; i < activeTrays.length; i++) {
+      if (activeTrays[i]) {
+        activeTrays[i].canBeEaten = !gameState.mouthLocked;
+      }
+    }
+    waterCup.urgentBeacon = gameState.mouthLocked || (hasDryDish && gameState.hydration < SPEC.HYDRATED_THRESHOLD);
+
+    // 要素B (PlateTower.topY) & 要素A → 要素C (Chef & CrownBanner)
+    if (gameState.mouthLocked) {
+      chef.state = CHEF_STATES.PANIC_WATER;
+    } else if (gameState.plateTowerTopY >= SPEC.CHEF_HEAD_TOP_Y) {
+      chef.state = CHEF_STATES.TOWER_SHOCKED;
+      if (!gameState.towerCrowned) {
+        gameState.towerCrowned = true;
+        crownBanner.visible = true;
+        eater.celebrateTimer = 3.6;
+        spawnCelebrationConfetti();
+        sound.playTowerCrownedFanfare();
+      }
+    } else if (gameState.throatLoad >= 0.58) {
+      chef.state = CHEF_STATES.HURRY;
+    } else {
+      chef.state = CHEF_STATES.CALM;
+    }
+  }
+
+  /* =========================================================================
+     12. 3D PARTICLES & CONFETTI (湯気・乾き粉・キラキラ星・水しぶき・紙吹雪)
+     ========================================================================= */
+  const sphereParticleGeo = new THREE.SphereGeometry(0.032, 8, 8);
+  const confettiGeo = new THREE.BoxGeometry(0.075, 0.014, 0.048);
+
+  function spawnBurstParticles(origin, colorHex, count = 10, speed = 1.2, upward = 1.1) {
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.95 });
+      const m = new THREE.Mesh(sphereParticleGeo, mat);
+      m.position.copy(origin);
+      const a = (i / count) * Math.PI * 2 + Math.random() * 0.5;
+      const r = (0.35 + Math.random() * 0.65) * speed;
+      worldGroup.add(m);
+      particles.push({
+        mesh: m,
+        vx: Math.cos(a) * r,
+        vy: upward * (0.5 + Math.random() * 0.8),
+        vz: Math.sin(a) * r,
+        gravity: 2.6,
+        life: 0,
+        maxLife: 0.55 + Math.random() * 0.3
+      });
+    }
+  }
+
+  function spawnSteamOrDryMote(origin, isDry) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: isDry ? 0xf7d794 : 0xffffff,
+      transparent: true,
+      opacity: isDry ? 0.65 : 0.38
+    });
+    const m = new THREE.Mesh(sphereParticleGeo, mat);
+    m.position.set(
+      origin.x + (Math.random() - 0.5) * 0.16,
+      origin.y + 0.14,
+      origin.z + (Math.random() - 0.5) * 0.14
+    );
+    m.scale.setScalar(isDry ? 0.65 : 1.1);
+    worldGroup.add(m);
+    particles.push({
+      mesh: m,
+      vx: (Math.random() - 0.5) * 0.12,
+      vy: isDry ? 0.25 : 0.42,
+      vz: (Math.random() - 0.5) * 0.12,
+      gravity: isDry ? 0.35 : -0.05,
+      life: 0,
+      maxLife: 0.85
+    });
+  }
+
+  function spawnCelebrationConfetti() {
+    const colors = [0xff6b6b, 0xffd93d, 0x6bcb77, 0x4d96ff, 0xff8fab];
+    for (let i = 0; i < 48; i++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: colors[i % colors.length],
+        roughness: 0.35,
+        metalness: 0.1
+      });
+      const piece = new THREE.Mesh(confettiGeo, mat);
+      piece.position.set(
+        0.5 + (Math.random() - 0.5) * 3.4,
+        3.2 + Math.random() * 1.4,
+        (Math.random() - 0.5) * 1.8
+      );
+      piece.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      worldGroup.add(piece);
+      confettiPieces.push({
+        mesh: piece,
+        vy: 0.75 + Math.random() * 0.55,
+        swayPhase: Math.random() * 6.28,
+        spinX: (Math.random() - 0.5) * 6,
+        spinZ: (Math.random() - 0.5) * 6,
+        life: 0,
+        maxLife: 4.5 + Math.random() * 1.5
+      });
+    }
+  }
+
+  /* =========================================================================
+     13. TAP & DRAG INTERACTION (Pointer Events・透視投影レイキャスト・視点オービット)
+     ========================================================================= */
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  const dragPlane = new THREE.Plane();
+  const intersectPt = new THREE.Vector3();
+
+  const interaction = {
+    activePointerId: null,
+    mode: 'none',          // 'none' | 'dish' | 'water' | 'orbit'
+    slotIndex: -1,
+    startX: 0,
+    startY: 0,
+    lastOrbitX: 0,
+    lastOrbitY: 0,
+    movedDistPx: 0,
+    dragWorldPos: new THREE.Vector3(),
+    clockSec: 0
+  };
+
+  function updateMouthWorldPos() {
+    eater.mouthInterior.getWorldPosition(eater.mouthWorldPos);
+  }
+
+  function pointerToNDC(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    ndc.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    ndc.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+  }
+
+  function setupDragPlaneThrough(anchorPoint) {
+    // カメラ方向を向いた3D平面を設定し、ドラッグで料理がそのまま口元の3D座標へ滑らかに届くようにする
+    const normal = new THREE.Vector3();
+    camera.getWorldDirection(normal).negate();
+    normal.y *= 0.25;
+    normal.normalize();
+    dragPlane.setFromNormalAndCoplanarPoint(normal, anchorPoint);
+  }
+
+  function projectPointerToDragWorld(clientX, clientY) {
+    pointerToNDC(clientX, clientY);
+    raycaster.setFromCamera(ndc, camera);
+    if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+      // 口元のX/Yに近づくほどZ座標も口の3D奥行へ自然に吸い寄せる（奥行ズレ防止）
+      updateMouthWorldPos();
+      const xyDist = Math.hypot(intersectPt.x - eater.mouthWorldPos.x, intersectPt.y - eater.mouthWorldPos.y);
+      const zBlend = Math.max(0, Math.min(1, 1 - xyDist / 1.6));
+      intersectPt.z = intersectPt.z * (1 - zBlend) + eater.mouthWorldPos.z * zBlend;
+      intersectPt.y = Math.max(SPEC.COUNTER_TOP_Y + 0.06, Math.min(3.1, intersectPt.y));
+      intersectPt.x = Math.max(-2.4, Math.min(2.6, intersectPt.x));
+      return intersectPt;
+    }
+    return null;
+  }
+
+  function executeWaterDrink(isDirectTap, dropWorldPos) {
+    updateMouthWorldPos();
+    const snapshot = {
+      mouthPos: eater.mouthWorldPos.clone(),
+      throatLoad: gameState.throatLoad,
+      hydration: gameState.hydration,
+      mouthLocked: gameState.mouthLocked,
+      plateTowerTopY: gameState.plateTowerTopY,
+      chefHeadTopY: SPEC.CHEF_HEAD_TOP_Y,
+      chefState: chef.state
+    };
+    const res = evaluateInteractionTransition({
+      itemType: 'water',
+      isDirectTap,
+      dropPos: dropWorldPos.clone(),
+      feedIntervalSec: interaction.clockSec - gameState.lastEatTime
+    }, snapshot);
+
+    gameState.lastOutcomeId = res.outcomeId;
+    if (res.outcomeId === OUTCOME_STATES.WATER_CLEARED) {
+      const wasJammed = gameState.mouthLocked;
+      gameState.throatLoad = res.nextThroatLoad;
+      gameState.hydration = res.nextHydration;
+      gameState.mouthLocked = res.nextMouthLocked;
+      waterCup.autoDrinkAnim = 1.0;
+      eater.chewTimer = 0.35;
+      sound.playWaterDrink(wasJammed);
+      spawnBurstParticles(eater.mouthWorldPos, 0x2bcbff, 14, 1.3, 1.2);
+      propagateSystemChain();
+    } else {
+      waterCup.group.position.copy(waterCup.homePos);
+      waterCup.group.position.y += 0.02;
+      sound.playDropMiss();
+    }
+  }
+
+  function executeDishDrop(slotIndex, dropWorldPos) {
+    const dish = activeTrays[slotIndex];
+    if (!dish) return;
+    updateMouthWorldPos();
+
+    const feedIntervalSec = interaction.clockSec - gameState.lastEatTime;
+    const snapshot = {
+      mouthPos: eater.mouthWorldPos.clone(),
+      throatLoad: gameState.throatLoad,
+      hydration: gameState.hydration,
+      mouthLocked: gameState.mouthLocked,
+      plateTowerTopY: gameState.plateTowerTopY,
+      chefHeadTopY: SPEC.CHEF_HEAD_TOP_Y,
+      chefState: chef.state
+    };
+
+    const res = evaluateInteractionTransition({
+      itemType: dish.category,
+      dropPos: dropWorldPos.clone(),
+      feedIntervalSec
+    }, snapshot);
+
+    gameState.lastOutcomeId = res.outcomeId;
+
+    if (res.outcomeId === OUTCOME_STATES.DROP_MISSED) {
+      // 目標不成立（空振り・落下）：自動吸引せず元のトレイへ帰還し、空振りモーション
+      eater.missTiltTimer = 0.65;
+      sound.playDropMiss();
+      spawnBurstParticles(dropWorldPos, 0xffeaa7, 5, 0.5, 0.4);
+      return;
+    }
+
+    if (res.outcomeId === OUTCOME_STATES.JAM_REJECTED) {
+      // のど詰まりロック中につき頬でぽよんと弾かれ元の皿へ戻る（水コップが強く跳ねて合図）
+      waterCup.hopAnim = 1.0;
+      sound.playJamBounce();
+      spawnBurstParticles(eater.mouthWorldPos, 0xff9ff3, 7, 0.8, 0.7);
+      return;
+    }
+
+    // 料理1品消費 → 空皿1枚積層 & お腹膨張
+    gameState.throatLoad = res.nextThroatLoad;
+    gameState.hydration = res.nextHydration;
+    gameState.mouthLocked = res.nextMouthLocked;
+    gameState.platesCount += res.platesDelta;
+    gameState.lastEatTime = interaction.clockSec;
+    eater.bellyLevel += res.bellyDelta;
+    eater.bellyBump = 1.0;
+
+    addEmptyPlateToTower(dish.category, dish.plateColor, dish.rimColor, res.nextTowerTopY);
+
+    if (res.outcomeId === OUTCOME_STATES.THROAT_JAMMED) {
+      waterCup.hopAnim = 1.0;
+      sound.playThroatJam();
+      spawnBurstParticles(eater.mouthWorldPos, 0xffbe76, 10, 0.9, 0.8);
+    } else {
+      eater.chewTimer = dish.category === 'large' ? 0.85 : (dish.category === 'dry' ? 0.65 : 0.35);
+      sound.playSwallow(dish.category, gameState.platesCount);
+      spawnBurstParticles(eater.mouthWorldPos, 0xffe066, 11, 1.1, 1.15);
+    }
+
+    // 消えた枠に次の新しい料理を補充し、システム全体の連鎖状態を伝播
+    spawnDishInSlot(slotIndex, true);
+    propagateSystemChain();
+  }
+
+  function pickInteractiveTarget(clientX, clientY) {
+    pointerToNDC(clientX, clientY);
+    raycaster.setFromCamera(ndc, camera);
+
+    const pickables = [];
+    waterCup.group.traverse((obj) => {
+      if (obj.userData && obj.userData.pickKind === 'water') pickables.push(obj);
+    });
+    activeTrays.forEach((d) => {
+      if (!d) return;
+      d.group.traverse((obj) => {
+        if (obj.userData && obj.userData.pickKind === 'dish') pickables.push(obj);
+      });
+    });
+
+    const hits = raycaster.intersectObjects(pickables, false);
+    if (hits.length > 0) {
+      return hits[0].object.userData;
+    }
+    return null;
+  }
+
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (interaction.activePointerId !== null) return;
+    sound.unlock();
+    gameState.idleTime = 0;
+
+    interaction.activePointerId = ev.pointerId;
+    interaction.startX = ev.clientX;
+    interaction.startY = ev.clientY;
+    interaction.lastOrbitX = ev.clientX;
+    interaction.lastOrbitY = ev.clientY;
+    interaction.movedDistPx = 0;
+    canvas.setPointerCapture(ev.pointerId);
+    canvas.classList.add('dragging');
+
+    const picked = pickInteractiveTarget(ev.clientX, ev.clientY);
+    if (picked && picked.pickKind === 'water') {
+      interaction.mode = 'water';
+      setupDragPlaneThrough(waterCup.group.position);
+      interaction.dragWorldPos.copy(waterCup.group.position);
+      sound.playPickup('water');
+    } else if (picked && picked.pickKind === 'dish') {
+      interaction.mode = 'dish';
+      interaction.slotIndex = picked.slotIndex;
+      const dish = activeTrays[picked.slotIndex];
+      setupDragPlaneThrough(dish.group.position);
+      interaction.dragWorldPos.copy(dish.group.position);
+      sound.playPickup(dish.category);
+
+      // 詰まりやすい第3段階の料理を水分不足で触った瞬間、水コップがキラッと跳ねて事前水分補給を非言語で案内
+      if (dish.category === 'dry' && gameState.hydration < SPEC.HYDRATED_THRESHOLD) {
+        waterCup.hopAnim = 0.85;
+        sound.playWaterHint();
+      }
+    } else {
+      // 背景空間のドラッグで3Dカメラ視点を自由にオービット回転でき、透視投影の遠近変化を体感できる
+      interaction.mode = 'orbit';
+    }
+  });
+
+  canvas.addEventListener('pointermove', (ev) => {
+    if (ev.pointerId !== interaction.activePointerId) return;
+    gameState.idleTime = 0;
+    const dx = ev.clientX - interaction.startX;
+    const dy = ev.clientY - interaction.startY;
+    interaction.movedDistPx = Math.hypot(dx, dy);
+
+    if (interaction.mode === 'dish') {
+      const dish = activeTrays[interaction.slotIndex];
+      const pt = projectPointerToDragWorld(ev.clientX, ev.clientY);
+      if (dish && pt) {
+        interaction.dragWorldPos.copy(pt);
+        dish.group.position.copy(pt);
+        updateMouthWorldPos();
+        const dMouth = pt.distanceTo(eater.mouthWorldPos);
+        if (dMouth <= SPEC.MOUTH_EAT_RADIUS && !gameState.mouthLocked) {
+          sound.playMouthOpenCue();
+        }
+      }
+    } else if (interaction.mode === 'water') {
+      const pt = projectPointerToDragWorld(ev.clientX, ev.clientY);
+      if (pt) {
+        interaction.dragWorldPos.copy(pt);
+        waterCup.group.position.copy(pt);
+      }
+    } else if (interaction.mode === 'orbit') {
+      const stepX = ev.clientX - interaction.lastOrbitX;
+      const stepY = ev.clientY - interaction.lastOrbitY;
+      interaction.lastOrbitX = ev.clientX;
+      interaction.lastOrbitY = ev.clientY;
+      cameraRig.orbitYaw = Math.max(-0.48, Math.min(0.48, cameraRig.orbitYaw - stepX * 0.0035));
+      cameraRig.orbitPitch = Math.max(-0.20, Math.min(0.28, cameraRig.orbitPitch + stepY * 0.0028));
+    }
+  });
+
+  function finishPointerInteraction(ev) {
+    if (ev.pointerId !== interaction.activePointerId) return;
+    canvas.classList.remove('dragging');
+
+    if (interaction.mode === 'water') {
+      // タップ（移動量が小さい）または口元へのドラッグで水を飲ませる
+      const isTap = interaction.movedDistPx < 22;
+      executeWaterDrink(isTap, interaction.dragWorldPos);
+    } else if (interaction.mode === 'dish') {
+      // 料理を軽くタップしただけなら元の皿へ、ドラッグして離したら口元距離と負荷を直接条件評価
+      if (interaction.movedDistPx < 14) {
+        const dish = activeTrays[interaction.slotIndex];
+        if (dish && dish.category === 'dry' && gameState.hydration < SPEC.HYDRATED_THRESHOLD) {
+          waterCup.hopAnim = 1.0;
+        }
+      } else {
+        executeDishDrop(interaction.slotIndex, interaction.dragWorldPos);
+      }
+    }
+
+    interaction.activePointerId = null;
+    interaction.mode = 'none';
+    interaction.slotIndex = -1;
+  }
+
+  canvas.addEventListener('pointerup', finishPointerInteraction);
+  canvas.addEventListener('pointercancel', finishPointerInteraction);
+
+  /* =========================================================================
+     14. CONTINUOUS FRAME LOOP (物理・表情・視点遠近・連鎖アニメーション更新)
+     ========================================================================= */
+  let prevTimeMs = performance.now();
+
+  function updateFrame(nowMs) {
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - prevTimeMs) * 0.001));
+    prevTimeMs = nowMs;
+    interaction.clockSec += dt;
+    const t = interaction.clockSec;
+    gameState.idleTime += dt;
+
+    // のど詰まりロック中でない時のみ、通常時の軽い咀嚼負荷が時間とともに少しずつ落ち着く
+    // （※ STATE_THROAT_JAMMED 過負荷ロック時は自動回復せず、水操作のみが解除する）
+    if (!gameState.mouthLocked && gameState.throatLoad > 0) {
+      gameState.throatLoad = Math.max(0, gameState.throatLoad - dt * 0.11);
+    }
+
+    // --- 1) 背景の継続的な生命感（雲・照明） ---
+    windowClouds.forEach((c) => {
+      c.mesh.position.z += c.speed * dt;
+      if (c.mesh.position.z > 1.45) c.mesh.position.z = -1.15;
+    });
+    pendantLamps.forEach((l) => {
+      l.pivot.rotation.z = Math.sin(t * 1.3 + l.phase) * 0.035;
+      l.pivot.rotation.x = Math.cos(t * 1.0 + l.phase) * 0.02;
+    });
+
+    // --- 2) お客さん（Eater）の身体・お腹蓄積・のど詰まり表現 ---
+    updateMouthWorldPos();
+
+    // 蓄積②：食べた量に応じて丸く大きくなるお腹（グロテスクにならない可愛い風船シルエット）
+    eater.bellyBump = Math.max(0, eater.bellyBump - dt * 3.2);
+    const breath = Math.sin(t * 2.6) * 0.025;
+    const growth = Math.min(1.55, eater.bellyLevel);
+    const bumpBounce = Math.sin(eater.bellyBump * Math.PI) * 0.14;
+    const bScaleXZ = 1.0 + growth * 0.92 + breath + bumpBounce;
+    const bScaleY = 1.0 + growth * 0.78 + breath * 0.8 + bumpBounce * 0.7;
+    eater.bellyMesh.scale.set(bScaleXZ, bScaleY, bScaleXZ * 1.05);
+    eater.bellyMesh.position.z = 0.13 + growth * 0.15;
+    eater.bellyMesh.position.y = 0.27 + growth * 0.04;
+
+    // 料理が口へ近づいた時の「あーん」開口と光リング
+    let nearMouthFactor = 0;
+    if (interaction.mode === 'dish' || interaction.mode === 'water') {
+      const dist = interaction.dragWorldPos.distanceTo(eater.mouthWorldPos);
+      nearMouthFactor = Math.max(0, Math.min(1, 1.35 - dist / SPEC.MOUTH_EAT_RADIUS));
+    }
+
+    eater.chewTimer = Math.max(0, eater.chewTimer - dt);
+    eater.missTiltTimer = Math.max(0, eater.missTiltTimer - dt);
+    eater.celebrateTimer = Math.max(0, eater.celebrateTimer - dt);
+
+    // 瞬き
+    eater.blinkTimer -= dt;
+    if (eater.blinkTimer <= 0) {
+      eater.isBlinking = !eater.isBlinking;
+      eater.blinkTimer = eater.isBlinking ? 0.11 : (2.4 + Math.random() * 2.2);
+    }
+
+    if (gameState.mouthLocked) {
+      // のど詰まり時：ぷっくり膨らんだ両頬、まんまる目、胸をトントン叩く手、頭上の3D水滴吹き出し
+      eater.targetMouthOpen = 0.06;
+      const puffPulse = 2.05 + Math.sin(t * 11) * 0.16;
+      eater.cheekL.scale.setScalar(puffPulse);
+      eater.cheekR.scale.setScalar(puffPulse);
+      eater.thoughtBubble.visible = true;
+      eater.thoughtBubble.position.y = 0.55 + Math.sin(t * 5.5) * 0.035;
+
+      eater.eyeOpenL.visible = false;
+      eater.eyeOpenR.visible = false;
+      eater.eyeHappyL.visible = false;
+      eater.eyeHappyR.visible = false;
+      eater.eyeJamL.visible = true;
+      eater.eyeJamR.visible = true;
+
+      // 右手で胸をトントン、左手をぱたぱた
+      eater.armR.rotation.x = -0.85 + Math.sin(t * 14) * 0.25;
+      eater.armR.rotation.z = -0.35;
+      eater.armL.rotation.x = -0.55 + Math.cos(t * 10) * 0.22;
+      eater.headGroup.rotation.z = Math.sin(t * 9) * 0.08;
+      eater.mouthRing.material.color.setHex(0xff6b81);
+      eater.mouthRing.material.opacity = nearMouthFactor * 0.55;
+    } else {
+      eater.thoughtBubble.visible = false;
+      const loadCheek = 1.0 + gameState.throatLoad * 0.55 + (eater.chewTimer > 0 ? Math.abs(Math.sin(t * 18)) * 0.38 : 0);
+      eater.cheekL.scale.setScalar(loadCheek);
+      eater.cheekR.scale.setScalar(loadCheek);
+
+      const isHappy = eater.chewTimer > 0 || eater.celebrateTimer > 0;
+      eater.eyeJamL.visible = false;
+      eater.eyeJamR.visible = false;
+      eater.eyeHappyL.visible = isHappy;
+      eater.eyeHappyR.visible = isHappy;
+      eater.eyeOpenL.visible = !isHappy;
+      eater.eyeOpenR.visible = !isHappy;
+      const blinkScaleY = eater.isBlinking ? 0.12 : 1.0;
+      eater.eyeOpenL.scale.y = blinkScaleY;
+      eater.eyeOpenR.scale.y = blinkScaleY;
+
+      if (nearMouthFactor > 0.05) {
+        eater.targetMouthOpen = 0.35 + nearMouthFactor * 0.75;
+      } else if (eater.chewTimer > 0) {
+        eater.targetMouthOpen = 0.15 + Math.abs(Math.sin(t * 18)) * 0.35;
+      } else if (eater.missTiltTimer > 0) {
+        // 空振りドロップ時：首をかしげてパクッと空振り
+        eater.targetMouthOpen = 0.25 + Math.sin(eater.missTiltTimer * 18) * 0.22;
+      } else {
+        // 待機中も時々「あーん」と口を開けて料理を欲しがる非言語アピール
+        const hungryWave = Math.max(0, Math.sin(t * 1.9) - 0.55) * 1.2;
+        eater.targetMouthOpen = 0.14 + hungryWave;
+      }
+
+      if (eater.celebrateTimer > 0) {
+        // 店長の背を越えた祝福時：大きくなったお腹を両手でぽんぽん叩いて大満足
+        eater.armL.rotation.x = -0.75 + Math.sin(t * 12) * 0.24;
+        eater.armR.rotation.x = -0.75 - Math.sin(t * 12) * 0.24;
+        eater.armL.rotation.z = -0.25;
+        eater.armR.rotation.z = 0.25;
+        eater.headGroup.rotation.z = Math.sin(t * 6) * 0.09;
+      } else {
+        eater.armL.rotation.x = -0.25 - nearMouthFactor * 0.45 + Math.sin(t * 2.2) * 0.05;
+        eater.armR.rotation.x = -0.25 - nearMouthFactor * 0.45 + Math.cos(t * 2.2) * 0.05;
+        eater.armL.rotation.z = 0;
+        eater.armR.rotation.z = 0;
+        eater.headGroup.rotation.z = eater.missTiltTimer > 0 ? 0.22 : Math.sin(t * 1.4) * 0.03;
+      }
+
+      eater.mouthRing.material.color.setHex(0xffe066);
+      eater.mouthRing.material.opacity = nearMouthFactor * 0.72;
+      eater.mouthRing.scale.setScalar(0.95 + Math.sin(t * 8) * 0.07);
+    }
+
+    eater.mouthOpen += (eater.targetMouthOpen - eater.mouthOpen) * Math.min(1, dt * 15);
+    eater.mouthInterior.scale.set(1.0 + eater.mouthOpen * 0.28, 0.35 + eater.mouthOpen * 1.05, 1.0);
+    eater.jawGroup.position.y = -0.13 - eater.mouthOpen * 0.065;
+
+    // --- 3) 店長（Chef）の段階別リアクション ---
+    chef.serveAnim = Math.max(0, chef.serveAnim - dt * 2.8);
+    if (chef.state === CHEF_STATES.PANIC_WATER) {
+      // のど詰まりで大慌て：小刻みに跳ねながら両手で水コップを指し示し、汗を飛ばす
+      chef.bodyGroup.position.y = 0.78 + Math.abs(Math.sin(t * 15)) * 0.075;
+      chef.bodyGroup.rotation.y = -0.45;
+      chef.armL.rotation.x = -1.25 + Math.sin(t * 18) * 0.22;
+      chef.armR.rotation.x = -1.15 - Math.sin(t * 18) * 0.22;
+      chef.armL.rotation.z = -0.42;
+      chef.browL.rotation.z = 0.38;
+      chef.browR.rotation.z = -0.38;
+      chef.mouthMesh.scale.set(1.2, 1.3, 0.8);
+      chef.hatGroup.position.y = 0.18 + Math.abs(Math.sin(t * 15)) * 0.04;
+      chef.sweatDrops.forEach((s, idx) => {
+        s.mesh.visible = true;
+        const p = (t * 2.6 + idx * 0.25) % 1;
+        const side = idx % 2 === 0 ? -1 : 1;
+        s.mesh.position.set(side * (0.24 + p * 0.18), 0.14 - p * 0.22, 0.14);
+      });
+    } else if (chef.state === CHEF_STATES.TOWER_SHOCKED) {
+      // 皿の山が店長の背を越えた到達状態：皿タワーを見上げてコック帽が浮き、拍手して感嘆！
+      chef.bodyGroup.position.y = 0.78 + Math.abs(Math.sin(t * 6)) * 0.04;
+      chef.bodyGroup.rotation.y = 0.58;
+      chef.headGroup.rotation.x = -0.38;
+      chef.hatGroup.position.y = 0.25 + Math.abs(Math.sin(t * 7)) * 0.09;
+      chef.armL.rotation.x = -1.1 + Math.sin(t * 14) * 0.18;
+      chef.armR.rotation.x = -1.1 - Math.sin(t * 14) * 0.18;
+      chef.armL.rotation.z = 0.25;
+      chef.armR.rotation.z = -0.25;
+      chef.browL.rotation.z = 0.28;
+      chef.browR.rotation.z = -0.28;
+      chef.mouthMesh.scale.set(1.35, 1.55, 0.8);
+      chef.sweatDrops.forEach((s) => { s.mesh.visible = false; });
+    } else if (chef.state === CHEF_STATES.HURRY) {
+      // ハイペース連食に焦って汗をかきながら急いで補充する店長
+      chef.bodyGroup.position.y = 0.78 + Math.abs(Math.sin(t * 9)) * 0.045;
+      chef.bodyGroup.rotation.y = Math.sin(t * 5) * 0.22;
+      chef.headGroup.rotation.x = 0;
+      chef.hatGroup.position.y = 0.18;
+      chef.armL.rotation.x = -0.55 + Math.sin(t * 12) * 0.35;
+      chef.armR.rotation.x = -0.55 - Math.sin(t * 12) * 0.35;
+      chef.armL.rotation.z = 0;
+      chef.armR.rotation.z = 0;
+      chef.browL.rotation.z = -0.22;
+      chef.browR.rotation.z = 0.22;
+      chef.mouthMesh.scale.set(1.1, 0.9, 0.6);
+      chef.sweatDrops.forEach((s, idx) => {
+        s.mesh.visible = idx < 2;
+        const p = (t * 1.8 + idx * 0.5) % 1;
+        s.mesh.position.set((idx === 0 ? -1 : 1) * (0.24 + p * 0.12), 0.12 - p * 0.18, 0.14);
+      });
+    } else {
+      // 余裕のにこやか店長
+      chef.bodyGroup.position.y = 0.78 + Math.sin(t * 2.4) * 0.018;
+      chef.bodyGroup.rotation.y = Math.sin(t * 1.1) * 0.10;
+      chef.headGroup.rotation.x = 0;
+      chef.hatGroup.position.y = 0.18;
+      chef.armL.rotation.x = -0.25 - chef.serveAnim * 0.55;
+      chef.armR.rotation.x = -0.25 - chef.serveAnim * 0.55;
+      chef.armL.rotation.z = 0;
+      chef.armR.rotation.z = 0;
+      chef.browL.rotation.z = 0;
+      chef.browR.rotation.z = 0;
+      chef.mouthMesh.scale.set(1.0, 0.45, 0.5);
+      chef.sweatDrops.forEach((s) => { s.mesh.visible = false; });
+    }
+
+    // --- 4) 料理トレイ＆水コップの状態更新 ---
+    activeTrays.forEach((d, idx) => {
+      if (!d) return;
+      if (d.spawnScale < 1.0) {
+        d.spawnScale = Math.min(1.0, d.spawnScale + dt * 5.2);
+        const overshoot = d.spawnScale < 1 ? Math.sin(d.spawnScale * Math.PI) * 0.12 : 0;
+        d.group.scale.setScalar(d.spawnScale + overshoot);
+      } else {
+        d.group.scale.setScalar(1.0);
+      }
+
+      const isDragged = interaction.mode === 'dish' && interaction.slotIndex === idx;
+      if (!isDragged) {
+        d.group.position.lerp(d.homePos, Math.min(1, dt * 12));
+        d.foodGroup.rotation.y = Math.sin(t * 1.5 + idx) * 0.08;
+      }
+
+      if (d.dryHalo) {
+        const dryPulse = gameState.hydration < SPEC.HYDRATED_THRESHOLD ? (0.45 + Math.sin(t * 8) * 0.35) : 0.15;
+        d.dryHalo.material.opacity = dryPulse;
+      }
+
+      // 温かい湯気または詰まりやすい料理の乾き粉パーティクル
+      d.steamTimer -= dt;
+      if (d.steamTimer <= 0) {
+        d.steamTimer = d.category === 'dry' ? 0.55 : 0.85;
+        spawnSteamOrDryMote(d.group.position, d.category === 'dry');
+      }
+    });
+
+    // 水コップのアニメーション（タップ飲水時の口元往復・氷の揺れ・緊急ビーコン）
+    waterCup.hopAnim = Math.max(0, waterCup.hopAnim - dt * 2.2);
+    if (waterCup.autoDrinkAnim > 0) {
+      waterCup.autoDrinkAnim = Math.max(0, waterCup.autoDrinkAnim - dt * 2.4);
+      const arc = Math.sin(waterCup.autoDrinkAnim * Math.PI);
+      waterCup.group.position.lerpVectors(
+        new THREE.Vector3(waterCup.homePos.x, waterCup.homePos.y + 0.02, waterCup.homePos.z),
+        new THREE.Vector3(eater.mouthWorldPos.x + 0.16, eater.mouthWorldPos.y - 0.05, eater.mouthWorldPos.z + 0.10),
+        arc
+      );
+      waterCup.group.rotation.z = arc * 0.85;
+    } else if (interaction.mode !== 'water') {
+      const targetHome = new THREE.Vector3(
+        waterCup.homePos.x,
+        waterCup.homePos.y + 0.02 + Math.abs(Math.sin(waterCup.hopAnim * Math.PI * 3)) * 0.14 * waterCup.hopAnim,
+        waterCup.homePos.z
+      );
+      waterCup.group.position.lerp(targetHome, Math.min(1, dt * 13));
+      waterCup.group.rotation.z *= 0.82;
+    }
+    waterCup.ice1.position.y = 0.21 + Math.sin(t * 3.1) * 0.008;
+    waterCup.ice2.position.y = 0.20 + Math.cos(t * 2.7) * 0.008;
+    waterCup.liquidMesh.scale.y = 0.55 + gameState.hydration * 0.45;
+
+    if (waterCup.urgentBeacon) {
+      waterCup.beaconRing.material.opacity = 0.45 + Math.sin(t * 10) * 0.38;
+      const bs = 1.0 + Math.sin(t * 10) * 0.12;
+      waterCup.beaconRing.scale.set(bs, bs, 1);
+    } else {
+      waterCup.beaconRing.material.opacity *= 0.85;
+    }
+
+    // --- 5) 蓄積① 空皿タワーの物理着地とゆらゆら揺れ ---
+    for (let i = 0; i < stackedPlates.length; i++) {
+      const sp = stackedPlates[i];
+      if (sp.mesh.position.y > sp.targetY) {
+        sp.vy += 14.0 * dt;
+        sp.mesh.position.y = Math.max(sp.targetY, sp.mesh.position.y - sp.vy * dt);
+      }
+      const heightFactor = Math.min(1.5, sp.index * 0.06);
+      const sway = Math.sin(t * 2.3 + sp.index * 0.25) * 0.008 * heightFactor;
+      sp.mesh.position.x = sp.baseX + sway;
+      sp.mesh.rotation.z = sway * 0.9;
+    }
+
+    if (crownBanner.visible) {
+      crownBanner.position.set(stackPadPos.x, gameState.plateTowerTopY + 0.22 + Math.sin(t * 4) * 0.04, stackPadPos.z);
+      crownBanner.rotation.y = t * 1.6;
+    }
+
+    // --- 6) 非言語ガイド粒（最初の一皿または長時間無操作時のみふんわり表示） ---
+    const showGuide = (gameState.platesCount === 0 || gameState.idleTime > 7.5) && interaction.mode === 'none';
+    const guideStart = gameState.mouthLocked
+      ? waterCup.homePos
+      : (activeTrays[0] ? activeTrays[0].homePos : TRAY_POSITIONS[0]);
+    guideMotes.forEach((gm) => {
+      gm.mesh.visible = showGuide;
+      if (!showGuide) return;
+      const u = (t * 0.55 + gm.offset) % 1;
+      gm.mesh.position.lerpVectors(guideStart, eater.mouthWorldPos, u);
+      gm.mesh.position.y += Math.sin(u * Math.PI) * 0.36 + 0.12;
+      gm.mesh.material.color.setHex(gameState.mouthLocked ? 0x18dcff : 0xffe066);
+      gm.mesh.material.opacity = Math.sin(u * Math.PI) * 0.78;
+    });
+
+    // --- 7) パーティクル＆紙吹雪更新 ---
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        worldGroup.remove(p.mesh);
+        p.mesh.material.dispose();
+        particles.splice(i, 1);
+        continue;
+      }
+      p.vy -= p.gravity * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.material.opacity = (1 - p.life / p.maxLife) * 0.85;
+    }
+
+    for (let i = confettiPieces.length - 1; i >= 0; i--) {
+      const c = confettiPieces[i];
+      c.life += dt;
+      if (c.life >= c.maxLife || c.mesh.position.y < 0.05) {
+        worldGroup.remove(c.mesh);
+        c.mesh.material.dispose();
+        confettiPieces.splice(i, 1);
+        continue;
+      }
+      c.mesh.position.y -= c.vy * dt;
+      c.mesh.position.x += Math.sin(t * 3.5 + c.swayPhase) * 0.35 * dt;
+      c.mesh.rotation.x += c.spinX * dt;
+      c.mesh.rotation.z += c.spinZ * dt;
+    }
+
+    // --- 8) 透視投影カメラの動的遠近制御（ドラッグ追従ドリー・皿タワー仰角・オービット） ---
+    const towerExtra = Math.max(0, gameState.plateTowerTopY - 1.65);
+    let dollyZ = (4.25 + towerExtra * 0.62) * cameraRig.aspectZoom;
+    let targetCamX = 0.40 + towerExtra * 0.14;
+    let targetCamY = 2.02 + towerExtra * 0.28;
+    let lookX = 0.38 + towerExtra * 0.16;
+    let lookY = 1.28 + towerExtra * 0.32;
+    let lookZ = 0.12;
+
+    if (interaction.mode === 'dish' || interaction.mode === 'water') {
+      // 料理や水コップをドラッグして口元へ近づける操作でカメラがぐっと寄り、3D遠近感がリアルタイムに変化する
+      dollyZ -= (0.42 + nearMouthFactor * 0.34);
+      targetCamX += (interaction.dragWorldPos.x - 0.3) * 0.26;
+      targetCamY += (interaction.dragWorldPos.y - 1.2) * 0.18;
+      lookX = lookX * 0.68 + interaction.dragWorldPos.x * 0.32;
+      lookY = lookY * 0.72 + interaction.dragWorldPos.y * 0.28;
+    }
+
+    const radiusXZ = dollyZ - lookZ;
+    const finalCamX = targetCamX + Math.sin(cameraRig.orbitYaw) * radiusXZ * 0.65;
+    const finalCamZ = lookZ + Math.cos(cameraRig.orbitYaw) * radiusXZ;
+    const finalCamY = Math.max(1.05, targetCamY + cameraRig.orbitPitch * 1.4);
+
+    cameraRig.currentPos.lerp(new THREE.Vector3(finalCamX, finalCamY, finalCamZ), Math.min(1, dt * 4.5));
+    cameraRig.currentLook.lerp(new THREE.Vector3(lookX, lookY, lookZ), Math.min(1, dt * 5.5));
+    camera.position.copy(cameraRig.currentPos);
+    camera.lookAt(cameraRig.currentLook);
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(updateFrame);
+  }
+
+  function handleResize() {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const aspect = w / h;
+    camera.aspect = aspect;
+    // 縦長や狭いサイドパネル幅でもお客さんのお腹から右端の皿タワーまで切れないよう自動距離補正
+    cameraRig.aspectZoom = aspect < 1.28 ? Math.min(1.85, 1.32 / Math.max(0.52, aspect)) : 1.0;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  }
+  window.addEventListener('resize', handleResize);
+  handleResize();
+
+  /* =========================================================================
+     15. INTERACTIVE COMPLETION VERIFICATION (完了条件4：3種類の具体的入力値による分岐検証)
+     ========================================================================= */
+  function verifyInteractiveCompletion() {
+    const mouthAnchor = { x: -1.02, y: 1.38, z: 0.68 };
+
+    // 検証ケース1：有効入力範囲のテーブル右端座標でドロップ（空振り・落下＝自動補正なしの目標不成立状態①）
+    const case1Input = {
+      itemType: 'small',
+      dropPos: { x: 1.48, y: 0.86, z: 0.60 },
+      feedIntervalSec: 2.5
+    };
+    const case1Snap = {
+      mouthPos: mouthAnchor,
+      throatLoad: 0.10,
+      hydration: 0.70,
+      mouthLocked: false,
+      plateTowerTopY: 1.18,
+      chefHeadTopY: SPEC.CHEF_HEAD_TOP_Y,
+      chefState: CHEF_STATES.CALM
+    };
+    const out1 = evaluateInteractionTransition(case1Input, case1Snap);
+
+    // 検証ケース2：口元判定圏内へ適切な間隔・水分でドロップし店長頭頂高を突破（目標成立状態）
+    const case2Input = {
+      itemType: 'large',
+      dropPos: { x: -0.98, y: 1.36, z: 0.66 },
+      feedIntervalSec: 2.2
+    };
+    const case2Snap = {
+      mouthPos: mouthAnchor,
+      throatLoad: 0.25,
+      hydration: 0.80,
+      mouthLocked: false,
+      plateTowerTopY: 2.30,
+      chefHeadTopY: SPEC.CHEF_HEAD_TOP_Y,
+      chefState: CHEF_STATES.CALM
+    };
+    const out2 = evaluateInteractionTransition(case2Input, case2Snap);
+
+    // 検証ケース3：水分不足かつ短い間隔で第3段階の詰まりやすい料理を口元へドロップ（過負荷破綻＝自動補正なしの目標不成立状態②）
+    const case3Input = {
+      itemType: 'dry',
+      dropPos: { x: -1.00, y: 1.37, z: 0.67 },
+      feedIntervalSec: 0.45
+    };
+    const case3Snap = {
+      mouthPos: mouthAnchor,
+      throatLoad: 0.18,
+      hydration: 0.12,
+      mouthLocked: false,
+      plateTowerTopY: 1.75,
+      chefHeadTopY: SPEC.CHEF_HEAD_TOP_Y,
+      chefState: CHEF_STATES.HURRY
+    };
+    const out3 = evaluateInteractionTransition(case3Input, case3Snap);
+
+    console.assert(out1.outcomeId === OUTCOME_STATES.DROP_MISSED && out1.platesDelta === 0, 'Case 1 failed');
+    console.assert(out2.outcomeId === OUTCOME_STATES.TOWER_CROWNED && out2.nextChefState === CHEF_STATES.TOWER_SHOCKED, 'Case 2 failed');
+    console.assert(out3.outcomeId === OUTCOME_STATES.THROAT_JAMMED && out3.nextMouthLocked === true && out3.nextChefState === CHEF_STATES.PANIC_WATER, 'Case 3 failed');
+
+    return [
+      {
+        caseId: 1,
+        concreteInput: case1Input,
+        conditionExpr: "input.itemType !== 'water' && distToMouth > 1.35 (distToMouth = 2.55)",
+        reachedStateId: out1.outcomeId,
+        structuralChange: '自動吸引補正を行わず料理メッシュが元の木製トレイへ帰還し、空皿タワー枚数・お腹メッシュサイズは不変、客が首を傾げる空振り動作を行う'
+      },
+      {
+        caseId: 2,
+        concreteInput: case2Input,
+        conditionExpr: '!snapshot.mouthLocked && distToMouth <= 1.35 && nextThroatLoad < 1.0 && nextTowerTopY >= 2.40 (2.45 >= 2.40)',
+        reachedStateId: out2.outcomeId,
+        structuralChange: '料理メッシュが消滅して新規3D空皿が積層され店長のコック帽頂点(y=2.40)を突破、頭上に黄金3D王冠と紙吹雪群が出現し、店長がCHEF_TOWER_SHOCKED(仰天・拍手姿勢)へ遷移'
+      },
+      {
+        caseId: 3,
+        concreteInput: case3Input,
+        conditionExpr: '!snapshot.mouthLocked && distToMouth <= 1.35 && nextThroatLoad >= 1.0 (hydration 0.12 < 0.45 により nextThroatLoad = 1.40)',
+        reachedStateId: out3.outcomeId,
+        structuralChange: '時間経過で自動解除されない mouthLocked=true へ遷移して全料理の口元投入が物理反発で拒否(実行可能な有効操作が水コップのみに制限)され、両頬3D球体が急膨張・頭上に3D水滴吹き出しが出現し、連動して店長がCHEF_PANIC_WATER(水コップ案内)へ遷移'
+      }
+    ];
+  }
+
+  window.__verifyInteractiveStates = verifyInteractiveCompletion;
+  window.__dinerState = () => ({
+    platesCount: gameState.platesCount,
+    plateTowerTopY: Number(gameState.plateTowerTopY.toFixed(3)),
+    chefHeadTopY: SPEC.CHEF_HEAD_TOP_Y,
+    bellyLevel: Number(eater.bellyLevel.toFixed(3)),
+    currentStage: gameState.currentStage,
+    throatLoad: Number(gameState.throatLoad.toFixed(3)),
+    hydration: Number(gameState.hydration.toFixed(3)),
+    mouthLocked: gameState.mouthLocked,
+    chefState: chef.state,
+    lastOutcomeId: gameState.lastOutcomeId
+  });
+
+  window.addEventListener('load', () => {
+    verifyInteractiveCompletion();
+    prevTimeMs = performance.now();
+    requestAnimationFrame(updateFrame);
+  });
+})();
+
+/*
+================================================================================
+【インタラクティブ実装の完了条件（条件4）検証マッピング明記】
+
+1. 空振り・落下ケース（目標不成立状態①・自動補正なし）
+   - 具体的入力値: { itemType: 'small', dropPos: { x: 1.48, y: 0.86, z: 0.60 }, feedIntervalSec: 2.5 }
+   - 発火条件式: input.itemType !== 'water' && Math.hypot(dx, dy, dz) > 1.35  (実測距離 2.55 > 1.35)
+   - 到達状態ID: 'STATE_DROP_MISSED'
+   - 発生する構造変化: 口への自動吸引補正を行わず料理3Dメッシュが元のトレイ座標へ落下帰還し、
+     空皿タワーへの皿メッシュ追加なし（platesDelta = 0）、お腹メッシュ膨張なし、客が空振り動作へ遷移。
+
+2. 店長の背越え完食ケース（目標成立状態）
+   - 具体的入力値: { itemType: 'large', dropPos: { x: -0.98, y: 1.36, z: 0.66 }, feedIntervalSec: 2.2 }
+     （※累積高さ plateTowerTopY = 2.30, hydration = 0.80 状態からの投入）
+   - 発火条件式: !mouthLocked && distToMouth <= 1.35 && nextThroatLoad < 1.0 && nextTowerTopY >= 2.40
+     (実測距離 0.05 <= 1.35, nextThroatLoad = 0.45 < 1.0, nextTowerTopY = 2.45 >= 2.40)
+   - 到達状態ID: 'STATE_TOWER_CROWNED'（背越え前の通常完食時は 'STATE_SMOOTH_SWALLOW'）
+   - 発生する構造変化: 料理3Dメッシュが消滅し新規3D空皿メッシュが積層されて店長コック帽頂点(y=2.40)を突破、
+     タワー頂部に3D黄金王冠メッシュと紙吹雪メッシュ群が生成され、店長が 'CHEF_TOWER_SHOCKED'（仰天・拍手）へ遷移。
+
+3. 水分不足・高速連投による過負荷破綻ケース（目標不成立状態②・自動補正なし）
+   - 具体的入力値: { itemType: 'dry', dropPos: { x: -1.00, y: 1.37, z: 0.67 }, feedIntervalSec: 0.45 }
+     （※水分不足 hydration = 0.12 < 0.45 状態での第3段階料理投入）
+   - 発火条件式: !mouthLocked && distToMouth <= 1.35 && nextThroatLoad >= 1.0
+     (実測距離 0.03 <= 1.35, nextThroatLoad = 1.40 >= 1.0)
+   - 到達状態ID: 'STATE_THROAT_JAMMED'
+   - 発生する構造変化: 時間経過による自動解除は行われず mouthLocked = true となり、全料理トレイの
+     canBeEaten = false（口へ運んでも頬で弾かれる状態）へ変更され次に実行可能な有効操作が「水コップ」のみに制限。
+     客の両頬3D球体が急膨張し頭上に3D水滴吹き出しメッシュが出現、連鎖で水コップ発光リングと店長の
+     'CHEF_PANIC_WATER'（大慌てで水コップを指差す姿勢）が発火する。
+================================================================================
+*/
+</script>
+</body>
+</html>
