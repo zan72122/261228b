@@ -1,0 +1,2679 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Claw Collection Arcade</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #1d1630;
+      touch-action: none;
+    }
+    #app-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #webgl-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    .hud-btn {
+      position: absolute;
+      top: 18px;
+      width: 60px;
+      height: 60px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.85);
+      background: rgba(38, 28, 66, 0.72);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32), inset 0 2px 6px rgba(255, 255, 255, 0.25);
+      transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease, opacity 0.25s ease;
+      z-index: 20;
+      touch-action: none;
+    }
+    .hud-btn:active {
+      transform: scale(0.9);
+    }
+    #btn-overview {
+      left: 18px;
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(0.82);
+    }
+    #btn-overview.visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: scale(1);
+    }
+    #btn-sound {
+      right: 18px;
+    }
+    .hud-btn svg {
+      width: 30px;
+      height: 30px;
+      fill: none;
+      stroke: #fff6d6;
+      stroke-width: 2.3;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    #btn-sound.muted svg {
+      stroke: rgba(255, 246, 214, 0.45);
+    }
+    /* Wordless animated gesture ring hint shown only before first action */
+    #gesture-hint {
+      position: absolute;
+      left: 50%;
+      bottom: 34px;
+      transform: translateX(-50%);
+      width: 74px;
+      height: 74px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255, 238, 160, 0.42) 0%, rgba(255, 238, 160, 0) 72%);
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 15;
+      transition: opacity 0.4s ease;
+    }
+    #gesture-hint.hidden {
+      opacity: 0;
+    }
+    #gesture-hint svg {
+      width: 44px;
+      height: 44px;
+      animation: pulseTap 1.8s ease-in-out infinite;
+      filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.35));
+    }
+    @keyframes pulseTap {
+      0%, 100% { transform: translateY(4px) scale(1); }
+      50% { transform: translateY(-6px) scale(0.9); }
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+  <div id="app-container">
+    <canvas id="webgl-canvas"></canvas>
+
+    <!-- Pure icon button: Zoom back out to Shop & Shelf overview (zero text/digits) -->
+    <button id="btn-overview" class="hud-btn" type="button" aria-label="overview">
+      <svg viewBox="0 0 32 32">
+        <rect x="4" y="5" width="24" height="7" rx="2" fill="rgba(255,225,130,0.28)" />
+        <circle cx="9" cy="8.5" r="1.5" fill="#ffe484" stroke="none" />
+        <circle cx="16" cy="8.5" r="1.5" fill="#ff9eb5" stroke="none" />
+        <circle cx="23" cy="8.5" r="1.5" fill="#8ce8ff" stroke="none" />
+        <rect x="4" y="15" width="7" height="12" rx="1.6" />
+        <rect x="12.5" y="15" width="7" height="12" rx="1.6" />
+        <rect x="21" y="15" width="7" height="12" rx="1.6" />
+      </svg>
+    </button>
+
+    <!-- Pure icon button: Audio mute toggle (zero text/digits) -->
+    <button id="btn-sound" class="hud-btn" type="button" aria-label="audio">
+      <svg id="icon-sound-on" viewBox="0 0 32 32">
+        <path d="M6 12h5l7-6v20l-7-6H6z" fill="rgba(255,246,214,0.25)" />
+        <path d="M22 11c2 2.5 2 7.5 0 10" />
+        <path d="M25.5 7.5c3.8 4.5 3.8 12.5 0 17" />
+      </svg>
+      <svg id="icon-sound-off" viewBox="0 0 32 32" style="display:none;">
+        <path d="M6 12h5l7-6v20l-7-6H6z" fill="rgba(255,246,214,0.12)" />
+        <path d="M22 12l7 8" />
+        <path d="M29 12l-7 8" />
+      </svg>
+    </button>
+
+    <!-- Pure visual hand-tap cue (no text) -->
+    <div id="gesture-hint">
+      <svg viewBox="0 0 48 48" fill="none">
+        <circle cx="24" cy="14" r="8" stroke="#ffe57f" stroke-width="2.5" stroke-dasharray="4 3" />
+        <path d="M24 14v17m0-17c-2.2 0-4 1.8-4 4v12l-3.2-2.4c-1.5-1.1-3.6-.8-4.7.7-.9 1.2-.8 2.9.2 4l8.4 9.2c1.5 1.6 3.6 2.5 5.8 2.5h4.5c4.4 0 8-3.6 8-8v-7c0-2.2-1.8-4-4-4-.9 0-1.7.3-2.3.8-.5-1.6-2-2.8-3.7-2.8-.9 0-1.8.3-2.4.9-.6-1.4-2-2.4-3.6-2.4" fill="#fff6dd" stroke="#3a285c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* =========================================================================
+       * 1. EXACT QUANTIFIED SPECIFICATION CONSTANTS (核の指示文の物量・閾値そのまま)
+       * ========================================================================= */
+      const CONFIG = {
+        MACHINE_COUNT: 3,               // 店内3段階の台
+        SHELF_TOTAL_SLOTS: 18,          // 取った景品が並ぶコレクション棚：全18枠 (3段×6列)
+        DROPPED_PILE_MAX: 30,           // 落ちた景品の山：最大30個まで実物積層
+        BOUNDS_X: 0.84,                 // 台内部の爪可動範囲 X ∈ [-0.84, 0.84]
+        BOUNDS_Z: 0.60,                 // 台内部の爪可動範囲 Z ∈ [-0.60, 0.60]
+        CHUTE_LOCAL: { x: -0.66, z: 0.43 }, // 各台の取り出し口ローカル座標
+        STAGES: [
+          {
+            id: 0,
+            key: 'SMALL_MASCOTS',
+            initialPrizeCount: 12,      // 第1段階：小さい景品の台 12個
+            unlockShelfThreshold: 0,    // 最初から解放
+            cabinetX: -3.55,
+            cabinetZ: -0.15,
+            sweetRadius: 0.25,          // 重心キャッチ半径（吸着ゆとり込み）
+            edgeRadius: 0.44,           // 端引っかかり→途中落下半径
+            maxSafeAngle: Math.PI,      // 丸いマスコットはどの角度でも吸着しやすい
+            assistRadius: 0.31,
+            assistPull: 0.34,
+            prizeScale: 0.20,
+            weight: 0.35,
+            bodyColor: 0x6fe3c1,
+            trimColor: 0xff8da1,
+            roofColor: 0xffe07d
+          },
+          {
+            id: 1,
+            key: 'BOXED_PRIZES',
+            initialPrizeCount: 10,      // 第2段階：箱入り景品の台 10個
+            unlockShelfThreshold: 3,    // 棚に景品が3個並ぶと解放
+            cabinetX: 0.0,
+            cabinetZ: -0.55,
+            sweetRadius: 0.25,
+            edgeRadius: 0.44,
+            maxSafeAngle: 0.58,         // 箱の短辺・長辺へ爪角度を揃えると安定（約33度以内）
+            assistRadius: 0.29,
+            assistPull: 0.30,
+            prizeScale: 0.25,
+            weight: 0.62,
+            bodyColor: 0xffd66b,
+            trimColor: 0x5bc0ff,
+            roofColor: 0xff92b2
+          },
+          {
+            id: 2,
+            key: 'LARGE_PLUSHES',
+            initialPrizeCount: 6,       // 第3段階：大きな景品の台 6個
+            unlockShelfThreshold: 7,    // 棚に景品が7個並ぶと解放
+            cabinetX: 3.55,
+            cabinetZ: -0.15,
+            sweetRadius: 0.23,
+            edgeRadius: 0.46,
+            maxSafeAngle: 0.52,         // 胴体のくびれ・重心と角度を合わせると持ち上がる（約30度以内）
+            assistRadius: 0.27,
+            assistPull: 0.26,
+            prizeScale: 0.35,
+            weight: 0.88,
+            bodyColor: 0xc29bff,
+            trimColor: 0xff70a6,
+            roofColor: 0xffdf6d
+          }
+        ]
+      };
+
+      /* Deterministic PRNG so prize placements and verifications are 100% reproducible */
+      function createPRNG(seed) {
+        let s = seed >>> 0;
+        return function () {
+          s = (s * 1664525 + 1013904223) >>> 0;
+          return s / 4294967296;
+        };
+      }
+
+      /* Shortest undirected pinch-axis angular difference in [0, PI/2] */
+      function axisAngleDiff(angleA, angleB) {
+        let d = (angleA - angleB) % Math.PI;
+        if (d < 0) d += Math.PI;
+        if (d > Math.PI / 2) d = Math.PI - d;
+        return d;
+      }
+
+      function clamp(v, min, max) {
+        return v < min ? min : (v > max ? max : v);
+      }
+
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      /* =========================================================================
+       * 2. DETERMINISTIC PRIZE LAYOUTS PER STAGE (12, 10, 6 items)
+       * ========================================================================= */
+      const STAGE_LAYOUTS = [
+        // Stage 0: 12 small mascots (Item 0 at (0,0), corner (-0.82,-0.58) clear)
+        [
+          { x: 0.00, z: 0.00, angle: 0.00, kind: 0, palette: 0 },
+          { x: -0.45, z: 0.05, angle: 0.40, kind: 1, palette: 1 },
+          { x: 0.70, z: 0.28, angle: -0.35, kind: 2, palette: 2 },
+          { x: 0.68, z: -0.30, angle: 0.75, kind: 3, palette: 3 },
+          { x: 0.12, z: 0.43, angle: -0.60, kind: 4, palette: 4 },
+          { x: 0.08, z: -0.45, angle: 0.25, kind: 0, palette: 5 },
+          { x: -0.30, z: 0.40, angle: 1.05, kind: 1, palette: 2 },
+          { x: -0.28, z: -0.39, angle: -0.90, kind: 2, palette: 0 },
+          { x: -0.68, z: -0.10, angle: 0.50, kind: 3, palette: 4 },
+          { x: 0.43, z: 0.46, angle: -0.20, kind: 4, palette: 1 },
+          { x: 0.41, z: -0.46, angle: 0.95, kind: 0, palette: 3 },
+          { x: -0.10, z: 0.25, angle: -0.45, kind: 2, palette: 5 }
+        ],
+        // Stage 1: 10 boxed prizes (Item 0 at (0,0) with pinchAngle 0.0, corner (-0.82,-0.58) clear)
+        [
+          { x: 0.00, z: 0.00, angle: 0.00, kind: 0, palette: 0 },
+          { x: 0.48, z: 0.04, angle: 1.15, kind: 1, palette: 1 },
+          { x: -0.44, z: -0.02, angle: 0.45, kind: 2, palette: 2 },
+          { x: 0.24, z: 0.38, angle: -0.72, kind: 0, palette: 3 },
+          { x: -0.18, z: 0.38, angle: 0.15, kind: 1, palette: 4 },
+          { x: 0.64, z: 0.38, angle: 0.90, kind: 2, palette: 5 },
+          { x: 0.58, z: -0.36, angle: -0.35, kind: 0, palette: 2 },
+          { x: 0.12, z: -0.40, angle: 1.38, kind: 1, palette: 0 },
+          { x: -0.32, z: -0.36, angle: -0.55, kind: 2, palette: 3 },
+          { x: -0.68, z: 0.04, angle: 0.80, kind: 0, palette: 1 }
+        ],
+        // Stage 2: 6 large jumbo toys (Item 0 at (0,0) with pinchAngle 0.0, corner (-0.82,-0.58) clear)
+        [
+          { x: 0.00, z: 0.00, angle: 0.00, kind: 0, palette: 0 },
+          { x: 0.54, z: 0.16, angle: 0.95, kind: 1, palette: 1 },
+          { x: -0.48, z: 0.02, angle: -0.65, kind: 2, palette: 2 },
+          { x: 0.38, z: -0.36, angle: 0.30, kind: 3, palette: 3 },
+          { x: -0.16, z: -0.38, angle: 1.25, kind: 4, palette: 4 },
+          { x: 0.16, z: 0.40, angle: -0.45, kind: 5, palette: 5 }
+        ]
+      ];
+
+      /* =========================================================================
+       * 3. PURE LOGICAL STATE & MULTI-BRANCH EVALUATION ENGINE
+       *    (Used identically by live 3D gameplay AND deterministic verification)
+       * ========================================================================= */
+      function createInitialLogicalState() {
+        const machines = CONFIG.STAGES.map(function (cfg, sIdx) {
+          const layout = STAGE_LAYOUTS[sIdx];
+          const activePrizes = layout.map(function (item, idx) {
+            return {
+              uid: 's' + sIdx + '_p' + idx,
+              stageId: sIdx,
+              x: item.x,
+              z: item.z,
+              pinchAngle: item.angle,
+              kind: item.kind,
+              palette: item.palette,
+              status: 'IN_CABINET'
+            };
+          });
+          return {
+            id: sIdx,
+            unlocked: sIdx === 0,
+            spotlightOn: sIdx === 0,
+            barrierOpen: sIdx === 0,
+            supportLevel: 0,
+            supportLiftY: 0,
+            activePrizes: activePrizes,
+            clawX: 0.0,
+            clawZ: 0.18,
+            clawAngle: 0.0,
+            refillGeneration: 0
+          };
+        });
+
+        const shelfSlots = [];
+        for (let i = 0; i < CONFIG.SHELF_TOTAL_SLOTS; i++) {
+          shelfSlots.push({
+            slotIndex: i,
+            occupied: false,
+            prizeData: null
+          });
+        }
+
+        return {
+          mode: 'SHOP_OVERVIEW', // 'SHOP_OVERVIEW' | 'MACHINE_AIM' | 'CLAW_BUSY'
+          selectedStageId: null,
+          lastTerminalStateId: 'NONE',
+          grandIllumination: false,
+          machines: machines,
+          collectionShelf: {
+            occupiedCount: 0,
+            totalCollectedEver: 0,
+            slots: shelfSlots
+          },
+          droppedPile: {
+            items: [],        // capped at CONFIG.DROPPED_PILE_MAX (30)
+            totalDroppedEver: 0,
+            ridgeOverflowBonusCount: 0
+          }
+        };
+      }
+
+      /**
+       * Evaluates user claw input { stageId, clawX, clawZ, clawAngle } directly
+       * in conditional branching expressions (no fixed outcome, no universal snap).
+       */
+      function evaluateClawInput(logicalState, input) {
+        const stageId = input.stageId;
+        const machine = logicalState.machines[stageId];
+        const cfg = CONFIG.STAGES[stageId];
+
+        if (!machine || !machine.unlocked) {
+          return {
+            terminalStateId: 'STATE_LOCKED_CABINET',
+            targetPrize: null,
+            planarDist: Infinity,
+            angleError: 0,
+            effectiveSweetRadius: 0,
+            effectiveEdgeRadius: 0,
+            dropNormalizedHeight: 0
+          };
+        }
+
+        const cx = clamp(input.clawX, -CONFIG.BOUNDS_X, CONFIG.BOUNDS_X);
+        const cz = clamp(input.clawZ, -CONFIG.BOUNDS_Z, CONFIG.BOUNDS_Z);
+        const cAngle = input.clawAngle || 0;
+
+        // Support bonus propagated from accumulated droppedPile -> machine.supportLevel
+        const supportBonus = Math.min(0.065, machine.supportLevel * 0.012);
+        const effectiveSweetRadius = cfg.sweetRadius + supportBonus;
+        const effectiveEdgeRadius = cfg.edgeRadius + supportBonus * 0.5;
+
+        let nearestPrize = null;
+        let minDist = Infinity;
+        for (let i = 0; i < machine.activePrizes.length; i++) {
+          const p = machine.activePrizes[i];
+          if (p.status !== 'IN_CABINET') continue;
+          const d = Math.hypot(cx - p.x, cz - p.z);
+          if (d < minDist) {
+            minDist = d;
+            nearestPrize = p;
+          }
+        }
+
+        // Branch 3: Empty air / gap drop (no auto-correction to distant prizes)
+        if (!nearestPrize || minDist > effectiveEdgeRadius) {
+          return {
+            terminalStateId: 'STATE_MISSED_NUDGE',
+            targetPrize: null,
+            planarDist: minDist,
+            angleError: 0,
+            effectiveSweetRadius: effectiveSweetRadius,
+            effectiveEdgeRadius: effectiveEdgeRadius,
+            dropNormalizedHeight: 0,
+            clampedX: cx,
+            clampedZ: cz,
+            clawAngle: cAngle
+          };
+        }
+
+        const angleError = axisAngleDiff(cAngle, nearestPrize.pinchAngle);
+
+        // Branch 1: Goal success state (center of gravity & pinch axis aligned)
+        if (minDist <= effectiveSweetRadius && angleError <= cfg.maxSafeAngle) {
+          return {
+            terminalStateId: 'STATE_CAUGHT_SHELF',
+            targetPrize: nearestPrize,
+            planarDist: minDist,
+            angleError: angleError,
+            effectiveSweetRadius: effectiveSweetRadius,
+            effectiveEdgeRadius: effectiveEdgeRadius,
+            dropNormalizedHeight: 1.0,
+            clampedX: cx,
+            clampedZ: cz,
+            clawAngle: cAngle
+          };
+        }
+
+        // Branch 2: Un-auto-corrected failure/drop state (edge hook or misaligned angle -> mid-air slip)
+        const distPenalty = clamp((minDist - effectiveSweetRadius) / Math.max(0.01, effectiveEdgeRadius - effectiveSweetRadius), 0, 1);
+        const anglePenalty = cfg.maxSafeAngle < Math.PI
+          ? clamp((angleError - cfg.maxSafeAngle) / (Math.PI / 2 - cfg.maxSafeAngle), 0, 1)
+          : 0;
+        const instability = clamp(Math.max(distPenalty, anglePenalty * 0.9), 0.15, 0.95);
+        const dropNormalizedHeight = clamp(0.88 - instability * 0.52, 0.28, 0.84);
+
+        return {
+          terminalStateId: 'STATE_SLIPPED_PILE',
+          targetPrize: nearestPrize,
+          planarDist: minDist,
+          angleError: angleError,
+          effectiveSweetRadius: effectiveSweetRadius,
+          effectiveEdgeRadius: effectiveEdgeRadius,
+          dropNormalizedHeight: dropNormalizedHeight,
+          instability: instability,
+          clampedX: cx,
+          clampedZ: cz,
+          clawAngle: cAngle
+        };
+      }
+
+      /**
+       * Applies the evaluated transition + 2-stage element-to-element state propagation
+       * onto a logical state object (used by both live completion and verification).
+       */
+      function commitLogicalOutcome(logicalState, input, evaluation) {
+        const machine = logicalState.machines[input.stageId];
+        logicalState.lastTerminalStateId = evaluation.terminalStateId;
+
+        if (evaluation.terminalStateId === 'STATE_CAUGHT_SHELF') {
+          const prize = evaluation.targetPrize;
+          // Element A mutation: remove prize from cabinet, mark COLLECTED_ON_SHELF
+          machine.activePrizes = machine.activePrizes.filter(function (p) {
+            return p.uid !== prize.uid;
+          });
+          prize.status = 'COLLECTED_ON_SHELF';
+
+          // Element B conditional firing: populate next slot in 18-slot Collection Shelf
+          const shelf = logicalState.collectionShelf;
+          const slotIdx = shelf.occupiedCount < CONFIG.SHELF_TOTAL_SLOTS
+            ? shelf.occupiedCount
+            : (shelf.totalCollectedEver % CONFIG.SHELF_TOTAL_SLOTS);
+          shelf.slots[slotIdx].occupied = true;
+          shelf.slots[slotIdx].prizeData = prize;
+          if (shelf.occupiedCount < CONFIG.SHELF_TOTAL_SLOTS) {
+            shelf.occupiedCount += 1;
+          }
+          shelf.totalCollectedEver += 1;
+
+          // Element C state transition: unlock higher-stage machines when shelf threshold reached
+          const unlockedNow = [];
+          for (let s = 0; s < CONFIG.STAGES.length; s++) {
+            const stCfg = CONFIG.STAGES[s];
+            const targetMachine = logicalState.machines[s];
+            if (!targetMachine.unlocked && shelf.occupiedCount >= stCfg.unlockShelfThreshold) {
+              targetMachine.unlocked = true;
+              targetMachine.spotlightOn = true;
+              targetMachine.barrierOpen = true;
+              unlockedNow.push(s);
+            }
+          }
+          if (shelf.occupiedCount >= CONFIG.SHELF_TOTAL_SLOTS) {
+            logicalState.grandIllumination = true;
+          }
+
+          return {
+            terminalStateId: 'STATE_CAUGHT_SHELF',
+            slotIdx: slotIdx,
+            unlockedStages: unlockedNow,
+            nudgeTargets: [],
+            pileOverflowPrize: null
+          };
+        }
+
+        if (evaluation.terminalStateId === 'STATE_SLIPPED_PILE') {
+          const prize = evaluation.targetPrize;
+          // Element A mutation: prize slips mid-lift -> removed from cabinet bed, marked DROPPED_IN_PILE
+          machine.activePrizes = machine.activePrizes.filter(function (p) {
+            return p.uid !== prize.uid;
+          });
+          prize.status = 'DROPPED_IN_PILE';
+
+          // Element B conditional firing: add to 30-item Dropped Prize Pile
+          const pile = logicalState.droppedPile;
+          pile.totalDroppedEver += 1;
+          let evictedOldest = null;
+          if (pile.items.length >= CONFIG.DROPPED_PILE_MAX) {
+            evictedOldest = pile.items.shift();
+          }
+          pile.items.push(prize);
+
+          // Element C state propagation: dropped pile height raises cabinet's internal support cushion lift
+          machine.supportLevel = Math.min(6, machine.supportLevel + 1);
+          machine.supportLiftY = machine.supportLevel * 0.032;
+
+          // Secondary mountain-ridge cascade only when pile already stacked high (>= 8 drops & multiple of 6)
+          let ridgeCascadeSlot = -1;
+          let ridgePrize = null;
+          if (pile.items.length >= 8 && pile.totalDroppedEver % 6 === 0 && logicalState.collectionShelf.occupiedCount < CONFIG.SHELF_TOTAL_SLOTS) {
+            // An older perched item on the mountain ridge tumbles over into the take-out tray!
+            ridgePrize = pile.items.shift();
+            ridgePrize.status = 'COLLECTED_ON_SHELF';
+            const shelf = logicalState.collectionShelf;
+            ridgeCascadeSlot = shelf.occupiedCount;
+            shelf.slots[ridgeCascadeSlot].occupied = true;
+            shelf.slots[ridgeCascadeSlot].prizeData = ridgePrize;
+            shelf.occupiedCount += 1;
+            shelf.totalCollectedEver += 1;
+            pile.ridgeOverflowBonusCount += 1;
+            for (let s = 0; s < CONFIG.STAGES.length; s++) {
+              if (!logicalState.machines[s].unlocked && shelf.occupiedCount >= CONFIG.STAGES[s].unlockShelfThreshold) {
+                logicalState.machines[s].unlocked = true;
+                logicalState.machines[s].spotlightOn = true;
+                logicalState.machines[s].barrierOpen = true;
+              }
+            }
+          }
+
+          return {
+            terminalStateId: 'STATE_SLIPPED_PILE',
+            evictedOldest: evictedOldest,
+            newSupportLiftY: machine.supportLiftY,
+            ridgeCascadeSlot: ridgeCascadeSlot,
+            ridgePrize: ridgePrize,
+            nudgeTargets: []
+          };
+        }
+
+        // Branch 3: STATE_MISSED_NUDGE (empty air miss -> laterally nudges nearby cabinet prizes)
+        const nudged = [];
+        const nudgeRadius = 0.65;
+        for (let i = 0; i < machine.activePrizes.length; i++) {
+          const p = machine.activePrizes[i];
+          const dx = p.x - evaluation.clampedX;
+          const dz = p.z - evaluation.clampedZ;
+          const dist = Math.hypot(dx, dz);
+          if (dist < nudgeRadius) {
+            const push = (1 - dist / nudgeRadius) * 0.14;
+            const nx = dist > 0.001 ? dx / dist : 1;
+            const nz = dist > 0.001 ? dz / dist : 0;
+            p.x = clamp(p.x + nx * push, -CONFIG.BOUNDS_X + 0.12, CONFIG.BOUNDS_X - 0.12);
+            p.z = clamp(p.z + nz * push, -CONFIG.BOUNDS_Z + 0.12, CONFIG.BOUNDS_Z - 0.12);
+            p.pinchAngle = ((p.pinchAngle + 0.28) % Math.PI);
+            nudged.push(p);
+          }
+        }
+        return {
+          terminalStateId: 'STATE_MISSED_NUDGE',
+          nudgeTargets: nudged
+        };
+      }
+
+      /* =========================================================================
+       * 4. PROCEDURAL COZY WEB AUDIO SYNTHESIZER (No external audio files)
+       * ========================================================================= */
+      const Sound = (function () {
+        let ctx = null;
+        let muted = false;
+        let bgmTimer = null;
+        let stepIdx = 0;
+        const melody = [523.25, 659.25, 783.99, 659.25, 587.33, 698.46, 880.0, 698.46, 523.25, 659.25, 783.99, 1046.5, 880.0, 783.99, 698.46, 587.33];
+
+        function ensure() {
+          if (!ctx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) ctx = new AC();
+          }
+          if (ctx && ctx.state === 'suspended') {
+            ctx.resume().catch(function () {});
+          }
+          if (ctx && !bgmTimer) {
+            bgmTimer = setInterval(playBgmNote, 360);
+          }
+        }
+
+        function playTone(freq, dur, type, vol, slideTo, delaySec) {
+          if (muted || !ctx) return;
+          const now = ctx.currentTime + (delaySec || 0);
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = type || 'sine';
+          osc.frequency.setValueAtTime(freq, now);
+          if (slideTo) {
+            osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), now + dur);
+          }
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(vol || 0.1, now + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + dur + 0.02);
+        }
+
+        function playBgmNote() {
+          if (muted || !ctx || ctx.state !== 'running') return;
+          const f = melody[stepIdx % melody.length];
+          stepIdx++;
+          playTone(f, 0.24, 'triangle', 0.028);
+          if (stepIdx % 4 === 1) {
+            playTone(f * 0.5, 0.32, 'sine', 0.022);
+          }
+        }
+
+        return {
+          unlock: ensure,
+          toggleMute: function () {
+            ensure();
+            muted = !muted;
+            return muted;
+          },
+          isMuted: function () { return muted; },
+          selectCabinet: function () {
+            ensure();
+            playTone(523.25, 0.12, 'triangle', 0.11, 659.25, 0);
+            playTone(783.99, 0.18, 'triangle', 0.11, 1046.5, 0.07);
+          },
+          lockedBoing: function () {
+            ensure();
+            playTone(220, 0.14, 'sawtooth', 0.06, 170, 0);
+            playTone(190, 0.18, 'triangle', 0.07, 150, 0.1);
+          },
+          snapTick: function () {
+            ensure();
+            playTone(987.77, 0.06, 'sine', 0.055, 1174.66, 0);
+          },
+          clawDrop: function () {
+            ensure();
+            playTone(620, 0.35, 'sine', 0.08, 290, 0);
+          },
+          grasp: function () {
+            ensure();
+            playTone(330, 0.14, 'triangle', 0.1, 490, 0);
+          },
+          wobble: function () {
+            ensure();
+            playTone(420, 0.09, 'sine', 0.07, 360, 0);
+            playTone(360, 0.09, 'sine', 0.07, 430, 0.09);
+          },
+          slipDrop: function () {
+            ensure();
+            playTone(480, 0.26, 'triangle', 0.12, 165, 0);
+            playTone(210, 0.18, 'sine', 0.11, 310, 0.22);
+            playTone(260, 0.16, 'sine', 0.08, 190, 0.35);
+          },
+          catchWin: function () {
+            ensure();
+            const notes = [523.25, 659.25, 783.99, 1046.5];
+            notes.forEach(function (n, idx) {
+              playTone(n, 0.22, 'triangle', 0.12, n * 1.02, idx * 0.07);
+            });
+          },
+          stageUnlock: function () {
+            ensure();
+            const fan = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+            fan.forEach(function (n, idx) {
+              playTone(n, 0.28, 'triangle', 0.14, null, idx * 0.085);
+            });
+          },
+          missPuff: function () {
+            ensure();
+            playTone(300, 0.14, 'sine', 0.07, 210, 0);
+          }
+        };
+      })();
+
+      /* =========================================================================
+       * 5. THREE.JS REAL 3D ARCADE SCENE, PBR MATERIALS, SHADOWS & ACES
+       * ========================================================================= */
+      const PALETTES = [
+        { main: 0xff8fab, sub: 0xfff0f5, accent: 0xffc857 },
+        { main: 0x7bdff2, sub: 0xeffcfd, accent: 0xff85a1 },
+        { main: 0xffdf6b, sub: 0xfff9db, accent: 0xff7b54 },
+        { main: 0xb892ff, sub: 0xf4edff, accent: 0x72efdd },
+        { main: 0x80ed99, sub: 0xecfff0, accent: 0xff9f1c },
+        { main: 0xffa69e, sub: 0xfff3f0, accent: 0x6cd4ff }
+      ];
+
+      let renderer, scene, camera;
+      const machineViews = [];
+      let shelfView = null;
+      let droppedBasinView = null;
+      const flyingPrizes = [];
+      const puffEffects = [];
+      const confettiBits = [];
+      const buntingFlags = [];
+      const floatingSparkles = [];
+
+      const gameState = createInitialLogicalState();
+
+      // Dynamic 3D perspective camera rig (never fixed!)
+      const camRig = {
+        pos: new THREE.Vector3(0, 3.85, 7.6),
+        look: new THREE.Vector3(0, 1.85, -1.1),
+        targetPos: new THREE.Vector3(0, 3.85, 7.6),
+        targetLook: new THREE.Vector3(0, 1.85, -1.1),
+        shopYawOffset: 0,
+        shopPitchOffset: 0
+      };
+
+      // Active real-time claw simulation controller
+      let activeSim = null;
+      let lastSnapPrizeUid = null;
+
+      function createProceduralEnvironment(webglRenderer) {
+        try {
+          const pmrem = new THREE.PMREMGenerator(webglRenderer);
+          pmrem.compileCubemapShader();
+          const envScene = new THREE.Scene();
+          envScene.background = new THREE.Color(0x3a2d5c);
+
+          const ceiling = new THREE.Mesh(
+            new THREE.SphereGeometry(20, 16, 12),
+            new THREE.MeshBasicMaterial({ color: 0x4b3b75, side: THREE.BackSide })
+          );
+          envScene.add(ceiling);
+
+          const warmPanelMat = new THREE.MeshBasicMaterial({ color: 0xfff1c9 });
+          const pinkPanelMat = new THREE.MeshBasicMaterial({ color: 0xffa8c5 });
+          const cyanPanelMat = new THREE.MeshBasicMaterial({ color: 0x9bf0ff });
+
+          const p1 = new THREE.Mesh(new THREE.PlaneGeometry(12, 6), warmPanelMat);
+          p1.position.set(0, 9, 2);
+          p1.rotation.x = Math.PI / 2;
+          envScene.add(p1);
+
+          const p2 = new THREE.Mesh(new THREE.PlaneGeometry(8, 5), pinkPanelMat);
+          p2.position.set(-9, 4, 3);
+          p2.rotation.y = Math.PI / 2;
+          envScene.add(p2);
+
+          const p3 = new THREE.Mesh(new THREE.PlaneGeometry(8, 5), cyanPanelMat);
+          p3.position.set(9, 4, 3);
+          p3.rotation.y = -Math.PI / 2;
+          envScene.add(p3);
+
+          const rt = pmrem.fromScene(envScene, 0.04);
+          pmrem.dispose();
+          return rt.texture;
+        } catch (err) {
+          return null;
+        }
+      }
+
+      /* Builds real 3D prize meshes (zero sprites!) */
+      function buildPrizeMesh(stageId, kind, paletteIdx, scaleOverride) {
+        const pal = PALETTES[paletteIdx % PALETTES.length];
+        const group = new THREE.Group();
+        const s = scaleOverride || CONFIG.STAGES[stageId].prizeScale;
+
+        const mainMat = new THREE.MeshStandardMaterial({
+          color: pal.main,
+          roughness: stageId === 1 ? 0.32 : 0.62,
+          metalness: stageId === 1 ? 0.08 : 0.03
+        });
+        const subMat = new THREE.MeshStandardMaterial({
+          color: pal.sub,
+          roughness: 0.5
+        });
+        const accentMat = new THREE.MeshStandardMaterial({
+          color: pal.accent,
+          roughness: 0.28,
+          metalness: 0.15
+        });
+        const eyeMat = new THREE.MeshStandardMaterial({
+          color: 0x2a1e3f,
+          roughness: 0.2
+        });
+
+        if (stageId === 0) {
+          // Small cute round mascots (bunny, bear, chick, star, kitty)
+          const body = new THREE.Mesh(new THREE.SphereGeometry(s, 18, 16), mainMat);
+          body.scale.set(1.05, 0.94, 0.98);
+          body.castShadow = true;
+          body.receiveShadow = true;
+          group.add(body);
+
+          const belly = new THREE.Mesh(new THREE.SphereGeometry(s * 0.62, 14, 12), subMat);
+          belly.position.set(0, -s * 0.12, s * 0.48);
+          group.add(belly);
+
+          // Eyes
+          const eyeGeo = new THREE.SphereGeometry(s * 0.12, 10, 10);
+          const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+          eyeL.position.set(-s * 0.34, s * 0.16, s * 0.86);
+          const eyeR = eyeL.clone();
+          eyeR.position.x = s * 0.34;
+          group.add(eyeL, eyeR);
+
+          // Cheeks
+          const cheekMat = new THREE.MeshStandardMaterial({ color: 0xff6b8b, roughness: 0.4 });
+          const cheekGeo = new THREE.SphereGeometry(s * 0.13, 8, 8);
+          const chL = new THREE.Mesh(cheekGeo, cheekMat);
+          chL.position.set(-s * 0.52, 0.0, s * 0.75);
+          const chR = chL.clone();
+          chR.position.x = s * 0.52;
+          group.add(chL, chR);
+
+          if (kind % 5 === 0) {
+            // Long bunny ears
+            const earGeo = new THREE.CylinderGeometry(s * 0.16, s * 0.2, s * 0.85, 12);
+            const earL = new THREE.Mesh(earGeo, mainMat);
+            earL.position.set(-s * 0.35, s * 1.05, 0);
+            earL.rotation.z = 0.15;
+            earL.castShadow = true;
+            const earR = earL.clone();
+            earR.position.x = s * 0.35;
+            earR.rotation.z = -0.15;
+            group.add(earL, earR);
+          } else if (kind % 5 === 1) {
+            // Round bear ears
+            const earGeo = new THREE.SphereGeometry(s * 0.34, 12, 12);
+            const earL = new THREE.Mesh(earGeo, mainMat);
+            earL.position.set(-s * 0.68, s * 0.72, 0);
+            const earR = earL.clone();
+            earR.position.x = s * 0.68;
+            group.add(earL, earR);
+          } else if (kind % 5 === 2) {
+            // Chick beak & tuft
+            const beak = new THREE.Mesh(new THREE.ConeGeometry(s * 0.2, s * 0.34, 10), accentMat);
+            beak.rotation.x = Math.PI / 2;
+            beak.position.set(0, s * 0.04, s * 1.02);
+            const tuft = new THREE.Mesh(new THREE.SphereGeometry(s * 0.24, 10, 10), accentMat);
+            tuft.position.set(0, s * 0.96, 0);
+            group.add(beak, tuft);
+          } else if (kind % 5 === 3) {
+            // Pointy kitty ears
+            const earGeo = new THREE.ConeGeometry(s * 0.32, s * 0.58, 4);
+            const earL = new THREE.Mesh(earGeo, mainMat);
+            earL.position.set(-s * 0.56, s * 0.86, 0);
+            earL.rotation.z = 0.32;
+            const earR = earL.clone();
+            earR.position.x = s * 0.56;
+            earR.rotation.z = -0.32;
+            group.add(earL, earR);
+          } else {
+            // Crown topper mascot
+            const crown = new THREE.Mesh(new THREE.CylinderGeometry(s * 0.38, s * 0.28, s * 0.36, 6), accentMat);
+            crown.position.set(0, s * 0.96, 0);
+            group.add(crown);
+          }
+        } else if (stageId === 1) {
+          // Boxed prizes: elongated rectangular gift/toy boxes so pinch angle clearly aligns across narrow width (X axis in local space!)
+          // Local X = narrow width (pinch axis = 0 grasps left/right faces!), Local Z = longer box length
+          const w = s * 1.15;
+          const h = s * 1.05;
+          const len = s * 2.05;
+
+          const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, len), mainMat);
+          box.castShadow = true;
+          box.receiveShadow = true;
+          group.add(box);
+
+          const lid = new THREE.Mesh(new THREE.BoxGeometry(w * 1.06, h * 0.22, len * 1.04), subMat);
+          lid.position.y = h * 0.44;
+          lid.castShadow = true;
+          group.add(lid);
+
+          // Crossed 3D ribbons highlighting the center waist pinch line!
+          const ribCross = new THREE.Mesh(new THREE.BoxGeometry(w * 1.09, h * 1.06, len * 0.22), accentMat);
+          const ribLong = new THREE.Mesh(new THREE.BoxGeometry(w * 0.22, h * 1.06, len * 1.07), accentMat);
+          group.add(ribCross, ribLong);
+
+          // 3D Bow loops on top
+          const bowGeo = new THREE.TorusGeometry(s * 0.24, s * 0.08, 8, 16);
+          const bowL = new THREE.Mesh(bowGeo, accentMat);
+          bowL.position.set(-s * 0.18, h * 0.64, 0);
+          bowL.rotation.z = 0.45;
+          const bowR = bowL.clone();
+          bowR.position.x = s * 0.18;
+          bowR.rotation.z = -0.45;
+          group.add(bowL, bowR);
+        } else {
+          // Stage 2: Jumbo 3D toys & giant plushes with visible waist band (local X pinch axis, elongated Z/torso)
+          const torso = new THREE.Mesh(new THREE.SphereGeometry(s * 0.82, 20, 16), mainMat);
+          torso.scale.set(0.88, 1.05, 1.25);
+          torso.position.y = -s * 0.1;
+          torso.castShadow = true;
+          torso.receiveShadow = true;
+          group.add(torso);
+
+          // Golden/ribbon waist belt marking center-of-gravity pinch axis
+          const belt = new THREE.Mesh(new THREE.TorusGeometry(s * 0.72, s * 0.11, 10, 22), accentMat);
+          belt.rotation.x = Math.PI / 2;
+          belt.scale.set(0.95, 1.24, 1);
+          belt.position.y = -s * 0.02;
+          group.add(belt);
+
+          const head = new THREE.Mesh(new THREE.SphereGeometry(s * 0.66, 18, 16), mainMat);
+          head.position.set(0, s * 0.82, s * 0.14);
+          head.castShadow = true;
+          group.add(head);
+
+          const snout = new THREE.Mesh(new THREE.SphereGeometry(s * 0.32, 12, 12), subMat);
+          snout.position.set(0, s * 0.72, s * 0.68);
+          group.add(snout);
+
+          const eyeGeo = new THREE.SphereGeometry(s * 0.1, 10, 10);
+          const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+          eyeL.position.set(-s * 0.25, s * 0.92, s * 0.68);
+          const eyeR = eyeL.clone();
+          eyeR.position.x = s * 0.25;
+          group.add(eyeL, eyeR);
+
+          // Paws & Ears/Crown
+          const pawGeo = new THREE.SphereGeometry(s * 0.26, 12, 12);
+          const pawFL = new THREE.Mesh(pawGeo, subMat);
+          pawFL.position.set(-s * 0.65, s * 0.18, s * 0.42);
+          const pawFR = pawFL.clone();
+          pawFR.position.x = s * 0.65;
+          const pawBL = new THREE.Mesh(pawGeo, subMat);
+          pawBL.position.set(-s * 0.56, -s * 0.58, s * 0.55);
+          const pawBR = pawBL.clone();
+          pawBR.position.x = s * 0.56;
+          group.add(pawFL, pawFR, pawBL, pawBR);
+
+          const earGeo = new THREE.SphereGeometry(s * 0.26, 12, 12);
+          const earL = new THREE.Mesh(earGeo, mainMat);
+          earL.position.set(-s * 0.5, s * 1.34, s * 0.08);
+          const earR = earL.clone();
+          earR.position.x = s * 0.5;
+          const crown = new THREE.Mesh(new THREE.ConeGeometry(s * 0.28, s * 0.44, 6), accentMat);
+          crown.position.set(0, s * 1.54, s * 0.12);
+          group.add(earL, earR, crown);
+        }
+
+        return group;
+      }
+
+      function buildArcadeRoom() {
+        // 1. Checkered pastel & warm wood 3D floor meshes
+        const floorGroup = new THREE.Group();
+        const baseFloor = new THREE.Mesh(
+          new THREE.BoxGeometry(26, 0.4, 20),
+          new THREE.MeshStandardMaterial({ color: 0x3b2d54, roughness: 0.75, metalness: 0.05 })
+        );
+        baseFloor.position.set(0, -0.2, 0);
+        baseFloor.receiveShadow = true;
+        floorGroup.add(baseFloor);
+
+        const tileMatA = new THREE.MeshStandardMaterial({ color: 0xf7e8d0, roughness: 0.55, metalness: 0.04 });
+        const tileMatB = new THREE.MeshStandardMaterial({ color: 0xe7c8dd, roughness: 0.58, metalness: 0.04 });
+        const tileGeo = new THREE.BoxGeometry(1.48, 0.06, 1.48);
+        for (let ix = -6; ix <= 6; ix++) {
+          for (let iz = -5; iz <= 4; iz++) {
+            const tile = new THREE.Mesh(tileGeo, (ix + iz) % 2 === 0 ? tileMatA : tileMatB);
+            tile.position.set(ix * 1.5, 0.02, iz * 1.5);
+            tile.receiveShadow = true;
+            floorGroup.add(tile);
+          }
+        }
+        scene.add(floorGroup);
+
+        // 2. Cozy arcade back & side walls with decorative wainscot (real 3D meshes)
+        const backWall = new THREE.Mesh(
+          new THREE.BoxGeometry(24, 10, 0.5),
+          new THREE.MeshStandardMaterial({ color: 0x45356b, roughness: 0.8 })
+        );
+        backWall.position.set(0, 4.8, -5.0);
+        backWall.receiveShadow = true;
+        scene.add(backWall);
+
+        const wainscot = new THREE.Mesh(
+          new THREE.BoxGeometry(24, 2.2, 0.58),
+          new THREE.MeshStandardMaterial({ color: 0x6c4f7d, roughness: 0.65 })
+        );
+        wainscot.position.set(0, 1.1, -4.96);
+        wainscot.receiveShadow = true;
+        scene.add(wainscot);
+
+        // Festive 3D bunting garland flags overhead (continuous ambient idle motion)
+        const flagColors = [0xff8fab, 0xffe066, 0x72efdd, 0xb892ff, 0xff9f1c];
+        for (let f = 0; f < 15; f++) {
+          const t = f / 14;
+          const fx = lerp(-7.2, 7.2, t);
+          const fy = 5.35 - Math.sin(t * Math.PI) * 0.55;
+          const flag = new THREE.Mesh(
+            new THREE.ConeGeometry(0.26, 0.58, 4),
+            new THREE.MeshStandardMaterial({
+              color: flagColors[f % flagColors.length],
+              roughness: 0.45
+            })
+          );
+          flag.rotation.x = Math.PI;
+          flag.position.set(fx, fy, -2.1);
+          scene.add(flag);
+          buntingFlags.push({ mesh: flag, baseRotZ: 0, phase: f * 0.55 });
+        }
+
+        // Ambient floating starlight sparkles
+        const spGeo = new THREE.OctahedronGeometry(0.055, 0);
+        const spMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0 });
+        const prng = createPRNG(20261228);
+        for (let i = 0; i < 28; i++) {
+          const sp = new THREE.Mesh(spGeo, spMat);
+          sp.position.set((prng() - 0.5) * 12, 1.0 + prng() * 4.5, -3.5 + prng() * 6.0);
+          scene.add(sp);
+          floatingSparkles.push({
+            mesh: sp,
+            baseY: sp.position.y,
+            speed: 0.7 + prng() * 1.1,
+            phase: prng() * Math.PI * 2
+          });
+        }
+      }
+
+      /* Builds the 18-slot (3 rows x 6 cols) 3D Wooden Collection Shelf on the central upper wall */
+      function buildCollectionShelf() {
+        const group = new THREE.Group();
+        group.position.set(0, 3.65, -4.15);
+
+        const woodMat = new THREE.MeshStandardMaterial({
+          color: 0x9c6644,
+          roughness: 0.52,
+          metalness: 0.06
+        });
+        const trimMat = new THREE.MeshStandardMaterial({
+          color: 0xffd166,
+          roughness: 0.32,
+          metalness: 0.35
+        });
+        const backingMat = new THREE.MeshStandardMaterial({
+          color: 0x2f234b,
+          roughness: 0.75
+        });
+
+        const totalW = 6.9;
+        const totalH = 2.65;
+        const depth = 0.72;
+
+        const backBoard = new THREE.Mesh(new THREE.BoxGeometry(totalW, totalH, 0.12), backingMat);
+        backBoard.position.z = -depth * 0.45;
+        backBoard.receiveShadow = true;
+        group.add(backBoard);
+
+        // Horizontal planks (4 planks -> 3 rows)
+        for (let r = 0; r <= 3; r++) {
+          const py = -totalH / 2 + r * (totalH / 3);
+          const plank = new THREE.Mesh(new THREE.BoxGeometry(totalW + 0.16, 0.1, depth), woodMat);
+          plank.position.y = py;
+          plank.castShadow = true;
+          plank.receiveShadow = true;
+          group.add(plank);
+        }
+
+        // Vertical dividers (7 dividers -> 6 columns = 18 cubbies!)
+        for (let c = 0; c <= 6; c++) {
+          const px = -totalW / 2 + c * (totalW / 6);
+          const div = new THREE.Mesh(new THREE.BoxGeometry(0.09, totalH, depth * 0.96), woodMat);
+          div.position.x = px;
+          div.castShadow = true;
+          div.receiveShadow = true;
+          group.add(div);
+        }
+
+        // Crown arch ornament on top of the collection shelf (wordless trophy star!)
+        const crownBar = new THREE.Mesh(new THREE.BoxGeometry(totalW + 0.32, 0.16, depth + 0.08), trimMat);
+        crownBar.position.y = totalH / 2 + 0.08;
+        group.add(crownBar);
+
+        const starTopper = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), trimMat);
+        starTopper.position.set(0, totalH / 2 + 0.38, 0.1);
+        group.add(starTopper);
+
+        // Create 18 slot anchors with glowing empty-silhouette pedestal rings
+        const slotAnchors = [];
+        const emptyRingMat = new THREE.MeshStandardMaterial({
+          color: 0x6f5b9c,
+          emissive: 0x2b1e4a,
+          roughness: 0.4
+        });
+        const litRingMat = new THREE.MeshStandardMaterial({
+          color: 0xffe066,
+          emissive: 0xffb703,
+          emissiveIntensity: 0.65,
+          roughness: 0.25,
+          metalness: 0.3
+        });
+
+        for (let row = 0; row < 3; row++) {
+          // Fill bottom-to-top or top-to-bottom? Bottom-to-top feels physically natural!
+          for (let col = 0; col < 6; col++) {
+            const sx = -totalW / 2 + (col + 0.5) * (totalW / 6);
+            const sy = -totalH / 2 + row * (totalH / 3) + 0.08;
+            const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 0.06, 18), emptyRingMat.clone());
+            pedestal.position.set(sx, sy, 0.04);
+            group.add(pedestal);
+
+            // Faint silhouette ghost sphere so player intuitively sees empty collection slots
+            const silhouette = new THREE.Mesh(
+              new THREE.SphereGeometry(0.18, 12, 10),
+              new THREE.MeshBasicMaterial({ color: 0x9b89c9, transparent: true, opacity: 0.18 })
+            );
+            silhouette.position.set(sx, sy + 0.24, 0.04);
+            group.add(silhouette);
+
+            const prizeHolder = new THREE.Group();
+            prizeHolder.position.set(sx, sy + 0.24, 0.06);
+            group.add(prizeHolder);
+
+            slotAnchors.push({
+              pedestal: pedestal,
+              silhouette: silhouette,
+              holder: prizeHolder,
+              litMat: litRingMat,
+              prizeMesh: null,
+              bounceTimer: 0
+            });
+          }
+        }
+
+        const shelfLight = new THREE.PointLight(0xffe6a7, 0.85, 9);
+        shelfLight.position.set(0, 0.4, 1.5);
+        group.add(shelfLight);
+
+        scene.add(group);
+        shelfView = {
+          group: group,
+          starTopper: starTopper,
+          shelfLight: shelfLight,
+          slots: slotAnchors
+        };
+      }
+
+      /* Builds the foreground/lower 30-item Dropped Prize Showcase Basin ("落ちた景品の山") */
+      function buildDroppedPrizeBasin() {
+        const group = new THREE.Group();
+        group.position.set(0, 0.06, 1.55);
+
+        const trayWood = new THREE.MeshStandardMaterial({ color: 0x7f5539, roughness: 0.55 });
+        const cushionMat = new THREE.MeshStandardMaterial({ color: 0x4a356e, roughness: 0.72 });
+        const brassMat = new THREE.MeshStandardMaterial({ color: 0xffca3a, roughness: 0.3, metalness: 0.5 });
+        const glassMat = new THREE.MeshPhysicalMaterial({
+          color: 0xdff6ff,
+          transparent: true,
+          opacity: 0.26,
+          roughness: 0.08,
+          metalness: 0.05
+        });
+
+        // Wide curved-feel wooden showcase trough across the front of the 3 machines
+        const floorBed = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.12, 1.35), cushionMat);
+        floorBed.position.y = 0.06;
+        floorBed.receiveShadow = true;
+        group.add(floorBed);
+
+        const backLip = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.42, 0.12), trayWood);
+        backLip.position.set(0, 0.22, -0.66);
+        backLip.castShadow = true;
+        group.add(backLip);
+
+        const leftLip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 1.42), trayWood);
+        leftLip.position.set(-4.42, 0.22, 0);
+        const rightLip = leftLip.clone();
+        rightLip.position.x = 4.42;
+        group.add(leftLip, rightLip);
+
+        const frontGlass = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.34, 0.05), glassMat);
+        frontGlass.position.set(0, 0.22, 0.66);
+        group.add(frontGlass);
+
+        const brassRail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 8.9, 12), brassMat);
+        brassRail.rotation.z = Math.PI / 2;
+        brassRail.position.set(0, 0.40, 0.66);
+        group.add(brassRail);
+
+        const itemsGroup = new THREE.Group();
+        group.add(itemsGroup);
+
+        scene.add(group);
+        droppedBasinView = {
+          group: group,
+          itemsGroup: itemsGroup,
+          meshes: [],
+          jiggleTimer: 0
+        };
+      }
+
+      /* Builds each of the 3 3D Claw Machine Cabinets + Articulated Claw + Support Lift + Progress Orbs */
+      function buildMachineCabinet(stageCfg) {
+        const sIdx = stageCfg.id;
+        const mLogical = gameState.machines[sIdx];
+        const root = new THREE.Group();
+        root.position.set(stageCfg.cabinetX, 0, stageCfg.cabinetZ);
+        root.userData.stageId = sIdx;
+
+        const bodyMat = new THREE.MeshStandardMaterial({
+          color: stageCfg.bodyColor,
+          roughness: 0.38,
+          metalness: 0.1
+        });
+        const trimMat = new THREE.MeshStandardMaterial({
+          color: stageCfg.trimColor,
+          roughness: 0.32,
+          metalness: 0.18
+        });
+        const roofMat = new THREE.MeshStandardMaterial({
+          color: stageCfg.roofColor,
+          roughness: 0.35,
+          metalness: 0.15
+        });
+        const metalMat = new THREE.MeshStandardMaterial({
+          color: 0xd8e2ec,
+          roughness: 0.22,
+          metalness: 0.78
+        });
+        const darkChuteMat = new THREE.MeshStandardMaterial({
+          color: 0x221838,
+          roughness: 0.8
+        });
+        const glassMat = new THREE.MeshPhysicalMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.16,
+          roughness: 0.06,
+          metalness: 0.05
+        });
+
+        const cabW = 2.35;
+        const cabD = 1.85;
+        const baseH = 1.05;
+        const glassH = 1.85;
+        const bedY = baseH + 0.04;
+
+        // Lower cabinet base
+        const baseBox = new THREE.Mesh(new THREE.BoxGeometry(cabW, baseH, cabD), bodyMat);
+        baseBox.position.y = baseH / 2;
+        baseBox.castShadow = true;
+        baseBox.receiveShadow = true;
+        baseBox.userData.stageId = sIdx;
+        root.add(baseBox);
+
+        // Front decorative prize take-out pocket door (3D recessed frame)
+        const pocketFrame = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 0.14), trimMat);
+        pocketFrame.position.set(CONFIG.CHUTE_LOCAL.x, 0.48, cabD / 2 + 0.02);
+        root.add(pocketFrame);
+        const pocketHole = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.38, 0.16), darkChuteMat);
+        pocketHole.position.set(CONFIG.CHUTE_LOCAL.x, 0.48, cabD / 2 + 0.03);
+        root.add(pocketHole);
+
+        // Decorative front slip-slide ramp connecting cabinet base to the Dropped Prize Basin
+        const slideRamp = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.08, 0.85), trimMat);
+        slideRamp.position.set(0.32, 0.36, cabD / 2 + 0.34);
+        slideRamp.rotation.x = 0.34;
+        slideRamp.castShadow = true;
+        root.add(slideRamp);
+
+        // Quilted Support Lift Platform inside the cabinet (rises as droppedPile grows!)
+        const supportPlatform = new THREE.Group();
+        supportPlatform.position.y = bedY;
+        const padMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(cabW - 0.24, 0.12, cabD - 0.24),
+          new THREE.MeshStandardMaterial({ color: 0xfff5e4, roughness: 0.65 })
+        );
+        padMesh.position.y = -0.04;
+        padMesh.receiveShadow = true;
+        padMesh.userData.stageId = sIdx;
+        supportPlatform.add(padMesh);
+
+        // Prize Chute Well at front-left inside the cabinet
+        const chuteRim = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.22, 0.52), trimMat);
+        chuteRim.position.set(CONFIG.CHUTE_LOCAL.x, 0.08, CONFIG.CHUTE_LOCAL.z);
+        supportPlatform.add(chuteRim);
+        const chuteWell = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.25, 0.40), darkChuteMat);
+        chuteWell.position.set(CONFIG.CHUTE_LOCAL.x, 0.09, CONFIG.CHUTE_LOCAL.z);
+        supportPlatform.add(chuteWell);
+
+        root.add(supportPlatform);
+
+        // 4 Corner Pillars
+        const pillarGeo = new THREE.CylinderGeometry(0.065, 0.065, glassH, 12);
+        const corners = [
+          [-cabW / 2 + 0.07, -cabD / 2 + 0.07],
+          [cabW / 2 - 0.07, -cabD / 2 + 0.07],
+          [-cabW / 2 + 0.07, cabD / 2 - 0.07],
+          [cabW / 2 - 0.07, cabD / 2 - 0.07]
+        ];
+        corners.forEach(function (c) {
+          const p = new THREE.Mesh(pillarGeo, trimMat);
+          p.position.set(c[0], baseH + glassH / 2, c[1]);
+          p.castShadow = true;
+          root.add(p);
+        });
+
+        // Subtle acrylic glass side & back panes (non-blocking raycast layer tagged with stageId)
+        const backGlass = new THREE.Mesh(new THREE.BoxGeometry(cabW - 0.16, glassH, 0.03), glassMat);
+        backGlass.position.set(0, baseH + glassH / 2, -cabD / 2 + 0.06);
+        backGlass.userData.stageId = sIdx;
+        const sideGlassL = new THREE.Mesh(new THREE.BoxGeometry(0.03, glassH, cabD - 0.16), glassMat);
+        sideGlassL.position.set(-cabW / 2 + 0.06, baseH + glassH / 2, 0);
+        sideGlassL.userData.stageId = sIdx;
+        const sideGlassR = sideGlassL.clone();
+        sideGlassR.position.x = cabW / 2 - 0.06;
+        sideGlassR.userData.stageId = sIdx;
+        root.add(backGlass, sideGlassL, sideGlassR);
+
+        // Invisible clickable hitbox covering the cabinet for effortless selection
+        const selectHitbox = new THREE.Mesh(
+          new THREE.BoxGeometry(cabW + 0.15, baseH + glassH + 0.6, cabD + 0.15),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        selectHitbox.position.y = (baseH + glassH + 0.5) / 2;
+        selectHitbox.userData.stageId = sIdx;
+        root.add(selectHitbox);
+
+        // Roof canopy & stage-specific 3D sculptural topper (wordless stage identity!)
+        const roofY = baseH + glassH + 0.14;
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(cabW + 0.14, 0.28, cabD + 0.14), roofMat);
+        roof.position.y = roofY;
+        roof.castShadow = true;
+        roof.userData.stageId = sIdx;
+        root.add(roof);
+
+        const topperGroup = new THREE.Group();
+        topperGroup.position.set(0, roofY + 0.34, 0.25);
+        const topperSample = buildPrizeMesh(sIdx, 0, sIdx * 2, sIdx === 0 ? 0.22 : (sIdx === 1 ? 0.22 : 0.26));
+        topperGroup.add(topperSample);
+        root.add(topperGroup);
+
+        // Overhead Spotlight beaming onto this cabinet (lights up dramatically when unlocked!)
+        const spotLight = new THREE.SpotLight(0xfff1c1, mLogical.unlocked ? 1.55 : 0.12, 11, Math.PI / 4.5, 0.55, 1.2);
+        spotLight.position.set(0, 5.4, 1.35);
+        spotLight.target.position.set(0, bedY, 0);
+        spotLight.castShadow = true;
+        spotLight.shadow.mapSize.width = 512;
+        spotLight.shadow.mapSize.height = 512;
+        root.add(spotLight);
+        root.add(spotLight.target);
+
+        // Glowing light-cone halo above roof
+        const haloLamp = new THREE.Mesh(
+          new THREE.ConeGeometry(0.45, 0.26, 16),
+          new THREE.MeshStandardMaterial({
+            color: 0xffe680,
+            emissive: 0xffc300,
+            emissiveIntensity: mLogical.unlocked ? 0.85 : 0.05
+          })
+        );
+        haloLamp.position.set(0, roofY + 0.72, 0.1);
+        root.add(haloLamp);
+
+        // 3D Gantry Rails & Articulated Rotating 2-Jaw Pincer Claw
+        const railTopY = baseH + glassH - 0.14;
+        const zBridge = new THREE.Group();
+        zBridge.position.set(0, railTopY, mLogical.clawZ);
+        const bridgeBar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, cabW - 0.24, 10), metalMat);
+        bridgeBar.rotation.z = Math.PI / 2;
+        zBridge.add(bridgeBar);
+        root.add(zBridge);
+
+        const carriage = new THREE.Group();
+        carriage.position.set(mLogical.clawX, railTopY, mLogical.clawZ);
+        const carriageBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.24), trimMat);
+        carriage.add(carriageBox);
+
+        // Vertical extendable cable
+        const cableMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.0, 8), metalMat);
+        cableMesh.position.y = -0.15;
+        cableMesh.scale.y = 0.22;
+        carriage.add(cableMesh);
+
+        // Claw Head Group (descends along Y and rotates around Y by clawAngle)
+        const clawHead = new THREE.Group();
+        clawHead.position.y = -0.26;
+
+        const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.14, 14), trimMat);
+        hub.castShadow = true;
+        clawHead.add(hub);
+
+        const hubGem = new THREE.Mesh(
+          new THREE.SphereGeometry(0.075, 12, 10),
+          new THREE.MeshStandardMaterial({ color: 0xffe66d, emissive: 0xffb703, emissiveIntensity: 0.6 })
+        );
+        hubGem.position.y = -0.05;
+        clawHead.add(hubGem);
+
+        // Two opposing articulated curved pincer arms along Local X axis (matches pinchAngle = 0!)
+        function createClawArm(sideSign) {
+          const pivot = new THREE.Group();
+          pivot.position.set(sideSign * 0.09, -0.05, 0);
+
+          const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.024, 0.26, 10), metalMat);
+          upper.position.set(sideSign * 0.08, -0.11, 0);
+          upper.rotation.z = sideSign * 0.55;
+          upper.castShadow = true;
+          pivot.add(upper);
+
+          const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.02, 0.25, 10), metalMat);
+          lower.position.set(sideSign * 0.13, -0.29, 0);
+          lower.rotation.z = -sideSign * 0.36;
+          lower.castShadow = true;
+          pivot.add(lower);
+
+          // Soft glowing rubber pad tip so pinch direction is unmistakably readable!
+          const pad = new THREE.Mesh(
+            new THREE.SphereGeometry(0.052, 10, 10),
+            new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xff9f1c, emissiveIntensity: 0.35, roughness: 0.3 })
+          );
+          pad.scale.set(0.75, 1.1, 1.45);
+          pad.position.set(sideSign * 0.08, -0.40, 0);
+          pivot.add(pad);
+
+          return pivot;
+        }
+
+        const armLeft = createClawArm(-1);
+        const armRight = createClawArm(1);
+        clawHead.add(armLeft, armRight);
+        carriage.add(clawHead);
+        root.add(carriage);
+
+        // Aiming Shadow Ring & Pinch-Axis Angle Brackets projected on prize bed
+        const aimReticle = new THREE.Group();
+        aimReticle.position.set(mLogical.clawX, bedY + 0.03, mLogical.clawZ);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0x6ef7b2,
+          transparent: true,
+          opacity: 0.85,
+          side: THREE.DoubleSide
+        });
+        const aimRing = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.24, 28), ringMat);
+        aimRing.rotation.x = -Math.PI / 2;
+        aimReticle.add(aimRing);
+
+        // Left & Right pinch-axis bracket arcs showing claw rotation angle clearly on the floor
+        const bracketMat = new THREE.MeshBasicMaterial({
+          color: 0xfff3b0,
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide
+        });
+        const bracketL = new THREE.Mesh(new THREE.RingGeometry(0.27, 0.33, 16, 1, Math.PI * 0.72, Math.PI * 0.56), bracketMat);
+        bracketL.rotation.x = -Math.PI / 2;
+        const bracketR = new THREE.Mesh(new THREE.RingGeometry(0.27, 0.33, 16, 1, -Math.PI * 0.28, Math.PI * 0.56), bracketMat);
+        bracketR.rotation.x = -Math.PI / 2;
+        aimReticle.add(bracketL, bracketR);
+
+        // Subtle vertical laser beam from claw down to aim reticle
+        const beamMat = new THREE.MeshBasicMaterial({
+          color: 0xfff3b0,
+          transparent: true,
+          opacity: 0.22
+        });
+        const aimBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.07, 1.4, 12), beamMat);
+        aimBeam.position.y = 0.7;
+        aimReticle.add(aimBeam);
+        aimReticle.visible = false;
+        root.add(aimReticle);
+
+        // Velvet Rope Barrier & Wordless Progress Orbs for Stage 1 (3 orbs) & Stage 2 (7 orbs)
+        const barrierGroup = new THREE.Group();
+        barrierGroup.position.set(0, 0, cabD / 2 + 0.36);
+        const progressOrbs = [];
+
+        if (stageCfg.unlockShelfThreshold > 0) {
+          const postMat = new THREE.MeshStandardMaterial({ color: 0xe0a92b, roughness: 0.28, metalness: 0.7 });
+          const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 0.85, 12), postMat);
+          postL.position.set(-0.78, 0.42, 0);
+          const postR = postL.clone();
+          postR.position.x = 0.78;
+          barrierGroup.add(postL, postR);
+
+          const rope = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.04, 0.04, 1.56, 12),
+            new THREE.MeshStandardMaterial({ color: 0xd90429, roughness: 0.5 })
+          );
+          rope.rotation.z = Math.PI / 2;
+          rope.position.set(0, 0.68, 0);
+          barrierGroup.add(rope);
+
+          // Progress orb sockets showing exact unlock count visually without numbers!
+          const count = stageCfg.unlockShelfThreshold;
+          for (let o = 0; o < count; o++) {
+            const ox = count === 1 ? 0 : lerp(-0.62, 0.62, o / (count - 1));
+            const orb = new THREE.Mesh(
+              new THREE.SphereGeometry(0.085, 12, 12),
+              new THREE.MeshStandardMaterial({
+                color: 0x4b3d6e,
+                emissive: 0x1a1130,
+                emissiveIntensity: 0.2,
+                roughness: 0.3
+              })
+            );
+            orb.position.set(ox, 0.84, 0.05);
+            barrierGroup.add(orb);
+            progressOrbs.push(orb);
+          }
+        }
+        barrierGroup.visible = !mLogical.unlocked;
+        root.add(barrierGroup);
+
+        // Build active 3D prize meshes inside the cabinet
+        const prizesContainer = new THREE.Group();
+        supportPlatform.add(prizesContainer);
+
+        const prizeMeshMap = {};
+        mLogical.activePrizes.forEach(function (p) {
+          const mesh = buildPrizeMesh(sIdx, p.kind, p.palette);
+          mesh.position.set(p.x, stageCfg.prizeScale * 0.88, p.z);
+          mesh.rotation.y = -p.pinchAngle;
+          mesh.userData.prizeUid = p.uid;
+          mesh.userData.stageId = sIdx;
+          prizesContainer.add(mesh);
+          prizeMeshMap[p.uid] = mesh;
+        });
+
+        scene.add(root);
+        machineViews.push({
+          id: sIdx,
+          cfg: stageCfg,
+          root: root,
+          bedY: bedY,
+          railTopY: railTopY,
+          supportPlatform: supportPlatform,
+          prizesContainer: prizesContainer,
+          prizeMeshMap: prizeMeshMap,
+          zBridge: zBridge,
+          carriage: carriage,
+          cableMesh: cableMesh,
+          clawHead: clawHead,
+          armLeft: armLeft,
+          armRight: armRight,
+          aimReticle: aimReticle,
+          aimRing: aimRing,
+          bracketL: bracketL,
+          bracketR: bracketR,
+          aimBeam: aimBeam,
+          spotLight: spotLight,
+          haloLamp: haloLamp,
+          topperGroup: topperGroup,
+          barrierGroup: barrierGroup,
+          progressOrbs: progressOrbs,
+          shakeTimer: 0,
+          clawOpenAmount: 0.42 // radians: 0.46 = wide open, 0.06 = closed grip
+        });
+      }
+
+      /* Updates progress orbs & unlocked cabinet visuals from logical state */
+      function syncUnlockVisuals() {
+        const collected = gameState.collectionShelf.occupiedCount;
+        for (let i = 0; i < machineViews.length; i++) {
+          const mv = machineViews[i];
+          const ml = gameState.machines[i];
+          for (let o = 0; o < mv.progressOrbs.length; o++) {
+            const lit = o < collected;
+            const mat = mv.progressOrbs[o].material;
+            mat.color.setHex(lit ? 0xffe066 : 0x4b3d6e);
+            mat.emissive.setHex(lit ? 0xffaa00 : 0x1a1130);
+            mat.emissiveIntensity = lit ? 0.9 : 0.2;
+          }
+          if (ml.unlocked) {
+            mv.barrierGroup.visible = false;
+            mv.spotLight.intensity = 1.6;
+            mv.haloLamp.material.emissiveIntensity = 0.9;
+          }
+        }
+      }
+
+      /* Spawns joyful 3D star confetti burst at a 3D world position */
+      function spawnConfettiBurst(worldPos, count) {
+        const colors = [0xffe066, 0xff8fab, 0x72efdd, 0xb892ff, 0xff9f1c];
+        for (let i = 0; i < count; i++) {
+          const mat = new THREE.MeshBasicMaterial({ color: colors[i % colors.length] });
+          const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.08, 0), mat);
+          mesh.position.copy(worldPos);
+          const ang = (i / count) * Math.PI * 2 + (i % 3) * 0.2;
+          const spd = 1.5 + (i % 4) * 0.45;
+          scene.add(mesh);
+          confettiBits.push({
+            mesh: mesh,
+            vx: Math.cos(ang) * spd,
+            vy: 2.2 + (i % 3) * 0.65,
+            vz: Math.sin(ang) * spd,
+            life: 1.15
+          });
+        }
+      }
+
+      /* Spawns comical puff ring on empty miss */
+      function spawnMissPuff(worldPos) {
+        const mesh = new THREE.Mesh(
+          new THREE.TorusGeometry(0.14, 0.035, 8, 20),
+          new THREE.MeshBasicMaterial({ color: 0xd8f3ff, transparent: true, opacity: 0.85 })
+        );
+        mesh.rotation.x = Math.PI / 2;
+        mesh.position.copy(worldPos);
+        scene.add(mesh);
+        puffEffects.push({ mesh: mesh, age: 0, dur: 0.48 });
+      }
+
+      /* Refills a cabinet with its exact initial count (12, 10, or 6) ONLY when completely emptied */
+      function checkAndRefillCabinetIfEmpty(stageId) {
+        const ml = gameState.machines[stageId];
+        if (ml.activePrizes.length > 0) return;
+        const mv = machineViews[stageId];
+        const layout = STAGE_LAYOUTS[stageId];
+        ml.refillGeneration += 1;
+        layout.forEach(function (item, idx) {
+          const uid = 's' + stageId + '_g' + ml.refillGeneration + '_p' + idx;
+          const pObj = {
+            uid: uid,
+            stageId: stageId,
+            x: item.x,
+            z: item.z,
+            pinchAngle: item.angle,
+            kind: item.kind,
+            palette: (item.palette + ml.refillGeneration) % PALETTES.length,
+            status: 'IN_CABINET'
+          };
+          ml.activePrizes.push(pObj);
+          const mesh = buildPrizeMesh(stageId, pObj.kind, pObj.palette);
+          mesh.position.set(pObj.x, mv.cfg.prizeScale * 0.88 + 0.8, pObj.z);
+          mesh.rotation.y = -pObj.pinchAngle;
+          mesh.userData.prizeUid = uid;
+          mesh.userData.stageId = stageId;
+          mv.prizesContainer.add(mesh);
+          mv.prizeMeshMap[uid] = mesh;
+        });
+      }
+
+      /* Adds a 3D prize mesh physically onto the 30-item Dropped Prize Pile */
+      function addMeshToDroppedPile(prizeData, startWorldPos, evictedOldest) {
+        if (evictedOldest) {
+          const idx = droppedBasinView.meshes.findIndex(function (entry) {
+            return entry.uid === evictedOldest.uid;
+          });
+          if (idx !== -1) {
+            droppedBasinView.itemsGroup.remove(droppedBasinView.meshes[idx].mesh);
+            droppedBasinView.meshes.splice(idx, 1);
+          }
+        }
+
+        const slotN = gameState.droppedPile.items.length - 1;
+        // Stack into a natural 3-tier colorful mountain across the showcase trough (up to 30 items)
+        const layer = Math.floor(slotN / 10); // 0, 1, 2
+        const inLayer = slotN % 10;
+        const machineOffset = CONFIG.STAGES[prizeData.stageId].cabinetX * 0.62;
+        const spreadX = ((inLayer - 4.5) * 0.34) + (layer % 2 === 1 ? 0.14 : -0.08);
+        const targetLocalX = clamp(machineOffset * 0.55 + spreadX, -4.05, 4.05);
+        const targetLocalZ = ((inLayer % 3) - 1) * 0.28;
+        const targetLocalY = 0.24 + layer * 0.31 + (inLayer % 2) * 0.05;
+
+        const mesh = buildPrizeMesh(prizeData.stageId, prizeData.kind, prizeData.palette);
+        const localStart = droppedBasinView.itemsGroup.worldToLocal(startWorldPos.clone());
+        mesh.position.copy(localStart);
+        droppedBasinView.itemsGroup.add(mesh);
+
+        droppedBasinView.meshes.push({
+          uid: prizeData.uid,
+          mesh: mesh,
+          startPos: localStart.clone(),
+          targetPos: new THREE.Vector3(targetLocalX, targetLocalY, targetLocalZ),
+          targetRot: new THREE.Euler(
+            ((slotN * 0.7) % 0.8) - 0.4,
+            (slotN * 1.1) % (Math.PI * 2),
+            ((slotN * 0.9) % 0.9) - 0.45
+          ),
+          animT: 0
+        });
+      }
+
+      /* Launches a caught prize in a celebratory 3D arc to its Collection Shelf slot */
+      function launchPrizeToShelfSlot(prizeData, startWorldPos, slotIdx) {
+        const slotView = shelfView.slots[slotIdx];
+        if (slotView.prizeMesh) {
+          slotView.holder.remove(slotView.prizeMesh);
+        }
+        const fitScale = prizeData.stageId === 2 ? 0.23 : (prizeData.stageId === 1 ? 0.20 : 0.19);
+        const mesh = buildPrizeMesh(prizeData.stageId, prizeData.kind, prizeData.palette, fitScale);
+        mesh.position.copy(startWorldPos);
+        scene.add(mesh);
+
+        const endWorld = new THREE.Vector3();
+        slotView.holder.getWorldPosition(endWorld);
+
+        flyingPrizes.push({
+          mesh: mesh,
+          prizeData: prizeData,
+          start: startWorldPos.clone(),
+          end: endWorld,
+          slotIdx: slotIdx,
+          t: 0,
+          dur: 0.78
+        });
+      }
+
+      /* Updates the aiming ring color & gentle magnetic assist live as user drags */
+      function updateAimPreview(stageId, rawX, rawZ, clawAngle) {
+        const ml = gameState.machines[stageId];
+        const mv = machineViews[stageId];
+        const cfg = mv.cfg;
+
+        let nearest = null;
+        let minD = Infinity;
+        for (let i = 0; i < ml.activePrizes.length; i++) {
+          const p = ml.activePrizes[i];
+          const d = Math.hypot(rawX - p.x, rawZ - p.z);
+          if (d < minD) {
+            minD = d;
+            nearest = p;
+          }
+        }
+
+        // Gentle magnetic attraction ("吸着とゆとり") without absorbing outer/miss ranges!
+        let assistedX = rawX;
+        let assistedZ = rawZ;
+        if (nearest && minD <= cfg.assistRadius) {
+          const pullStrength = cfg.assistPull * (1 - minD / (cfg.assistRadius * 1.4));
+          assistedX = lerp(rawX, nearest.x, pullStrength);
+          assistedZ = lerp(rawZ, nearest.z, pullStrength);
+          if (lastSnapPrizeUid !== nearest.uid) {
+            lastSnapPrizeUid = nearest.uid;
+            Sound.snapTick();
+          }
+        } else {
+          lastSnapPrizeUid = null;
+        }
+
+        ml.clawX = clamp(assistedX, -CONFIG.BOUNDS_X, CONFIG.BOUNDS_X);
+        ml.clawZ = clamp(assistedZ, -CONFIG.BOUNDS_Z, CONFIG.BOUNDS_Z);
+        ml.clawAngle = clawAngle;
+
+        // Evaluate live branch preview for wordless color cue!
+        const preview = evaluateClawInput(gameState, {
+          stageId: stageId,
+          clawX: ml.clawX,
+          clawZ: ml.clawZ,
+          clawAngle: ml.clawAngle
+        });
+
+        if (preview.terminalStateId === 'STATE_CAUGHT_SHELF') {
+          mv.aimRing.material.color.setHex(0x52ffa8);
+          mv.bracketL.material.color.setHex(0xffe066);
+          mv.bracketR.material.color.setHex(0xffe066);
+          mv.aimBeam.material.color.setHex(0x80ffdb);
+        } else if (preview.terminalStateId === 'STATE_SLIPPED_PILE') {
+          mv.aimRing.material.color.setHex(0xff9f1c);
+          mv.bracketL.material.color.setHex(0xffbf69);
+          mv.bracketR.material.color.setHex(0xffbf69);
+          mv.aimBeam.material.color.setHex(0xffbf69);
+        } else {
+          mv.aimRing.material.color.setHex(0x7bdff2);
+          mv.bracketL.material.color.setHex(0xbde0fe);
+          mv.bracketR.material.color.setHex(0xbde0fe);
+          mv.aimBeam.material.color.setHex(0xbde0fe);
+        }
+
+        mv.aimReticle.userData.previewState = preview.terminalStateId;
+        mv.aimReticle.userData.previewTargetUid = preview.targetPrize ? preview.targetPrize.uid : null;
+      }
+
+      /* Updates target 3D perspective camera rig based on mode & active claw parallax */
+      function refreshCameraTargets() {
+        const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        const portraitPullback = aspect < 1.0 ? (1.0 - aspect) * 4.4 : 0;
+
+        if (gameState.mode === 'SHOP_OVERVIEW' || gameState.selectedStageId === null) {
+          const yaw = camRig.shopYawOffset;
+          const dist = 8.15 + portraitPullback;
+          camRig.targetPos.set(
+            Math.sin(yaw) * dist * 0.45,
+            3.55 + camRig.shopPitchOffset * 0.9,
+            Math.cos(yaw) * dist
+          );
+          camRig.targetLook.set(0, 2.15, -1.65);
+        } else {
+          const sIdx = gameState.selectedStageId;
+          const mv = machineViews[sIdx];
+          const ml = gameState.machines[sIdx];
+          const cabX = mv.cfg.cabinetX;
+          const cabZ = mv.cfg.cabinetZ;
+
+          // Real 3D perspective parallax following the claw's X and Z movement!
+          const parallaxX = ml.clawX * 0.48;
+          const parallaxY = -ml.clawZ * 0.28;
+          const descendZoom = activeSim ? -0.25 : 0;
+
+          camRig.targetPos.set(
+            cabX + parallaxX,
+            2.95 + parallaxY + portraitPullback * 0.35,
+            cabZ + 3.15 + descendZoom + portraitPullback * 0.68
+          );
+          camRig.targetLook.set(
+            cabX + ml.clawX * 0.26,
+            1.48 + ml.clawLiftOffset * 0.12 || 1.48,
+            cabZ + ml.clawZ * 0.22 - 0.1
+          );
+        }
+      }
+
+      /* Switch mode to Shop Overview or Specific Unlocked Machine */
+      function enterShopOverview() {
+        if (activeSim) return;
+        gameState.mode = 'SHOP_OVERVIEW';
+        gameState.selectedStageId = null;
+        machineViews.forEach(function (mv) {
+          mv.aimReticle.visible = false;
+        });
+        document.getElementById('btn-overview').classList.remove('visible');
+        refreshCameraTargets();
+      }
+
+      function selectCabinetStage(stageId) {
+        if (activeSim) return;
+        const ml = gameState.machines[stageId];
+        const mv = machineViews[stageId];
+        document.getElementById('gesture-hint').classList.add('hidden');
+
+        if (!ml.unlocked) {
+          // Comical locked feedback: cabinet shakes playfully & progress orbs flash
+          mv.shakeTimer = 0.55;
+          Sound.lockedBoing();
+          return;
+        }
+
+        gameState.mode = 'MACHINE_AIM';
+        gameState.selectedStageId = stageId;
+        machineViews.forEach(function (v, idx) {
+          v.aimReticle.visible = (idx === stageId);
+        });
+        updateAimPreview(stageId, ml.clawX, ml.clawZ, ml.clawAngle);
+        document.getElementById('btn-overview').classList.add('visible');
+        Sound.selectCabinet();
+        refreshCameraTargets();
+      }
+
+      /* Triggers a real-time evaluated claw descent & grasp simulation */
+      function triggerClawDrop() {
+        if (activeSim || gameState.mode !== 'MACHINE_AIM' || gameState.selectedStageId === null) return;
+        const stageId = gameState.selectedStageId;
+        const ml = gameState.machines[stageId];
+        const mv = machineViews[stageId];
+
+        const input = {
+          stageId: stageId,
+          clawX: ml.clawX,
+          clawZ: ml.clawZ,
+          clawAngle: ml.clawAngle
+        };
+
+        const evaluation = evaluateClawInput(gameState, input);
+        gameState.mode = 'CLAW_BUSY';
+        mv.aimReticle.visible = false;
+        Sound.clawDrop();
+
+        const startHeadY = -0.26;
+        const floorStopY = -(mv.railTopY - (mv.bedY + ml.supportLiftY + mv.cfg.prizeScale * 1.12));
+
+        activeSim = {
+          stageId: stageId,
+          input: input,
+          evaluation: evaluation,
+          phase: 'DESCEND', // 'DESCEND' -> 'CLOSE' -> 'LIFT' -> 'CARRY' -> 'RELEASE' -> 'RETURN'
+          timer: 0,
+          headY: startHeadY,
+          startHeadY: startHeadY,
+          targetBottomY: floorStopY,
+          gripStability: evaluation.terminalStateId === 'STATE_CAUGHT_SHELF' ? 1.0 : (1.0 - (evaluation.instability || 0.5) * 0.45),
+          wobbleSoundCooldown: 0,
+          heldMesh: evaluation.targetPrize ? mv.prizeMeshMap[evaluation.targetPrize.uid] : null,
+          outcomeCommitted: false
+        };
+      }
+
+      /* Frame-by-frame claw physical state machine (re-evaluates height & gripStability dynamically) */
+      function updateActiveClawSimulation(dt) {
+        if (!activeSim) return;
+        const sim = activeSim;
+        const sIdx = sim.stageId;
+        const ml = gameState.machines[sIdx];
+        const mv = machineViews[sIdx];
+        const ev = sim.evaluation;
+
+        if (sim.phase === 'DESCEND') {
+          mv.clawOpenAmount = lerp(mv.clawOpenAmount, 0.50, Math.min(1, dt * 10));
+          sim.headY -= dt * 1.65;
+          if (sim.headY <= sim.targetBottomY) {
+            sim.headY = sim.targetBottomY;
+            sim.phase = 'CLOSE';
+            sim.timer = 0;
+            Sound.grasp();
+          }
+        } else if (sim.phase === 'CLOSE') {
+          sim.timer += dt;
+          const targetClose = ev.terminalStateId === 'STATE_MISSED_NUDGE' ? 0.05 : 0.14;
+          mv.clawOpenAmount = lerp(mv.clawOpenAmount, targetClose, Math.min(1, dt * 14));
+
+          if (sim.timer >= 0.28) {
+            if (ev.terminalStateId === 'STATE_MISSED_NUDGE') {
+              // Commit Branch 3 immediately at bottom: empty puff + lateral nudge of neighboring prizes!
+              const res = commitLogicalOutcome(gameState, sim.input, ev);
+              sim.outcomeCommitted = true;
+              const puffWorld = new THREE.Vector3();
+              mv.clawHead.getWorldPosition(puffWorld);
+              puffWorld.y -= 0.22;
+              spawnMissPuff(puffWorld);
+              Sound.missPuff();
+
+              res.nudgeTargets.forEach(function (p) {
+                const pm = mv.prizeMeshMap[p.uid];
+                if (pm) {
+                  pm.userData.nudgeTargetX = p.x;
+                  pm.userData.nudgeTargetZ = p.z;
+                  pm.userData.nudgeTargetRotY = -p.pinchAngle;
+                  pm.userData.hopVel = 1.6;
+                }
+              });
+              sim.phase = 'RETURN_UP';
+            } else {
+              // Attach held prize mesh to clawHead while ascending!
+              if (sim.heldMesh) {
+                const offsetX = clamp((ev.targetPrize.x - sim.input.clawX) * 0.55, -0.16, 0.16);
+                const offsetZ = clamp((ev.targetPrize.z - sim.input.clawZ) * 0.55, -0.16, 0.16);
+                mv.clawHead.add(sim.heldMesh);
+                sim.heldMesh.position.set(offsetX, -0.34, offsetZ);
+              }
+              sim.phase = 'LIFT';
+            }
+          }
+        } else if (sim.phase === 'LIFT') {
+          sim.headY += dt * 1.25;
+          const liftProgress = clamp((sim.headY - sim.targetBottomY) / (sim.startHeadY - sim.targetBottomY), 0, 1);
+
+          if (ev.terminalStateId === 'STATE_SLIPPED_PILE') {
+            // Comical purururu wobble & dynamic gripStability decay!
+            const wobble = Math.sin(performance.now() * 0.045) * 0.22;
+            mv.clawHead.rotation.z = wobble;
+            sim.wobbleSoundCooldown -= dt;
+            if (sim.wobbleSoundCooldown <= 0) {
+              Sound.wobble();
+              sim.wobbleSoundCooldown = 0.20;
+            }
+            sim.gripStability -= dt * (0.95 + (ev.instability || 0.5) * 0.9);
+
+            // Dynamic mid-air drop condition!
+            if (sim.gripStability <= 0 || liftProgress >= ev.dropNormalizedHeight) {
+              mv.clawHead.rotation.z = 0;
+              mv.clawOpenAmount = 0.52; // Claw pops open in surprise!
+              const dropWorld = new THREE.Vector3();
+              if (sim.heldMesh) {
+                sim.heldMesh.getWorldPosition(dropWorld);
+                mv.clawHead.remove(sim.heldMesh);
+                delete mv.prizeMeshMap[ev.targetPrize.uid];
+              } else {
+                mv.clawHead.getWorldPosition(dropWorld);
+              }
+
+              const res = commitLogicalOutcome(gameState, sim.input, ev);
+              sim.outcomeCommitted = true;
+              Sound.slipDrop();
+              addMeshToDroppedPile(ev.targetPrize, dropWorld, res.evictedOldest);
+              droppedBasinView.jiggleTimer = 0.45;
+
+              // If tall pile triggered a bonus mountain-ridge tumble into the shelf!
+              if (res.ridgeCascadeSlot >= 0 && res.ridgePrize) {
+                const idx = droppedBasinView.meshes.findIndex(function (m) {
+                  return m.uid === res.ridgePrize.uid;
+                });
+                const startB = new THREE.Vector3(mv.cfg.cabinetX, 0.5, 1.55);
+                if (idx !== -1) {
+                  droppedBasinView.meshes[idx].mesh.getWorldPosition(startB);
+                  droppedBasinView.itemsGroup.remove(droppedBasinView.meshes[idx].mesh);
+                  droppedBasinView.meshes.splice(idx, 1);
+                }
+                launchPrizeToShelfSlot(res.ridgePrize, startB, res.ridgeCascadeSlot);
+                syncUnlockVisuals();
+              }
+
+              checkAndRefillCabinetIfEmpty(sIdx);
+              sim.phase = 'RETURN_UP';
+            }
+          }
+
+          if (sim.phase === 'LIFT' && sim.headY >= sim.startHeadY) {
+            sim.headY = sim.startHeadY;
+            mv.clawHead.rotation.z = 0;
+            sim.phase = 'CARRY';
+          }
+        } else if (sim.phase === 'CARRY') {
+          // Move gantry over the front-left take-out chute!
+          const tx = CONFIG.CHUTE_LOCAL.x;
+          const tz = CONFIG.CHUTE_LOCAL.z;
+          const dx = tx - ml.clawX;
+          const dz = tz - ml.clawZ;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 0.04) {
+            ml.clawX = tx;
+            ml.clawZ = tz;
+            sim.phase = 'RELEASE';
+            sim.timer = 0;
+            mv.clawOpenAmount = 0.50;
+
+            const releaseWorld = new THREE.Vector3();
+            if (sim.heldMesh) {
+              sim.heldMesh.getWorldPosition(releaseWorld);
+              mv.clawHead.remove(sim.heldMesh);
+              delete mv.prizeMeshMap[ev.targetPrize.uid];
+            } else {
+              mv.clawHead.getWorldPosition(releaseWorld);
+            }
+
+            const res = commitLogicalOutcome(gameState, sim.input, ev);
+            sim.outcomeCommitted = true;
+            Sound.catchWin();
+            launchPrizeToShelfSlot(ev.targetPrize, releaseWorld, res.slotIdx);
+            syncUnlockVisuals();
+
+            if (res.unlockedStages && res.unlockedStages.length > 0) {
+              res.unlockedStages.forEach(function (unlockedId) {
+                const umv = machineViews[unlockedId];
+                spawnConfettiBurst(new THREE.Vector3(umv.cfg.cabinetX, 2.4, umv.cfg.cabinetZ + 0.6), 24);
+              });
+              Sound.stageUnlock();
+            }
+            checkAndRefillCabinetIfEmpty(sIdx);
+          } else {
+            const step = Math.min(dist, dt * 1.85);
+            ml.clawX += (dx / dist) * step;
+            ml.clawZ += (dz / dist) * step;
+          }
+        } else if (sim.phase === 'RELEASE') {
+          sim.timer += dt;
+          if (sim.timer >= 0.25) {
+            sim.phase = 'RETURN_CENTER';
+          }
+        } else if (sim.phase === 'RETURN_UP') {
+          mv.clawHead.rotation.z = lerp(mv.clawHead.rotation.z, 0, Math.min(1, dt * 12));
+          mv.clawOpenAmount = lerp(mv.clawOpenAmount, 0.42, Math.min(1, dt * 8));
+          sim.headY += dt * 1.9;
+          if (sim.headY >= sim.startHeadY) {
+            sim.headY = sim.startHeadY;
+            sim.phase = 'FINISH';
+          }
+        } else if (sim.phase === 'RETURN_CENTER') {
+          const dx = 0.0 - ml.clawX;
+          const dz = 0.12 - ml.clawZ;
+          const dist = Math.hypot(dx, dz);
+          mv.clawOpenAmount = lerp(mv.clawOpenAmount, 0.42, Math.min(1, dt * 8));
+          if (dist < 0.04) {
+            ml.clawX = 0.0;
+            ml.clawZ = 0.12;
+            sim.phase = 'FINISH';
+          } else {
+            const step = Math.min(dist, dt * 2.1);
+            ml.clawX += (dx / dist) * step;
+            ml.clawZ += (dz / dist) * step;
+          }
+        }
+
+        // Apply claw transforms
+        mv.clawHead.position.y = sim.headY;
+        const cableLen = Math.max(0.12, -sim.headY - 0.06);
+        mv.cableMesh.scale.y = cableLen;
+        mv.cableMesh.position.y = -cableLen * 0.5 - 0.04;
+
+        if (sim.phase === 'FINISH') {
+          activeSim = null;
+          gameState.mode = 'MACHINE_AIM';
+          mv.aimReticle.visible = true;
+          updateAimPreview(sIdx, ml.clawX, ml.clawZ, ml.clawAngle);
+          refreshCameraTargets();
+        }
+      }
+
+      /* =========================================================================
+       * 6. TAP & DRAG INPUT CONTROLLER (Zero text, Tap & Drag ONLY)
+       * ========================================================================= */
+      function setupInteraction() {
+        const canvas = document.getElementById('webgl-canvas');
+        const raycaster = new THREE.Raycaster();
+        const ndc = new THREE.Vector2();
+
+        const ptr = {
+          active: false,
+          pointerId: null,
+          startX: 0,
+          startY: 0,
+          lastX: 0,
+          lastY: 0,
+          isDragging: false,
+          startClawX: 0,
+          startClawZ: 0,
+          smoothDx: 0,
+          smoothDz: 0
+        };
+
+        function getRaycastHit(clientX, clientY) {
+          const rect = canvas.getBoundingClientRect();
+          ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+          ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+          raycaster.setFromCamera(ndc, camera);
+
+          // Check shelf click
+          const shelfHits = raycaster.intersectObjects(shelfView.group.children, true);
+          if (shelfHits.length > 0) {
+            return { kind: 'SHELF' };
+          }
+
+          // Check dropped pile click
+          const pileHits = raycaster.intersectObjects(droppedBasinView.group.children, true);
+          if (pileHits.length > 0) {
+            return { kind: 'PILE' };
+          }
+
+          // Check machine cabinets
+          const cabRoots = machineViews.map(function (m) { return m.root; });
+          const cabHits = raycaster.intersectObjects(cabRoots, true);
+          for (let i = 0; i < cabHits.length; i++) {
+            let obj = cabHits[i].object;
+            while (obj) {
+              if (typeof obj.userData.stageId === 'number') {
+                return { kind: 'CABINET', stageId: obj.userData.stageId };
+              }
+              obj = obj.parent;
+            }
+          }
+          return { kind: 'NONE' };
+        }
+
+        canvas.addEventListener('pointerdown', function (e) {
+          if (ptr.active) return;
+          Sound.unlock();
+          ptr.active = true;
+          ptr.pointerId = e.pointerId;
+          ptr.startX = e.clientX;
+          ptr.startY = e.clientY;
+          ptr.lastX = e.clientX;
+          ptr.lastY = e.clientY;
+          ptr.isDragging = false;
+          ptr.smoothDx = 0;
+          ptr.smoothDz = 0;
+
+          if (gameState.mode === 'MACHINE_AIM' && gameState.selectedStageId !== null) {
+            const ml = gameState.machines[gameState.selectedStageId];
+            ptr.startClawX = ml.clawX;
+            ptr.startClawZ = ml.clawZ;
+          }
+          try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+        });
+
+        canvas.addEventListener('pointermove', function (e) {
+          if (!ptr.active || e.pointerId !== ptr.pointerId) return;
+          const totalDx = e.clientX - ptr.startX;
+          const totalDy = e.clientY - ptr.startY;
+          const stepDx = e.clientX - ptr.lastX;
+          const stepDy = e.clientY - ptr.lastY;
+          ptr.lastX = e.clientX;
+          ptr.lastY = e.clientY;
+
+          if (!ptr.isDragging && Math.hypot(totalDx, totalDy) > 10) {
+            ptr.isDragging = true;
+            document.getElementById('gesture-hint').classList.add('hidden');
+          }
+
+          if (!ptr.isDragging) return;
+
+          if (gameState.mode === 'SHOP_OVERVIEW') {
+            // Drag in Shop Overview orbits the 3D perspective camera smoothly!
+            camRig.shopYawOffset = clamp(camRig.shopYawOffset - stepDx * 0.0045, -0.58, 0.58);
+            camRig.shopPitchOffset = clamp(camRig.shopPitchOffset + stepDy * 0.0035, -0.35, 0.55);
+            refreshCameraTargets();
+          } else if (gameState.mode === 'MACHINE_AIM' && gameState.selectedStageId !== null && !activeSim) {
+            // Drag moves claw X/Z and naturally rotates claw pinch angle along drag vector!
+            const sIdx = gameState.selectedStageId;
+            const ml = gameState.machines[sIdx];
+            const scale = 2.35 / Math.min(window.innerWidth, window.innerHeight);
+            const rawX = clamp(ptr.startClawX + totalDx * scale, -CONFIG.BOUNDS_X, CONFIG.BOUNDS_X);
+            const rawZ = clamp(ptr.startClawZ + totalDy * scale, -CONFIG.BOUNDS_Z, CONFIG.BOUNDS_Z);
+
+            ptr.smoothDx = lerp(ptr.smoothDx, stepDx, 0.35);
+            ptr.smoothDz = lerp(ptr.smoothDz, stepDy, 0.35);
+            let nextAngle = ml.clawAngle;
+            if (Math.hypot(ptr.smoothDx, ptr.smoothDz) > 1.4) {
+              // Align pinch jaws along drag direction so dragging across a box grips its sides!
+              const targetAngle = Math.atan2(-ptr.smoothDz, ptr.smoothDx);
+              let delta = targetAngle - nextAngle;
+              while (delta > Math.PI) delta -= Math.PI * 2;
+              while (delta < -Math.PI) delta += Math.PI * 2;
+              nextAngle = nextAngle + delta * 0.32;
+            }
+
+            updateAimPreview(sIdx, rawX, rawZ, nextAngle);
+            refreshCameraTargets();
+          }
+        });
+
+        function finishPointer(e) {
+          if (!ptr.active || e.pointerId !== ptr.pointerId) return;
+          const wasDragging = ptr.isDragging;
+          ptr.active = false;
+          ptr.pointerId = null;
+
+          if (wasDragging) return;
+
+          // Pure TAP handling
+          const hit = getRaycastHit(e.clientX, e.clientY);
+
+          if (gameState.mode === 'SHOP_OVERVIEW') {
+            if (hit.kind === 'CABINET') {
+              selectCabinetStage(hit.stageId);
+            } else if (hit.kind === 'PILE') {
+              droppedBasinView.jiggleTimer = 0.5;
+              Sound.snapTick();
+            } else if (hit.kind === 'SHELF') {
+              shelfView.slots.forEach(function (sl, idx) {
+                if (sl.prizeMesh) sl.bounceTimer = 0.45 + (idx % 4) * 0.06;
+              });
+              Sound.snapTick();
+            } else {
+              // Tapping open floor in shop selects the highest unlocked stage or stage 0
+              selectCabinetStage(0);
+            }
+          } else if (gameState.mode === 'MACHINE_AIM' && !activeSim) {
+            if (hit.kind === 'CABINET' && hit.stageId !== gameState.selectedStageId) {
+              // Direct tap on a neighboring cabinet switches to it!
+              selectCabinetStage(hit.stageId);
+            } else if (hit.kind === 'SHELF') {
+              enterShopOverview();
+            } else if (hit.kind === 'PILE') {
+              droppedBasinView.jiggleTimer = 0.45;
+              Sound.snapTick();
+            } else {
+              // Tap on active machine drops the claw!
+              triggerClawDrop();
+            }
+          }
+        }
+
+        canvas.addEventListener('pointerup', finishPointer);
+        canvas.addEventListener('pointercancel', function (e) {
+          if (e.pointerId === ptr.pointerId) {
+            ptr.active = false;
+            ptr.pointerId = null;
+          }
+        });
+
+        // HUD Icon Buttons (zero text!)
+        document.getElementById('btn-overview').addEventListener('click', function (e) {
+          e.stopPropagation();
+          Sound.unlock();
+          enterShopOverview();
+        });
+
+        document.getElementById('btn-sound').addEventListener('click', function (e) {
+          e.stopPropagation();
+          const isMuted = Sound.toggleMute();
+          const btn = document.getElementById('btn-sound');
+          btn.classList.toggle('muted', isMuted);
+          document.getElementById('icon-sound-on').style.display = isMuted ? 'none' : 'block';
+          document.getElementById('icon-sound-off').style.display = isMuted ? 'block' : 'none';
+        });
+      }
+
+      /* =========================================================================
+       * 7. MAIN ANIMATION LOOP (Continuous 30s+ idle motion, physics & rendering)
+       * ========================================================================= */
+      let prevTime = performance.now();
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) * 0.001));
+        prevTime = now;
+        const t = now * 0.001;
+
+        // 1. Active claw simulation step
+        updateActiveClawSimulation(dt);
+
+        // 2. Smooth 3D perspective camera rig interpolation
+        refreshCameraTargets();
+        camRig.pos.lerp(camRig.targetPos, Math.min(1, dt * 5.2));
+        camRig.look.lerp(camRig.targetLook, Math.min(1, dt * 6.0));
+        camera.position.copy(camRig.pos);
+        camera.lookAt(camRig.look);
+
+        // 3. Machine cabinets, claws, support lifts & active prizes update
+        for (let i = 0; i < machineViews.length; i++) {
+          const mv = machineViews[i];
+          const ml = gameState.machines[i];
+
+          // Locked cabinet shake feedback
+          if (mv.shakeTimer > 0) {
+            mv.shakeTimer = Math.max(0, mv.shakeTimer - dt);
+            mv.root.position.x = mv.cfg.cabinetX + Math.sin(t * 42) * 0.09 * (mv.shakeTimer / 0.55);
+          } else {
+            mv.root.position.x = mv.cfg.cabinetX;
+          }
+
+          // Topper gentle idle spin & bob
+          mv.topperGroup.rotation.y = Math.sin(t * 1.1 + i) * 0.45;
+          mv.topperGroup.position.y = mv.bedY + 1.85 + 0.42 + Math.sin(t * 2.2 + i) * 0.03;
+
+          // Smoothly elevate internal quilted support platform from droppedPile supportLiftY!
+          const targetPlatformY = mv.bedY + ml.supportLiftY;
+          mv.supportPlatform.position.y = lerp(mv.supportPlatform.position.y, targetPlatformY, Math.min(1, dt * 5));
+
+          // Gantry & Claw carriage smooth follow
+          mv.zBridge.position.z = lerp(mv.zBridge.position.z, ml.clawZ, Math.min(1, dt * 18));
+          mv.carriage.position.x = lerp(mv.carriage.position.x, ml.clawX, Math.min(1, dt * 18));
+          mv.carriage.position.z = mv.zBridge.position.z;
+
+          // Claw wrist rotation + subtle idle pendulum sway
+          mv.clawHead.rotation.y = lerp(mv.clawHead.rotation.y, -ml.clawAngle, Math.min(1, dt * 16));
+          if (!activeSim || activeSim.stageId !== i) {
+            mv.clawHead.rotation.x = Math.sin(t * 1.9 + i * 1.3) * 0.04;
+            mv.clawHead.rotation.z = Math.cos(t * 1.6 + i) * 0.04;
+          }
+
+          // Articulated pincer jaw opening angle
+          mv.armLeft.rotation.z = -mv.clawOpenAmount;
+          mv.armRight.rotation.z = mv.clawOpenAmount;
+
+          // Aiming reticle position, rotation & pulse
+          mv.aimReticle.position.x = mv.carriage.position.x;
+          mv.aimReticle.position.z = mv.carriage.position.z;
+          mv.aimReticle.position.y = mv.supportPlatform.position.y + 0.035;
+          mv.aimReticle.rotation.y = -ml.clawAngle;
+          const ringPulse = mv.aimReticle.userData.previewState === 'STATE_CAUGHT_SHELF'
+            ? 1.0 + Math.sin(t * 8) * 0.09
+            : 1.0 + Math.sin(t * 4) * 0.04;
+          mv.aimRing.scale.set(ringPulse, ringPulse, 1);
+
+          // Active cabinet prizes: happy wiggle when targeted + smooth nudge hops
+          const targetUid = mv.aimReticle.visible ? mv.aimReticle.userData.previewTargetUid : null;
+          ml.activePrizes.forEach(function (p, pIdx) {
+            const pm = mv.prizeMeshMap[p.uid];
+            if (!pm || pm.parent !== mv.prizesContainer) return;
+
+            if (typeof pm.userData.nudgeTargetX === 'number') {
+              pm.position.x = lerp(pm.position.x, pm.userData.nudgeTargetX, Math.min(1, dt * 10));
+              pm.position.z = lerp(pm.position.z, pm.userData.nudgeTargetZ, Math.min(1, dt * 10));
+              pm.rotation.y = lerp(pm.rotation.y, pm.userData.nudgeTargetRotY, Math.min(1, dt * 10));
+            }
+            const baseY = mv.cfg.prizeScale * 0.88;
+            if (pm.userData.hopVel) {
+              pm.position.y += pm.userData.hopVel * dt;
+              pm.userData.hopVel -= 6.5 * dt;
+              if (pm.position.y <= baseY) {
+                pm.position.y = baseY;
+                pm.userData.hopVel = 0;
+              }
+            } else if (pm.position.y > baseY + 0.01) {
+              // Refill gentle settle
+              pm.position.y = Math.max(baseY, pm.position.y - dt * 2.2);
+            } else if (p.uid === targetUid && mv.aimReticle.userData.previewState === 'STATE_CAUGHT_SHELF') {
+              // Target prize happily bobs when inside sweet spot!
+              pm.position.y = baseY + Math.abs(Math.sin(t * 9)) * 0.045;
+            } else {
+              pm.position.y = baseY + Math.sin(t * 1.6 + pIdx) * 0.006;
+            }
+          });
+        }
+
+        // 4. Flying caught prizes arcing into the 18-slot Collection Shelf
+        for (let f = flyingPrizes.length - 1; f >= 0; f--) {
+          const fp = flyingPrizes[f];
+          fp.t += dt / fp.dur;
+          const u = clamp(fp.t, 0, 1);
+          fp.mesh.position.lerpVectors(fp.start, fp.end, u);
+          fp.mesh.position.y += Math.sin(u * Math.PI) * 1.45;
+          fp.mesh.rotation.y += dt * 5.5;
+
+          if (u >= 1) {
+            scene.remove(fp.mesh);
+            const slotView = shelfView.slots[fp.slotIdx];
+            slotView.silhouette.visible = false;
+            slotView.pedestal.material = slotView.litMat;
+            fp.mesh.position.set(0, 0, 0);
+            fp.mesh.rotation.set(0, 0, 0);
+            slotView.holder.add(fp.mesh);
+            slotView.prizeMesh = fp.mesh;
+            slotView.bounceTimer = 0.55;
+            spawnConfettiBurst(fp.end, 14);
+            flyingPrizes.splice(f, 1);
+          }
+        }
+
+        // 5. Shelf items celebratory bounce & star topper rotation
+        shelfView.starTopper.rotation.y = t * 1.2;
+        if (gameState.grandIllumination) {
+          shelfView.shelfLight.intensity = 1.45 + Math.sin(t * 5) * 0.35;
+        }
+        shelfView.slots.forEach(function (sl, idx) {
+          if (sl.prizeMesh) {
+            if (sl.bounceTimer > 0) {
+              sl.bounceTimer = Math.max(0, sl.bounceTimer - dt);
+              const b = Math.abs(Math.sin(sl.bounceTimer * 18)) * 0.16 * sl.bounceTimer;
+              sl.prizeMesh.position.y = b;
+              const sq = 1 + Math.sin(sl.bounceTimer * 22) * 0.14 * sl.bounceTimer;
+              sl.prizeMesh.scale.set(1 / Math.sqrt(sq), sq, 1 / Math.sqrt(sq));
+            } else {
+              sl.prizeMesh.position.y = Math.sin(t * 1.8 + idx * 0.6) * 0.015;
+              sl.prizeMesh.rotation.y = Math.sin(t * 0.9 + idx) * 0.18;
+              sl.prizeMesh.scale.set(1, 1, 1);
+            }
+          }
+        });
+
+        // 6. Dropped Prize Pile bouncy tumble & jiggle (up to 30 real 3D meshes!)
+        if (droppedBasinView.jiggleTimer > 0) {
+          droppedBasinView.jiggleTimer = Math.max(0, droppedBasinView.jiggleTimer - dt);
+        }
+        droppedBasinView.meshes.forEach(function (entry, idx) {
+          if (entry.animT < 1) {
+            entry.animT = Math.min(1, entry.animT + dt * 1.85);
+            const u = entry.animT;
+            entry.mesh.position.lerpVectors(entry.startPos, entry.targetPos, u);
+            // Rubbery comical bounce curve
+            const bounce = Math.abs(Math.sin(u * Math.PI * 2.5)) * (1 - u) * 0.85;
+            entry.mesh.position.y += bounce;
+            entry.mesh.rotation.x = entry.targetRot.x * u;
+            entry.mesh.rotation.y = entry.targetRot.y * u;
+            entry.mesh.rotation.z = entry.targetRot.z * u;
+          } else if (droppedBasinView.jiggleTimer > 0) {
+            const j = Math.sin(t * 32 + idx) * 0.05 * droppedBasinView.jiggleTimer;
+            entry.mesh.position.y = entry.targetPos.y + Math.abs(j);
+          }
+        });
+
+        // 7. Ambient bunting flags, sparkles, puffs & confetti particles
+        buntingFlags.forEach(function (bf) {
+          bf.mesh.rotation.z = Math.sin(t * 1.8 + bf.phase) * 0.12;
+        });
+        floatingSparkles.forEach(function (sp) {
+          sp.mesh.position.y = sp.baseY + Math.sin(t * sp.speed + sp.phase) * 0.22;
+          sp.mesh.rotation.y += dt * 1.4;
+        });
+        for (let p = puffEffects.length - 1; p >= 0; p--) {
+          const pf = puffEffects[p];
+          pf.age += dt;
+          const u = pf.age / pf.dur;
+          pf.mesh.scale.setScalar(1 + u * 2.1);
+          pf.mesh.material.opacity = Math.max(0, 0.85 * (1 - u));
+          if (u >= 1) {
+            scene.remove(pf.mesh);
+            puffEffects.splice(p, 1);
+          }
+        }
+        for (let c = confettiBits.length - 1; c >= 0; c--) {
+          const cb = confettiBits[c];
+          cb.life -= dt;
+          cb.vy -= 5.4 * dt;
+          cb.mesh.position.x += cb.vx * dt;
+          cb.mesh.position.y += cb.vy * dt;
+          cb.mesh.position.z += cb.vz * dt;
+          cb.mesh.rotation.x += dt * 6;
+          cb.mesh.rotation.y += dt * 7;
+          if (cb.life <= 0) {
+            scene.remove(cb.mesh);
+            confettiBits.splice(c, 1);
+          }
+        }
+
+        renderer.render(scene, camera);
+      }
+
+      /* =========================================================================
+       * 8. DETERMINISTIC BRANCH VERIFICATION FUNCTION (完了条件4の検証アサーション)
+       * ========================================================================= */
+      window.verifyInteractiveBranches = function () {
+        // Runs against isolated logical snapshots so zero fake history touches live gameState
+        // Case 1: Center sweet spot & aligned angle on Stage 1 (Boxed Prizes) -> STATE_CAUGHT_SHELF
+        const snap1 = createInitialLogicalState();
+        snap1.machines[1].unlocked = true;
+        const input1 = { stageId: 1, clawX: 0.04, clawZ: -0.03, clawAngle: 0.10 };
+        const eval1 = evaluateClawInput(snap1, input1);
+        commitLogicalOutcome(snap1, input1, eval1);
+
+        // Case 2: Perpendicular claw angle (1.50 rad > maxSafeAngle 0.58) on same box -> STATE_SLIPPED_PILE (no auto-fix)
+        const snap2 = createInitialLogicalState();
+        snap2.machines[1].unlocked = true;
+        const input2 = { stageId: 1, clawX: 0.04, clawZ: -0.03, clawAngle: 1.50 };
+        const eval2 = evaluateClawInput(snap2, input2);
+        commitLogicalOutcome(snap2, input2, eval2);
+
+        // Case 3: Far cabinet corner coordinate (-0.82, -0.58) outside edgeRadius -> STATE_MISSED_NUDGE
+        const snap3 = createInitialLogicalState();
+        snap3.machines[1].unlocked = true;
+        const beforeNudgeX = snap3.machines[1].activePrizes[8].x; // nearby box at (-0.32, -0.36)
+        const input3 = { stageId: 1, clawX: -0.82, clawZ: -0.58, clawAngle: 0.00 };
+        const eval3 = evaluateClawInput(snap3, input3);
+        commitLogicalOutcome(snap3, input3, eval3);
+        const afterNudgeX = snap3.machines[1].activePrizes[8].x;
+
+        const results = [
+          {
+            caseId: 1,
+            input: input1,
+            condition: 'planarDist <= effectiveSweetRadius && angleError <= cfg.maxSafeAngle',
+            terminalStateId: eval1.terminalStateId,
+            shelfOccupied: snap1.collectionShelf.occupiedCount,
+            droppedPileLen: snap1.droppedPile.items.length,
+            remainingInCabinet: snap1.machines[1].activePrizes.length,
+            passed: eval1.terminalStateId === 'STATE_CAUGHT_SHELF' &&
+                    snap1.collectionShelf.occupiedCount === 1 &&
+                    snap1.droppedPile.items.length === 0 &&
+                    snap1.machines[1].activePrizes.length === 9
+          },
+          {
+            caseId: 2,
+            input: input2,
+            condition: 'planarDist <= effectiveEdgeRadius && (planarDist > effectiveSweetRadius || angleError > cfg.maxSafeAngle)',
+            terminalStateId: eval2.terminalStateId,
+            shelfOccupied: snap2.collectionShelf.occupiedCount,
+            droppedPileLen: snap2.droppedPile.items.length,
+            supportLevel: snap2.machines[1].supportLevel,
+            passed: eval2.terminalStateId === 'STATE_SLIPPED_PILE' &&
+                    snap2.collectionShelf.occupiedCount === 0 &&
+                    snap2.droppedPile.items.length === 1 &&
+                    snap2.machines[1].supportLevel === 1
+          },
+          {
+            caseId: 3,
+            input: input3,
+            condition: 'nearestPrize === null || planarDist > effectiveEdgeRadius',
+            terminalStateId: eval3.terminalStateId,
+            shelfOccupied: snap3.collectionShelf.occupiedCount,
+            droppedPileLen: snap3.droppedPile.items.length,
+            neighborDisplaced: afterNudgeX !== beforeNudgeX,
+            passed: eval3.terminalStateId === 'STATE_MISSED_NUDGE' &&
+                    snap3.collectionShelf.occupiedCount === 0 &&
+                    snap3.droppedPile.items.length === 0 &&
+                    snap3.machines[1].activePrizes.length === 10 &&
+                    afterNudgeX !== beforeNudgeX
+          }
+        ];
+
+        results.forEach(function (r) {
+          console.assert(r.passed, 'Branch verification failed:', r);
+        });
+        return results;
+      };
+
+      /* =========================================================================
+       * 9. INITIALIZATION & RESIZE HANDLER
+       * ========================================================================= */
+      function init() {
+        const canvas = document.getElementById('webgl-canvas');
+        renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.outputEncoding = THREE.sRGBEncoding;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.12;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x271d42);
+        scene.fog = new THREE.Fog(0x271d42, 13, 25);
+
+        const envTex = createProceduralEnvironment(renderer);
+        if (envTex) {
+          scene.environment = envTex;
+        }
+
+        camera = new THREE.PerspectiveCamera(44, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 60);
+        camera.position.copy(camRig.pos);
+        camera.lookAt(camRig.look);
+
+        // Ambient hemisphere + shadow-casting key light + warm bounce fill
+        const hemiLight = new THREE.HemisphereLight(0xfff5db, 0x3b285c, 0.72);
+        scene.add(hemiLight);
+
+        const dirLight = new THREE.DirectionalLight(0xfff4d8, 0.88);
+        dirLight.position.set(4.5, 8.8, 6.2);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 1024;
+        dirLight.shadow.mapSize.height = 1024;
+        dirLight.shadow.camera.near = 1;
+        dirLight.shadow.camera.far = 24;
+        dirLight.shadow.camera.left = -8;
+        dirLight.shadow.camera.right = 8;
+        dirLight.shadow.camera.top = 7;
+        dirLight.shadow.camera.bottom = -4;
+        dirLight.shadow.bias = -0.0008;
+        scene.add(dirLight);
+
+        buildArcadeRoom();
+        buildCollectionShelf();
+        buildDroppedPrizeBasin();
+        CONFIG.STAGES.forEach(function (stCfg) {
+          buildMachineCabinet(stCfg);
+        });
+        syncUnlockVisuals();
+        setupInteraction();
+
+        window.addEventListener('resize', function () {
+          const w = window.innerWidth;
+          const h = Math.max(1, window.innerHeight);
+          camera.aspect = w / h;
+          camera.fov = w / h < 0.85 ? 52 : 44;
+          camera.updateProjectionMatrix();
+          renderer.setSize(w, h);
+          refreshCameraTargets();
+        });
+
+        // Run silent self-verification on isolated snapshot
+        window.verifyInteractiveBranches();
+
+        prevTime = performance.now();
+        requestAnimationFrame(animate);
+      }
+
+      window.onload = init;
+
+      /* =========================================================================
+       * 【インタラクティブ実装 完了条件4：3つの具体的入力値・発火条件式・到達状態ID・構造変化の対応関係】
+       *
+       * 1. 入力値ケース1（有効範囲中央・重心および箱の掴み軸角度に一致）:
+       *    - 具体的入力値: { stageId: 1, clawX: 0.04, clawZ: -0.03, clawAngle: 0.10 }
+       *      （箱景品#0 座標(0.00, 0.00, pinchAngle: 0.00) に対し planarDist = 0.050 <= 0.25, angleError = 0.10 <= 0.58）
+       *    - 発火条件式: nearestPrize !== null && planarDist <= effectiveSweetRadius && angleError <= cfg.maxSafeAngle
+       *    - 到達状態ID: 'STATE_CAUGHT_SHELF'（目標成立状態）
+       *    - 発生する構造変化:
+       *      対象景品が筐体内 activePrizes (10個→9個) から取り除かれて status='COLLECTED_ON_SHELF' へ遷移し、
+       *      18枠コレクション棚 collectionShelf.slots[0] に実体3Dメッシュとして追加・点灯 (occupiedCount: 0→1)、
+       *      さらに閾値(3個/7個)到達時は上位段階クレーン台のスポットライト点灯・バリア解除・選択操作解放へ状態伝播する。
+       *
+       * 2. 入力値ケース2（同座標・逆方向の直交角度 1.50 rad による角度不一致／または端座標 0.25 < planarDist <= 0.44）:
+       *    - 具体的入力値: { stageId: 1, clawX: 0.04, clawZ: -0.03, clawAngle: 1.50 }
+       *      （planarDist = 0.050 <= 0.44 だが angleError = 1.50 > maxSafeAngle 0.58）
+       *    - 発火条件式: nearestPrize !== null && planarDist <= effectiveEdgeRadius && (planarDist > effectiveSweetRadius || angleError > cfg.maxSafeAngle)
+       *    - 到達状態ID: 'STATE_SLIPPED_PILE'（自動補正を行わない目標不成立・途中落下状態）
+       *    - 発生する構造変化:
+       *      自動補正による獲得成立への合流は行われず、持ち上げ途中で gripStability <= 0 となって爪が開き、
+       *      collectionShelf.occupiedCount は 0 のまま、下部受け皿ショーケース droppedPile (0個→1個, 最大30個) に
+       *      status='DROPPED_IN_PILE' の実体3Dメッシュとして積層され、状態伝播により筐体内の底床サポートリフト
+       *      supportPlatform の高さ (supportLiftY) と次回吸着有効半径 (supportLevel: 0→1) が上昇する。
+       *
+       * 3. 入力値ケース3（有効入力範囲端・隅の空きスペース座標）:
+       *    - 具体的入力値: { stageId: 1, clawX: -0.82, clawZ: -0.58, clawAngle: 0.00 }
+       *      （最近傍景品との水平距離 planarDist = 0.546 > effectiveEdgeRadius 0.44）
+       *    - 発火条件式: nearestPrize === null || planarDist > effectiveEdgeRadius
+       *    - 到達状態ID: 'STATE_MISSED_NUDGE'（自動補正を行わない目標不成立・空振り横崩し状態）
+       *    - 発生する構造変化:
+       *      collectionShelf (0個) も droppedPile (0個) も要素数は変化せず、筐体内10個の景品はすべて
+       *      status='IN_CABINET' を保ったまま、近傍 (nudgeRadius < 0.65) の景品座標 (x, z) と角度 pinchAngle が
+       *      爪からの押し出しベクトルで物理変位し、空振りパフリングエフェクトのみが発生する。
+       * ========================================================================= */
+    })();
+  </script>
+</body>
+</html>
