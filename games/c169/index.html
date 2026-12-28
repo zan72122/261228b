@@ -1,0 +1,2996 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>🏷️</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #f5eadc;
+    touch-action: none;
+  }
+  #scene-container {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* 完全ノンバーバルUIオーバーレイ（文字・数字ゼロ） */
+  #hud {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 10;
+  }
+
+  /* 上部：3段階の進行アイコンバー（本 → 電子レンジ → マグカップ） */
+  #stage-bar {
+    position: absolute;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: rgba(255, 250, 242, 0.84);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    padding: 8px 16px;
+    border-radius: 999px;
+    box-shadow: 0 6px 20px rgba(90, 62, 38, 0.14), inset 0 1px 0 rgba(255,255,255,0.9);
+    pointer-events: auto;
+  }
+  .stage-dot {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: rgba(228, 214, 196, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.3s, box-shadow 0.3s;
+    cursor: pointer;
+  }
+  .stage-dot svg {
+    width: 22px;
+    height: 22px;
+    opacity: 0.58;
+    transition: opacity 0.25s, transform 0.25s;
+  }
+  .stage-dot.active {
+    background: #fff6e5;
+    transform: scale(1.14);
+    box-shadow: 0 4px 12px rgba(230, 140, 50, 0.32), 0 0 0 3px #f39c38;
+  }
+  .stage-dot.active svg {
+    opacity: 1;
+  }
+  .stage-dot.done-clean {
+    background: #e9f9ec;
+    box-shadow: 0 0 0 2.5px #46b868;
+  }
+  .stage-dot.done-clean svg {
+    opacity: 0.95;
+  }
+  .stage-dot.done-clean::after {
+    content: "";
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #ffe678, #f2a900);
+    border: 2px solid #fff;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.18);
+  }
+  .stage-dot.done-scrub {
+    background: #f6efe8;
+    box-shadow: 0 0 0 2.5px #c59b76;
+  }
+  .stage-dot.done-scrub::after {
+    content: "";
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: #d8c3ad;
+    border: 2px solid #fff;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.16);
+  }
+  .stage-connector {
+    width: 16px;
+    height: 3px;
+    border-radius: 2px;
+    background: rgba(180, 155, 130, 0.4);
+  }
+
+  /* 右上：サウンドON/OFFアイコンボタン & カメラリセットアイコンボタン */
+  #top-controls {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    display: flex;
+    gap: 10px;
+    pointer-events: auto;
+  }
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(255, 250, 242, 0.86);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 5px 16px rgba(90, 62, 38, 0.14);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s;
+  }
+  .icon-btn:active {
+    transform: scale(0.92);
+  }
+  .icon-btn svg {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: #634832;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .icon-btn.muted svg .wave {
+    display: none;
+  }
+  .icon-btn:not(.muted) svg .mute-x {
+    display: none;
+  }
+
+  /* 左右下部の蓄積フォーカスバッジ（ノート視点 / トレイ視点切替、文字ゼロ） */
+  #accumulation-bar {
+    position: absolute;
+    bottom: 18px;
+    left: 18px;
+    right: 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    pointer-events: none;
+  }
+  .pile-pip-group {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(255, 250, 242, 0.84);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    padding: 8px 12px;
+    border-radius: 22px;
+    box-shadow: 0 5px 16px rgba(90, 62, 38, 0.13);
+    cursor: pointer;
+    transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.25s;
+  }
+  .pile-pip-group:hover {
+    transform: translateY(-2px);
+  }
+  .pile-pip-group.focused {
+    box-shadow: 0 5px 18px rgba(243, 156, 56, 0.35), 0 0 0 2.5px #f39c38;
+  }
+  .pile-icon {
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+  }
+  .pip-dots {
+    display: flex;
+    flex-wrap: wrap;
+    max-width: 112px;
+    gap: 4px;
+    min-height: 10px;
+    align-items: center;
+  }
+  .pip-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    animation: popIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .pip-dot.sticker-pip {
+    background: linear-gradient(135deg, #ff7657, #ffb347);
+    border: 1px solid #fff;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+  }
+  .pip-dot.scrap-pip {
+    border-radius: 50%;
+    background: #cfc2b4;
+    border: 1px solid #fff;
+  }
+
+  /* 次段階へ進むノンバーバル丸ボタン（完了または清掃完了後にのみ出現） */
+  #next-item-btn {
+    position: absolute;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%) scale(0);
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    border: none;
+    background: linear-gradient(135deg, #4cd97b, #2db85d);
+    box-shadow: 0 10px 26px rgba(45, 184, 93, 0.42), 0 0 0 5px rgba(255, 255, 255, 0.9);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    pointer-events: none;
+    opacity: 0;
+    transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s;
+  }
+  #next-item-btn.visible {
+    transform: translateX(-50%) scale(1);
+    opacity: 1;
+    pointer-events: auto;
+    animation: gentlePulse 1.6s ease-in-out infinite;
+  }
+  #next-item-btn svg {
+    width: 34px;
+    height: 34px;
+    fill: #ffffff;
+    margin-left: 3px;
+  }
+
+  /* ポインタ追従の負荷（スピード＆角度加減）リングインジケーター（文字なし） */
+  #strain-ring {
+    position: absolute;
+    width: 76px;
+    height: 76px;
+    margin-left: -38px;
+    margin-top: -38px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+  #strain-ring.active {
+    opacity: 1;
+  }
+
+  /* ノンバーバル指ジェスチャーガイド（引く / こする） */
+  #hand-guide {
+    position: absolute;
+    width: 56px;
+    height: 56px;
+    margin-left: -14px;
+    margin-top: -10px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.3s;
+    filter: drop-shadow(0 5px 10px rgba(60, 40, 20, 0.28));
+  }
+  #hand-guide.visible {
+    opacity: 0.94;
+  }
+
+  @keyframes popIn {
+    0% { transform: scale(0); }
+    100% { transform: scale(1); }
+  }
+  @keyframes gentlePulse {
+    0%, 100% { transform: translateX(-50%) scale(1); }
+    50% { transform: translateX(-50%) scale(1.08); }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="scene-container"></div>
+
+<div id="hud">
+  <!-- 3段階進行バー：1.本（小さい値札） → 2.電子レンジ（大きい値札） → 3.マグカップ（曲面の値札） -->
+  <div id="stage-bar">
+    <div class="stage-dot active" data-stage="0">
+      <!-- 本のシルエットアイコン -->
+      <svg viewBox="0 0 24 24" fill="none" stroke="#5b3e2b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+        <rect x="10" y="6" width="6" height="4" rx="0.8" fill="#ff7e5f" stroke="none"/>
+      </svg>
+    </div>
+    <div class="stage-connector"></div>
+    <div class="stage-dot" data-stage="1">
+      <!-- 電子レンジのシルエットアイコン -->
+      <svg viewBox="0 0 24 24" fill="none" stroke="#5b3e2b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="5" width="20" height="14" rx="2.2"/>
+        <rect x="5" y="8" width="10" height="8" rx="1"/>
+        <circle cx="18.5" cy="10" r="1" fill="#5b3e2b"/>
+        <circle cx="18.5" cy="14" r="1" fill="#5b3e2b"/>
+        <rect x="7" y="9.5" width="6" height="4.5" rx="0.6" fill="#ff7e5f" stroke="none"/>
+      </svg>
+    </div>
+    <div class="stage-connector"></div>
+    <div class="stage-dot" data-stage="2">
+      <!-- マグカップのシルエットアイコン -->
+      <svg viewBox="0 0 24 24" fill="none" stroke="#5b3e2b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M17 8h1.5a3.5 3.5 0 0 1 0 7H17"/>
+        <path d="M4 6h13v9a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V6z"/>
+        <path d="M6.5 10.5c2.5 1 5.5 1 8 0v3.5c-2.5 1-5.5 1-8 0z" fill="#ff7e5f" stroke="none"/>
+      </svg>
+    </div>
+  </div>
+
+  <!-- 右上：カメラ正面リセット ＆ サウンドON/OFF -->
+  <div id="top-controls">
+    <button class="icon-btn" id="btn-camera-home" aria-label="camera">
+      <svg viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="3.5"/>
+        <path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>
+      </svg>
+    </button>
+    <button class="icon-btn" id="btn-sound" aria-label="sound">
+      <svg viewBox="0 0 24 24">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+        <path class="wave" d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+        <path class="wave" d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+        <line class="mute-x" x1="22" y1="9" x2="16" y2="15"/>
+        <line class="mute-x" x1="16" y1="9" x2="22" y2="15"/>
+      </svg>
+    </button>
+  </div>
+
+  <!-- 下部左右：2種類の蓄積（左＝コレクションノート、右＝破れカスのトレイ） -->
+  <div id="accumulation-bar">
+    <div class="pile-pip-group" id="focus-notebook">
+      <svg class="pile-icon" viewBox="0 0 24 24" fill="none" stroke="#5b3e2b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v18H4.5A2.5 2.5 0 0 0 2 23.5z" transform="translate(0,-1)"/>
+        <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v18h7.5a2.5 2.5 0 0 1 2.5 2.5z" transform="translate(0,-1)"/>
+      </svg>
+      <div class="pip-dots" id="notebook-pips"></div>
+    </div>
+
+    <div class="pile-pip-group" id="focus-tray">
+      <div class="pip-dots" id="tray-pips"></div>
+      <svg class="pile-icon" viewBox="0 0 24 24" fill="none" stroke="#5b3e2b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 14h18l-2 6H5l-2-6z"/>
+        <circle cx="9" cy="11.5" r="2" fill="#cbbba8" stroke="none"/>
+        <circle cx="14" cy="11" r="2.4" fill="#dfd2c3" stroke="none"/>
+        <circle cx="11.5" cy="9" r="1.8" fill="#bcae9e" stroke="none"/>
+      </svg>
+    </div>
+  </div>
+
+  <!-- 次段階アイテムへの進行ボタン（文字なし三角アイコン） -->
+  <button id="next-item-btn" aria-label="next">
+    <svg viewBox="0 0 24 24">
+      <path d="M8 5.14v13.72a1 1 0 0 0 1.55.83l10.3-6.86a1 1 0 0 0 0-1.66L9.55 4.31A1 1 0 0 0 8 5.14z"/>
+    </svg>
+  </button>
+
+  <!-- 引く速さ・角度の負荷フィードバックリング -->
+  <svg id="strain-ring" viewBox="0 0 80 80">
+    <circle cx="40" cy="40" r="30" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="6"/>
+    <circle id="strain-arc" cx="40" cy="40" r="30" fill="none" stroke="#45cc72" stroke-width="6.5"
+            stroke-linecap="round" stroke-dasharray="188.5" stroke-dashoffset="140"
+            transform="rotate(-90 40 40)"/>
+    <path id="strain-dir-arrow" d="M40 6 L46 15 L34 15 Z" fill="#ffffff" stroke="#45cc72" stroke-width="1.5"/>
+  </svg>
+
+  <!-- ノンバーバル指アイコンアニメーション -->
+  <svg id="hand-guide" viewBox="0 0 64 64">
+    <path d="M24 10 C24 6, 30 6, 30 10 L30 28 L33 26 C36 24, 41 26, 41 30 L43 29 C46 28, 50 30, 50 34 L50 44 C50 53, 42 58, 32 58 C22 58, 17 51, 15 43 L11 33 C9 29, 14 26, 17 29 L24 35 Z"
+          fill="#fffdf9" stroke="#5b3e2b" stroke-width="3" stroke-linejoin="round"/>
+    <circle cx="27" cy="9" r="5" fill="none" stroke="#ff9a3c" stroke-width="2.5" opacity="0.85"/>
+  </svg>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/* ============================================================================
+ * 核の指示文に基づく数値・物量定数 (CONFIG)
+ *  - セクション構造: 1.遊びの核と手触り / 2.破れたときのリカバリーと演出 / 3.進行と視覚的な蓄積
+ *  - 段階数: 3段階 (1: 本の小さな値札 -> 2: 電子レンジの大きな値札 -> 3: マグカップの曲面値札)
+ *  - 蓄積の種類: 2種類の蓄積 (1: 開いたコレクションノート / 2: 小さなゴミ箱・トレイ)
+ * ============================================================================ */
+const CONFIG = Object.freeze({
+  STAGE_COUNT: 3,                   // 3段階の進行ステップ
+  ACCUMULATION_TYPES: 2,            // 2種類の蓄積（1:コレクションノート, 2:破れカスのトレイ）
+  NOTEBOOK_SLOTS_PER_SPREAD: 12,    // 見開きノート1面あたりの整列スロット数（左6＋右6、以降は重ね蓄積）
+  MAX_TRAY_MESHES: 140,             // トレイ内に実在3Dメッシュとして積み上がる紙片・紙玉の上限保持数
+  STICKER_SEG_X: 44,                // 値札3Dメッシュの横分割数（滑らかな3Dカール変形用）
+  STICKER_SEG_Y: 30,                // 値札3Dメッシュの縦分割数
+
+  // 状態分岐の物理・入力判定閾値（条件1・条件2・条件4対応）
+  THRESHOLDS: Object.freeze({
+    MIN_GRIP_PROGRESS: 0.05,        // 初期把持定着の進行度閾値
+    SLIP_REVERSE_ANGLE: 2.10,       // [rad] 約120度超の逆押し戻し方向で初期すっぽ抜け(STATE_SLIP_ABORT)
+    MIN_EFFECTIVE_PULL: 0.008,      // 極小移動でのリリース時に空振りすっぽ抜け(STATE_SLIP_ABORT)
+    SPEED_SAFE_MAX: 1.15,           // [正規化画面速度/sec] 安全に滑らか剥離できる上限速度
+    SPEED_TEAR_GAIN: 1.85,          // 安全速度超過時の紙伸び・破断負荷ゲイン
+    ANGLE_SAFE_MAX: 0.85,           // [rad] 約49度以内の牽引方向なら角度負荷なし
+    ANGLE_TEAR_GAIN: 1.55,          // 安全角度超過時の剪断破断負荷ゲイン
+    STRAIN_DECAY_RATE: 1.45,        // ゆっくり適切な角度に戻した際の負荷回復速度
+    STRAIN_RUPTURE_LIMIT: 1.00,     // 破断発火閾値 -> STATE_TORN_RESIDUE
+    COMPLETE_PROGRESS: 1.00         // 完全剥離到達閾値 -> STATE_CLEAN_COMPLETE
+  })
+});
+
+/* ============================================================================
+ * 到達状態ID定義（排他的な到達状態3種類＋補助状態）
+ * ============================================================================ */
+const REACH_STATES = Object.freeze({
+  IDLE_ATTACHED: 'STATE_IDLE_ATTACHED',         // 初期貼付待機状態
+  PEELING_ACTIVE: 'STATE_PEELING_ACTIVE',       // ドラッグ剥離進行中
+  CLEAN_COMPLETE: 'STATE_CLEAN_COMPLETE',       // 【到達状態1：目標成立】無傷完全剥離＆ノート蓄積へ連鎖
+  TORN_RESIDUE: 'STATE_TORN_RESIDUE',           // 【到達状態2：目標不成立（過負荷破綻・自動補正なし）】途中破断＆残留糊露出
+  SLIP_ABORT: 'STATE_SLIP_ABORT',               // 【到達状態3：目標不成立（空振り・逆方向制約違反・自動補正なし）】初期把持すっぽ抜け復帰
+  SCRUBBED_CLEARED: 'STATE_SCRUBBED_CLEARED'    // 破綻後の往復こすり清掃完了状態（トレイへ紙玉蓄積完了）
+});
+
+/* ============================================================================
+ * コア状態遷移評価関数（条件1・条件2・条件4：実ゲーム駆動＆アサーション共通エンジン）
+ * 操作イベントから取得した具体的入力変数 (pullSpeed, angleDeviation, pullDelta, pointerReleased, dt)
+ * を条件分岐式で直接評価し、次の状態オブジェクトと到達状態IDを返す。
+ * ============================================================================ */
+function evaluatePeelStep(prevState, input, stageModifier = 1.0) {
+  const T = CONFIG.THRESHOLDS;
+  const dt = Math.max(0.001, input.dt ?? 0.016);
+  const speed = Math.max(0, input.pullSpeed ?? 0);
+  const angleDev = Math.max(0, input.angleDeviation ?? 0);
+  const rawDelta = Math.max(0, input.pullDelta ?? 0);
+  const released = Boolean(input.pointerReleased);
+
+  let peelProgress = prevState.peelProgress;
+  let strain = prevState.strain;
+  let totalPull = prevState.totalPull + rawDelta;
+
+  // 分岐1：初期段階(peelProgress < 0.05)での逆押し戻し操作 または 有効牽引量未満での指離し空振り
+  // -> 自動補正を行わず角が元に戻る目標不成立状態 STATE_SLIP_ABORT
+  if (
+    peelProgress < T.MIN_GRIP_PROGRESS &&
+    (angleDev > T.SLIP_REVERSE_ANGLE || (released && totalPull < T.MIN_EFFECTIVE_PULL))
+  ) {
+    return {
+      status: REACH_STATES.SLIP_ABORT,
+      peelProgress: 0.0,
+      strain: 0.0,
+      totalPull: 0.0,
+      gripActive: false,
+      allowedNextAction: 'GRIP_CORNER_RETRY'
+    };
+  }
+
+  if (released) {
+    // 途中まで剥がした状態(>= 0.05)で一度指を離した場合はその進行度を保持して再把持待機
+    return {
+      status: REACH_STATES.IDLE_ATTACHED,
+      peelProgress,
+      strain: Math.max(0, strain * 0.6),
+      totalPull,
+      gripActive: false,
+      allowedNextAction: 'GRIP_PEEL_EDGE'
+    };
+  }
+
+  // 順方向成分に応じた剥離前進（「引けば必ず少し剥がれる」寛容設計：ただし真逆方向>2.1radでは進まない）
+  const directionalEfficiency = angleDev <= 2.10
+    ? Math.max(0.18, Math.cos(Math.min(angleDev, 1.38)))
+    : 0.0;
+  const progressGain = rawDelta * directionalEfficiency;
+  const nextProgress = Math.min(T.COMPLETE_PROGRESS, peelProgress + progressGain);
+
+  // 引く速さと方向の加減による紙の負荷(strain)計算
+  const safeSpeed = T.SPEED_SAFE_MAX / stageModifier;
+  const safeAngle = T.ANGLE_SAFE_MAX / Math.sqrt(stageModifier);
+
+  let strainDelta = 0;
+  if (speed > safeSpeed) {
+    strainDelta += (speed - safeSpeed) * T.SPEED_TEAR_GAIN * dt * 3.4;
+  }
+  if (angleDev > safeAngle && speed > 0.08) {
+    strainDelta += (angleDev - safeAngle) * T.ANGLE_TEAR_GAIN * (0.4 + speed) * dt * 2.8;
+  }
+  if (speed <= safeSpeed && angleDev <= safeAngle) {
+    strainDelta -= T.STRAIN_DECAY_RATE * dt;
+  }
+
+  const nextStrain = Math.max(0, strain + strainDelta);
+
+  // 分岐2：剥離途中で過負荷破断閾値に到達 -> 自動補正を行わない目標不成立状態 STATE_TORN_RESIDUE
+  if (peelProgress >= T.MIN_GRIP_PROGRESS && nextStrain >= T.STRAIN_RUPTURE_LIMIT && nextProgress < T.COMPLETE_PROGRESS) {
+    return {
+      status: REACH_STATES.TORN_RESIDUE,
+      peelProgress: nextProgress,
+      tearRatio: nextProgress,
+      strain: T.STRAIN_RUPTURE_LIMIT,
+      totalPull,
+      gripActive: false,
+      allowedNextAction: 'SCRUB_RESIDUE_ONLY'
+    };
+  }
+
+  // 分岐3：破断せず剥離進行度 1.00 に到達 -> 目標成立状態 STATE_CLEAN_COMPLETE
+  if (nextStrain < T.STRAIN_RUPTURE_LIMIT && nextProgress >= T.COMPLETE_PROGRESS) {
+    return {
+      status: REACH_STATES.CLEAN_COMPLETE,
+      peelProgress: T.COMPLETE_PROGRESS,
+      strain: nextStrain,
+      totalPull,
+      gripActive: false,
+      allowedNextAction: 'ADVANCE_NEXT_STAGE_OR_INSPECT_NOTEBOOK'
+    };
+  }
+
+  // 継続剥離中
+  return {
+    status: REACH_STATES.PEELING_ACTIVE,
+    peelProgress: nextProgress,
+    strain: nextStrain,
+    totalPull,
+    gripActive: true,
+    allowedNextAction: 'CONTINUE_DRAG_PEEL'
+  };
+}
+
+/* ============================================================================
+ * 完了条件4の自動検証アサーション関数
+ * 有効入力範囲内の3つの異なる具体的入力値を条件式に代入し、
+ * 3種類の排他的な到達状態IDへ遷移することを起動時に検証する。
+ * ============================================================================ */
+function verifyInteractiveConditions() {
+  // ケース1：逆方向押し戻し入力（angleDeviation = 2.65 rad > 2.10 rad, 初期進行度 0.01）
+  let s1 = { peelProgress: 0.01, strain: 0.0, totalPull: 0.01 };
+  const sampleInput1 = { pullSpeed: 0.20, angleDeviation: 2.65, pullDelta: 0.02, pointerReleased: false, dt: 0.05 };
+  s1 = evaluatePeelStep(s1, sampleInput1, 1.0);
+  console.assert(
+    s1.status === REACH_STATES.SLIP_ABORT && s1.allowedNextAction === 'GRIP_CORNER_RETRY',
+    'Assertion Case 1 Failed: Expected STATE_SLIP_ABORT', s1
+  );
+
+  // ケース2：範囲中央の適性低速・順方向ドラッグ入力（pullSpeed = 0.65 <= 1.15, angleDeviation = 0.18 <= 0.85）
+  let s2 = { peelProgress: 0.02, strain: 0.0, totalPull: 0.02 };
+  const sampleInput2 = { pullSpeed: 0.65, angleDeviation: 0.18, pullDelta: 0.055, pointerReleased: false, dt: 0.05 };
+  for (let i = 0; i < 22 && s2.status !== REACH_STATES.CLEAN_COMPLETE; i++) {
+    s2 = evaluatePeelStep(s2, sampleInput2, 1.0);
+  }
+  console.assert(
+    s2.status === REACH_STATES.CLEAN_COMPLETE && s2.allowedNextAction === 'ADVANCE_NEXT_STAGE_OR_INSPECT_NOTEBOOK',
+    'Assertion Case 2 Failed: Expected STATE_CLEAN_COMPLETE', s2
+  );
+
+  // ケース3：最大値域の過大速度＆横逸脱ドラッグ入力（pullSpeed = 2.85 > 1.15, angleDeviation = 1.45 > 0.85）
+  let s3 = { peelProgress: 0.18, strain: 0.15, totalPull: 0.18 };
+  const sampleInput3 = { pullSpeed: 2.85, angleDeviation: 1.45, pullDelta: 0.08, pointerReleased: false, dt: 0.06 };
+  for (let i = 0; i < 6 && s3.status !== REACH_STATES.TORN_RESIDUE; i++) {
+    s3 = evaluatePeelStep(s3, sampleInput3, 1.0);
+  }
+  console.assert(
+    s3.status === REACH_STATES.TORN_RESIDUE && s3.allowedNextAction === 'SCRUB_RESIDUE_ONLY',
+    'Assertion Case 3 Failed: Expected STATE_TORN_RESIDUE', s3
+  );
+
+  return { case1: s1, case2: s2, case3: s3 };
+}
+verifyInteractiveConditions();
+
+/* ============================================================================
+ * Web Audio API プロシージャル効果音シンセサイザー（文字に頼らない聴覚手触り）
+ * ============================================================================ */
+class PeelSoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+    this.noiseBuffer = null;
+    this.lastGrainTime = 0;
+  }
+
+  ensureContext() {
+    if (this.muted) return false;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return false;
+      this.ctx = new AudioCtx();
+      // 剥離音・紙音用のホワイトノイズバッファ生成
+      const len = this.ctx.sampleRate * 1.5;
+      this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + w * 0.029;
+        b1 = 0.985 * b1 + w * 0.032;
+        b2 = 0.950 * b2 + w * 0.048;
+        data[i] = (b0 + b1 + b2 + w * 0.18) * 0.65;
+      }
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+    return true;
+  }
+
+  playGrip() {
+    if (!this.ensureContext()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(560, now + 0.055);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  playPeelGrain(speed, strain) {
+    if (!this.ensureContext() || speed < 0.03) return;
+    const now = this.ctx.currentTime;
+    const interval = Math.max(0.024, 0.075 - speed * 0.03);
+    if (now - this.lastGrainTime < interval) return;
+    this.lastGrainTime = now;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.playbackRate.value = 0.85 + speed * 0.55 + strain * 0.6;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1400 + speed * 900 + strain * 1800;
+    filter.Q.value = 2.4 + strain * 3.0;
+
+    const gain = this.ctx.createGain();
+    const vol = Math.min(0.16, 0.04 + speed * 0.07 + strain * 0.05);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+
+    src.connect(filter).connect(gain).connect(this.ctx.destination);
+    src.start(now, Math.random() * 1.1, 0.05);
+  }
+
+  playTear() {
+    if (!this.ensureContext()) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.playbackRate.setValueAtTime(1.4, now);
+    src.playbackRate.linearRampToValueAtTime(0.75, now + 0.18);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(2600, now);
+    filter.frequency.exponentialRampToValueAtTime(850, now + 0.18);
+    filter.Q.value = 1.4;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.28, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.20);
+
+    src.connect(filter).connect(gain).connect(this.ctx.destination);
+    src.start(now, 0.1, 0.22);
+
+    // コミカルな「ボヨン」低音
+    const osc = this.ctx.createOscillator();
+    const oGain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(240, now + 0.05);
+    osc.frequency.exponentialRampToValueAtTime(115, now + 0.24);
+    oGain.gain.setValueAtTime(0.14, now + 0.05);
+    oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    osc.connect(oGain).connect(this.ctx.destination);
+    osc.start(now + 0.05);
+    osc.stop(now + 0.26);
+  }
+
+  playSlip() {
+    if (!this.ensureContext()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(220, now + 0.09);
+    gain.gain.setValueAtTime(0.1, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
+  playRubPop() {
+    if (!this.ensureContext()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    const base = 520 + Math.random() * 340;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.45, now + 0.045);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
+
+  playCleanComplete() {
+    if (!this.ensureContext()) return;
+    const now = this.ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + idx * 0.068;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.13, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.30);
+    });
+  }
+
+  playNotebookStick() {
+    if (!this.ensureContext()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(740, now);
+    osc.frequency.exponentialRampToValueAtTime(990, now + 0.08);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+}
+const sound = new PeelSoundEngine();
+
+/* ============================================================================
+ * プロシージャルCanvasテクスチャ生成（文字・数字を一切含まない完全ノンバーバル図柄）
+ * ============================================================================ */
+function createWoodDeskTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#dcb98e';
+  g.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y += 2) {
+    const wave = Math.sin(y * 0.04) * 8 + Math.cos(y * 0.13) * 3;
+    g.fillStyle = y % 6 === 0 ? 'rgba(168, 122, 76, 0.16)' : 'rgba(255, 240, 218, 0.10)';
+    g.fillRect(0, y, 512, 2);
+    g.fillStyle = 'rgba(148, 102, 58, 0.08)';
+    g.beginPath();
+    g.moveTo(0, y);
+    g.bezierCurveTo(170, y + wave, 340, y - wave, 512, y);
+    g.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 2);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createNotebookPageTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 640;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fffaf0';
+  g.fillRect(0, 0, 512, 640);
+
+  // 優しい方眼ドットと6つのシール枠点線（文字ゼロ）
+  g.strokeStyle = 'rgba(175, 195, 215, 0.35)';
+  g.lineWidth = 1;
+  for (let y = 32; y < 640; y += 32) {
+    g.beginPath();
+    g.moveTo(24, y);
+    g.lineTo(488, y);
+    g.stroke();
+  }
+
+  g.strokeStyle = 'rgba(225, 165, 110, 0.55)';
+  g.setLineDash([8, 6]);
+  g.lineWidth = 2.5;
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 2; col++) {
+      const x = 44 + col * 224;
+      const y = 52 + row * 188;
+      g.strokeRect(x, y, 196, 152);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function drawMotifIcon(g, cx, cy, size, motifType, color) {
+  g.save();
+  g.translate(cx, cy);
+  g.fillStyle = color;
+  g.strokeStyle = color;
+  g.lineWidth = size * 0.12;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+
+  if (motifType === 0) {
+    // 星モチーフ
+    g.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? size : size * 0.45;
+      const a = (i * Math.PI) / 5 - Math.PI / 2;
+      if (i === 0) g.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else g.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    g.closePath();
+    g.fill();
+  } else if (motifType === 1) {
+    // 太陽・フラワーモチーフ
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      g.beginPath();
+      g.arc(Math.cos(a) * size * 0.52, Math.sin(a) * size * 0.52, size * 0.34, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = '#fff9ec';
+    g.beginPath();
+    g.arc(0, 0, size * 0.36, 0, Math.PI * 2);
+    g.fill();
+  } else {
+    // ハート／リーフモチーフ
+    g.beginPath();
+    g.moveTo(0, size * 0.75);
+    g.bezierCurveTo(-size * 1.1, size * 0.1, -size * 0.95, -size * 0.85, 0, -size * 0.32);
+    g.bezierCurveTo(size * 0.95, -size * 0.85, size * 1.1, size * 0.1, 0, size * 0.75);
+    g.fill();
+  }
+  g.restore();
+}
+
+function createPriceTagTexture(paletteIndex = 0) {
+  const palettes = [
+    { header: '#ef5b48', accent: '#f7b733', bar: '#3c3530', bg: '#fffdf7' },
+    { header: '#2ca58d', accent: '#ff8c42', bar: '#2f3a3d', bg: '#fffef9' },
+    { header: '#e86f9a', accent: '#56b4e9', bar: '#3b323c', bg: '#fffcf8' },
+    { header: '#5b7cfa', accent: '#ffb400', bar: '#303443', bg: '#fcfdff' }
+  ];
+  const pal = palettes[paletteIndex % palettes.length];
+
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 340;
+  const g = c.getContext('2d');
+
+  // シール台紙ベース
+  g.fillStyle = pal.bg;
+  g.fillRect(0, 0, 512, 340);
+
+  // 紙の微細繊維ノイズ
+  for (let i = 0; i < 650; i++) {
+    g.fillStyle = i % 2 === 0 ? 'rgba(190,175,155,0.08)' : 'rgba(255,255,255,0.22)';
+    g.fillRect(Math.random() * 512, Math.random() * 340, 3 + Math.random() * 8, 2);
+  }
+
+  // プライスタグの上部カラーヘッダー帯（文字なし）
+  g.fillStyle = pal.header;
+  g.fillRect(18, 18, 476, 78);
+
+  // カラー帯のギザギザ／ドット装飾とタグ穴マーク
+  g.fillStyle = '#fffdf7';
+  g.beginPath();
+  g.arc(58, 57, 15, 0, Math.PI * 2);
+  g.fill();
+  g.strokeStyle = 'rgba(0,0,0,0.14)';
+  g.lineWidth = 3;
+  g.stroke();
+
+  // カラー帯上の白い飾りライン
+  g.fillStyle = 'rgba(255,255,255,0.88)';
+  g.fillRect(96, 44, 210, 10);
+  g.fillRect(96, 62, 130, 8);
+
+  // 外枠の二重プライスライン
+  g.strokeStyle = pal.header;
+  g.lineWidth = 6;
+  g.strokeRect(18, 18, 476, 304);
+
+  g.strokeStyle = pal.accent;
+  g.lineWidth = 3;
+  g.setLineDash([10, 7]);
+  g.strokeRect(30, 108, 452, 200);
+  g.setLineDash([]);
+
+  // 左側にポップなアイコンモチーフ（文字・数字ゼロ）
+  drawMotifIcon(g, 125, 204, 52, paletteIndex % 3, pal.accent);
+
+  // 右側にバーコード風の縦縞模様（数字ゼロで一目で値札と分かる視覚記号）
+  const widths = [7, 3, 5, 10, 3, 6, 4, 9, 3, 5, 8, 4, 3, 10, 5, 3, 7, 4, 6];
+  let bx = 220;
+  for (let i = 0; i < widths.length; i++) {
+    const w = widths[i];
+    g.fillStyle = pal.bar;
+    g.fillRect(bx, 138, w, 118);
+    bx += w + (i % 3 === 0 ? 7 : 5);
+  }
+  // バーコード下の色ドット列（数字の代わり）
+  for (let d = 0; d < 7; d++) {
+    g.fillStyle = d % 2 === 0 ? pal.header : pal.accent;
+    g.beginPath();
+    g.arc(234 + d * 34, 276, 6, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  // 右上角（めくれ起点）にキラッと分かりやすい折れ目ハイライト三角形
+  const grad = g.createLinearGradient(420, 18, 494, 92);
+  grad.addColorStop(0, 'rgba(255,255,255,0.0)');
+  grad.addColorStop(0.6, 'rgba(255,248,220,0.45)');
+  grad.addColorStop(1, 'rgba(255,230,150,0.85)');
+  g.fillStyle = grad;
+  g.beginPath();
+  g.moveTo(410, 18);
+  g.lineTo(494, 18);
+  g.lineTo(494, 102);
+  g.closePath();
+  g.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createBookCoverTexture(hueVariant = 0) {
+  const colors = [
+    { base: '#3d6b88', trim: '#f2c572', motif: '#f7e5c1' },
+    { base: '#5f7d58', trim: '#e89f65', motif: '#f4ecd8' },
+    { base: '#874c62', trim: '#f2c777', motif: '#fceef2' }
+  ];
+  const col = colors[hueVariant % colors.length];
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = col.base;
+  g.fillRect(0, 0, 512, 512);
+
+  // 布張りハードカバーの織り目質感
+  g.fillStyle = 'rgba(255,255,255,0.04)';
+  for (let i = 0; i < 512; i += 4) {
+    g.fillRect(i, 0, 2, 512);
+    g.fillRect(0, i, 512, 2);
+  }
+
+  // 装丁の金箔飾り枠と幾何学模様（文字なし）
+  g.strokeStyle = col.trim;
+  g.lineWidth = 8;
+  g.strokeRect(36, 36, 440, 440);
+  g.lineWidth = 3;
+  g.strokeRect(52, 52, 408, 408);
+
+  // 中央に三日月と星の箔押し図形
+  g.fillStyle = col.motif;
+  g.beginPath();
+  g.arc(256, 256, 76, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = col.base;
+  g.beginPath();
+  g.arc(284, 240, 64, 0, Math.PI * 2);
+  g.fill();
+  drawMotifIcon(g, 292, 238, 24, 0, col.trim);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/* ============================================================================
+ * Three.js 本物の3Dシーン構築（PerspectiveCamera, PBR, 影, ACESFilmicToneMapping）
+ * ============================================================================ */
+const container = document.getElementById('scene-container');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf6ecdf);
+scene.fog = new THREE.Fog(0xf6ecdf, 9.5, 21.0);
+
+// RoomEnvironmentによるPBR環境光マップ(IBL)生成
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+const roomEnv = new RoomEnvironment(renderer);
+scene.environment = pmremGenerator.fromScene(roomEnv, 0.04).texture;
+scene.environmentIntensity = 0.72;
+roomEnv.dispose();
+pmremGenerator.dispose();
+
+// 透視投影カメラ（固定カメラ禁止：剥離進行・曲面回り込み・ドラッグ見回し・フォーカスで遠近が動的に変化）
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 40);
+
+// ライティング（環境光＋太陽光メインシャドウ＋暖色バウンスライト）
+const hemiLight = new THREE.HemisphereLight(0xfff9ee, 0xd8b48e, 0.75);
+scene.add(hemiLight);
+
+const sunLight = new THREE.DirectionalLight(0xfff5e4, 2.05);
+sunLight.position.set(3.4, 5.8, 3.8);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 0.8;
+sunLight.shadow.camera.far = 16;
+sunLight.shadow.camera.left = -4.2;
+sunLight.shadow.camera.right = 4.2;
+sunLight.shadow.camera.top = 3.6;
+sunLight.shadow.camera.bottom = -3.6;
+sunLight.shadow.bias = -0.0006;
+sunLight.shadow.normalBias = 0.015;
+scene.add(sunLight);
+
+const fillLight = new THREE.DirectionalLight(0xdceeff, 0.55);
+fillLight.position.set(-3.8, 3.2, -1.5);
+scene.add(fillLight);
+
+/* ============================================================================
+ * 部屋と木製デスク（実在の3D地面・背景雑貨）
+ * ============================================================================ */
+const worldGroup = new THREE.Group();
+scene.add(worldGroup);
+
+// デスク天板（地面）
+const deskTex = createWoodDeskTexture();
+const deskMat = new THREE.MeshStandardMaterial({
+  map: deskTex,
+  roughness: 0.58,
+  metalness: 0.04
+});
+const deskMesh = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.4, 7.2), deskMat);
+deskMesh.position.set(0, -0.2, -0.2);
+deskMesh.receiveShadow = true;
+worldGroup.add(deskMesh);
+
+// 部屋の奥の壁と窓枠（明るい部屋の空気感）
+const wallMat = new THREE.MeshStandardMaterial({ color: 0xf7efe4, roughness: 0.9, metalness: 0.0 });
+const backWall = new THREE.Mesh(new THREE.BoxGeometry(14, 7, 0.3), wallMat);
+backWall.position.set(0, 3.1, -3.7);
+backWall.receiveShadow = true;
+worldGroup.add(backWall);
+
+// 窓からの明るい光パネルと木枠
+const windowGroup = new THREE.Group();
+windowGroup.position.set(2.3, 2.5, -3.52);
+const winPane = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.4, 2.1),
+  new THREE.MeshBasicMaterial({ color: 0xfffdf4 })
+);
+windowGroup.add(winPane);
+const frameMat = new THREE.MeshStandardMaterial({ color: 0xe6cdb0, roughness: 0.6 });
+const fTop = new THREE.Mesh(new THREE.BoxGeometry(2.56, 0.12, 0.12), frameMat);
+fTop.position.y = 1.05;
+const fBot = fTop.clone();
+fBot.position.y = -1.05;
+const fLeft = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.2, 0.12), frameMat);
+fLeft.position.x = -1.22;
+const fRight = fLeft.clone();
+fRight.position.x = 1.22;
+const fMidH = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.07, 0.09), frameMat);
+const fMidV = new THREE.Mesh(new THREE.BoxGeometry(0.07, 2.1, 0.09), frameMat);
+windowGroup.add(fTop, fBot, fLeft, fRight, fMidH, fMidV);
+worldGroup.add(windowGroup);
+
+// 奥の観葉植物（清潔でポップな部屋の彩り）
+function createPottedPlant() {
+  const g = new THREE.Group();
+  const potMat = new THREE.MeshStandardMaterial({ color: 0xd97b54, roughness: 0.65 });
+  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.23, 0.46, 20), potMat);
+  pot.position.y = 0.23;
+  pot.castShadow = true;
+  pot.receiveShadow = true;
+  g.add(pot);
+
+  const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.34, 0.08, 20), potMat);
+  rim.position.y = 0.44;
+  rim.castShadow = true;
+  g.add(rim);
+
+  const soil = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.30, 0.30, 0.05, 16),
+    new THREE.MeshStandardMaterial({ color: 0x6b4c35, roughness: 0.95 })
+  );
+  soil.position.y = 0.45;
+  g.add(soil);
+
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0x5ab368, roughness: 0.42 });
+  for (let i = 0; i < 7; i++) {
+    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 10), leafMat);
+    const a = (i / 7) * Math.PI * 2;
+    leaf.scale.set(0.68, 1.45, 0.28);
+    leaf.position.set(Math.cos(a) * 0.17, 0.62 + (i % 2) * 0.11, Math.sin(a) * 0.17);
+    leaf.rotation.y = -a;
+    leaf.rotation.z = 0.45;
+    leaf.castShadow = true;
+    g.add(leaf);
+  }
+  return g;
+}
+const plant = createPottedPlant();
+plant.position.set(-2.55, 0, -2.05);
+worldGroup.add(plant);
+
+// 奥の色鉛筆立て
+function createPencilCup() {
+  const g = new THREE.Group();
+  const cup = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.20, 0.18, 0.42, 20),
+    new THREE.MeshPhysicalMaterial({ color: 0x76b4d0, roughness: 0.25, clearcoat: 0.6 })
+  );
+  cup.position.y = 0.21;
+  cup.castShadow = true;
+  cup.receiveShadow = true;
+  g.add(cup);
+
+  const pencilCols = [0xf26a4b, 0xf7c242, 0x52b788];
+  pencilCols.forEach((col, i) => {
+    const p = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.026, 0.026, 0.58, 10),
+      new THREE.MeshStandardMaterial({ color: col, roughness: 0.5 })
+    );
+    p.position.set((i - 1) * 0.06, 0.36, (i % 2 - 0.5) * 0.05);
+    p.rotation.z = (i - 1) * 0.14;
+    p.rotation.x = 0.08;
+    p.castShadow = true;
+    g.add(p);
+  });
+  return g;
+}
+const pencilCup = createPencilCup();
+pencilCup.position.set(2.45, 0, -1.95);
+worldGroup.add(pencilCup);
+
+/* ============================================================================
+ * 蓄積オブジェクト1：開いたコレクションノート (NotebookEntity - 左側に常時配置)
+ * 無傷でキレイに剥がせた値札が飛んできてピシッと美しく貼られ、3枚ごとに金の星チャームが立ち上がる
+ * ============================================================================ */
+class NotebookEntity {
+  constructor() {
+    this.group = new THREE.Group();
+    this.group.position.set(-1.95, 0.0, -0.25);
+    this.group.rotation.y = 0.24;
+
+    this.collectedStickers = [];
+    this.lastAcceptedStickerId = null;
+    this.starCharms = [];
+
+    // 革風ハードカバー台紙
+    const coverMat = new THREE.MeshStandardMaterial({ color: 0x8c4f3e, roughness: 0.68, metalness: 0.05 });
+    const cover = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.045, 1.18), coverMat);
+    cover.position.y = 0.022;
+    cover.castShadow = true;
+    cover.receiveShadow = true;
+    this.group.add(cover);
+
+    // 見開き左右ページ（緩やかなアーチ付き）
+    const pageTex = createNotebookPageTexture();
+    const pageMat = new THREE.MeshStandardMaterial({ map: pageTex, roughness: 0.82, metalness: 0.0 });
+    const leftPage = new THREE.Mesh(new THREE.BoxGeometry(0.77, 0.035, 1.10), pageMat);
+    leftPage.position.set(-0.395, 0.052, 0);
+    leftPage.rotation.z = -0.025;
+    leftPage.receiveShadow = true;
+    leftPage.castShadow = true;
+
+    const rightPage = new THREE.Mesh(new THREE.BoxGeometry(0.77, 0.035, 1.10), pageMat);
+    rightPage.position.set(0.395, 0.052, 0);
+    rightPage.rotation.z = 0.025;
+    rightPage.receiveShadow = true;
+    rightPage.castShadow = true;
+    this.group.add(leftPage, rightPage);
+
+    // 中央の綴じ目としおりリボン
+    const spine = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.022, 0.022, 1.12, 12),
+      new THREE.MeshStandardMaterial({ color: 0xe6dccb, roughness: 0.8 })
+    );
+    spine.rotation.x = Math.PI / 2;
+    spine.position.y = 0.066;
+    this.group.add(spine);
+
+    this.ribbon = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.008, 1.28),
+      new THREE.MeshStandardMaterial({ color: 0xe84a4a, roughness: 0.5 })
+    );
+    this.ribbon.position.set(0.02, 0.073, 0.08);
+    this.group.add(this.ribbon);
+
+    // 3枚達成ごとにポップアップする金の星チャーム台座（ノート上端）
+    const starMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffcf40,
+      roughness: 0.22,
+      metalness: 0.75,
+      clearcoat: 0.6
+    });
+    for (let i = 0; i < 4; i++) {
+      const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.065, 0), starMat);
+      star.position.set(-0.45 + i * 0.30, 0.09, -0.60);
+      star.scale.setScalar(0.001);
+      star.castShadow = true;
+      this.group.add(star);
+      this.starCharms.push({ mesh: star, unlocked: false, targetScale: 0.001 });
+    }
+
+    this.stickersContainer = new THREE.Group();
+    this.group.add(this.stickersContainer);
+  }
+
+  getSlotLocalTransform(index) {
+    const slotInSpread = index % CONFIG.NOTEBOOK_SLOTS_PER_SPREAD;
+    const layer = Math.floor(index / CONFIG.NOTEBOOK_SLOTS_PER_SPREAD);
+    const isRight = slotInSpread >= 6;
+    const subIdx = slotInSpread % 6;
+    const col = subIdx % 2;
+    const row = Math.floor(subIdx / 2);
+
+    const pageCenterX = isRight ? 0.395 : -0.395;
+    const localX = pageCenterX + (col - 0.5) * 0.34 + (layer * 0.015);
+    const localZ = (row - 1) * 0.32 + (layer * 0.012);
+    const localY = 0.074 + Math.abs(localX) * (isRight ? 0.018 : 0.018) + index * 0.0018;
+    const rotY = ((index * 37) % 11 - 5) * 0.018;
+
+    return {
+      pos: new THREE.Vector3(localX, localY, localZ),
+      rotY,
+      tiltZ: isRight ? 0.025 : -0.025
+    };
+  }
+
+  acceptCleanSticker(stickerId, texture, aspectRatio = 1.5) {
+    const idx = this.collectedStickers.length;
+    const slot = this.getSlotLocalTransform(idx);
+
+    const w = 0.28;
+    const h = w / Math.max(1.2, Math.min(1.8, aspectRatio));
+    const geo = new THREE.BoxGeometry(w, 0.006, h);
+    const sideMat = new THREE.MeshStandardMaterial({ color: 0xfffcf5, roughness: 0.7 });
+    const topMat = new THREE.MeshStandardMaterial({ map: texture, roughness: 0.42, metalness: 0.02 });
+    const mesh = new THREE.Mesh(geo, [sideMat, sideMat, topMat, sideMat, sideMat, sideMat]);
+    mesh.position.copy(slot.pos);
+    mesh.rotation.set(0, slot.rotY, slot.tiltZ);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+
+    this.stickersContainer.add(mesh);
+    this.collectedStickers.push({ id: stickerId, mesh });
+    this.lastAcceptedStickerId = stickerId;
+
+    // 状態伝播連鎖：枚数に応じて金の星チャームが段階的にアンロック（1枚, 3枚, 6枚, 9枚）
+    const thresholds = [1, 3, 6, 9];
+    thresholds.forEach((th, cIdx) => {
+      if (this.collectedStickers.length >= th && !this.starCharms[cIdx].unlocked) {
+        this.starCharms[cIdx].unlocked = true;
+        this.starCharms[cIdx].targetScale = 1.0;
+      }
+    });
+
+    // HUDのドット蓄積追加（文字なし）
+    const pips = document.getElementById('notebook-pips');
+    if (pips.children.length < 24) {
+      const dot = document.createElement('div');
+      dot.className = 'pip-dot sticker-pip';
+      pips.appendChild(dot);
+    }
+
+    sound.playNotebookStick();
+    return mesh;
+  }
+
+  getNextSlotWorldPosition() {
+    const slot = this.getSlotLocalTransform(this.collectedStickers.length);
+    return this.group.localToWorld(slot.pos.clone());
+  }
+
+  update(dt, elapsed) {
+    this.starCharms.forEach((c, idx) => {
+      if (c.unlocked) {
+        const cur = c.mesh.scale.x;
+        const next = THREE.MathUtils.lerp(cur, c.targetScale, Math.min(1, dt * 10));
+        c.mesh.scale.setScalar(next);
+        c.mesh.rotation.y = elapsed * 1.4 + idx;
+        c.mesh.position.y = 0.11 + Math.sin(elapsed * 2.5 + idx) * 0.015;
+      }
+    });
+  }
+}
+
+/* ============================================================================
+ * 蓄積オブジェクト2：小さなトレイ／ゴミ箱 (ScrapTrayEntity - 右側に常時配置)
+ * 破れた値札片と、こすり落とした紙玉カスが実在3Dメッシュとしてこんもりと山に積み上がる
+ * ============================================================================ */
+class ScrapTrayEntity {
+  constructor() {
+    this.group = new THREE.Group();
+    this.group.position.set(1.92, 0.0, -0.18);
+    this.group.rotation.y = -0.22;
+
+    this.pileMeshes = [];
+    this.scrapCount = 0;
+    // トレイ内部の5x5グリッド高さマップ（実際に山のようにこんもり積み上げるため）
+    this.heightGrid = new Float32Array(25).fill(0.035);
+
+    const trayOuterMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe6dacb,
+      roughness: 0.35,
+      metalness: 0.06,
+      clearcoat: 0.35
+    });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.52, 0.06, 28), trayOuterMat);
+    base.position.y = 0.03;
+    base.castShadow = true;
+    base.receiveShadow = true;
+    this.group.add(base);
+
+    // トレイの立ち上がり縁（中空の器形状をLatheGeometryで生成）
+    const pts = [
+      new THREE.Vector2(0.50, 0.04),
+      new THREE.Vector2(0.64, 0.20),
+      new THREE.Vector2(0.68, 0.21),
+      new THREE.Vector2(0.54, 0.03)
+    ];
+    const rim = new THREE.Mesh(new THREE.LatheGeometry(pts, 32), trayOuterMat);
+    rim.castShadow = true;
+    rim.receiveShadow = true;
+    this.group.add(rim);
+
+    // 内底マット
+    const innerFloor = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.50, 0.50, 0.02, 24),
+      new THREE.MeshStandardMaterial({ color: 0xcab8a3, roughness: 0.85 })
+    );
+    innerFloor.position.y = 0.042;
+    innerFloor.receiveShadow = true;
+    this.group.add(innerFloor);
+
+    this.pileContainer = new THREE.Group();
+    this.group.add(this.pileContainer);
+  }
+
+  sampleNextPileLocalPos(itemRadius = 0.06) {
+    // 中心寄りにガウス風分布させ、そのセルの高さを加算して山を作る
+    const angle = Math.random() * Math.PI * 2;
+    const dist = (Math.random() * 0.55 + Math.random() * 0.45) * 0.40;
+    const lx = Math.cos(angle) * dist;
+    const lz = Math.sin(angle) * dist;
+
+    const gx = Math.min(4, Math.max(0, Math.floor(((lx + 0.44) / 0.88) * 5)));
+    const gz = Math.min(4, Math.max(0, Math.floor(((lz + 0.44) / 0.88) * 5)));
+    const idx = gz * 5 + gx;
+
+    const ly = this.heightGrid[idx] + itemRadius * 0.72;
+    this.heightGrid[idx] = Math.min(0.62, this.heightGrid[idx] + itemRadius * 0.58);
+    return new THREE.Vector3(lx, ly, lz);
+  }
+
+  addTornScrapMesh(texture, ratioSize = 0.5) {
+    const localPos = this.sampleNextPileLocalPos(0.065);
+
+    // くしゃっと折れ曲がった破れ値札片の3Dメッシュ
+    const w = 0.24 * Math.max(0.45, Math.min(1.0, ratioSize + 0.25));
+    const h = 0.19;
+    const geo = new THREE.PlaneGeometry(w, h, 5, 4);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      // 端をギザギザ＆立体的に折れ曲がらせる
+      const bend = Math.sin(vx * 16 + i) * 0.025 + Math.cos(vy * 14) * 0.022;
+      pos.setZ(i, bend);
+    }
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      map: texture,
+      roughness: 0.62,
+      side: THREE.DoubleSide
+    });
+    const scrap = new THREE.Mesh(geo, mat);
+    scrap.position.copy(localPos);
+    scrap.rotation.set(
+      -Math.PI / 2 + (Math.random() - 0.5) * 0.9,
+      Math.random() * Math.PI * 2,
+      (Math.random() - 0.5) * 0.8
+    );
+    scrap.castShadow = true;
+    scrap.receiveShadow = true;
+
+    this.pushToPile(scrap, true);
+    return this.group.localToWorld(localPos.clone());
+  }
+
+  addScrubCrumbMesh(localTargetPos = null) {
+    const pos = localTargetPos || this.sampleNextPileLocalPos(0.036);
+    // 消しゴムのカス／丸まった紙玉のようなコミカルな立体メッシュ
+    const geo = new THREE.DodecahedronGeometry(0.036 + Math.random() * 0.018, 0);
+    geo.scale(1.35, 0.78, 0.85);
+    const mat = new THREE.MeshStandardMaterial({
+      color: Math.random() > 0.3 ? 0xf6f2ea : 0xe9dfd2,
+      roughness: 0.88
+    });
+    const crumb = new THREE.Mesh(geo, mat);
+    crumb.position.copy(pos);
+    crumb.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    crumb.castShadow = true;
+    crumb.receiveShadow = true;
+
+    this.pushToPile(crumb, this.scrapCount % 3 === 0);
+    return crumb;
+  }
+
+  pushToPile(mesh, addHudPip = true) {
+    this.pileContainer.add(mesh);
+    this.pileMeshes.push(mesh);
+    this.scrapCount++;
+
+    if (this.pileMeshes.length > CONFIG.MAX_TRAY_MESHES) {
+      const oldest = this.pileMeshes.shift();
+      this.pileContainer.remove(oldest);
+      oldest.geometry.dispose();
+    }
+
+    if (addHudPip) {
+      const pips = document.getElementById('tray-pips');
+      if (pips.children.length < 24) {
+        const dot = document.createElement('div');
+        dot.className = 'pip-dot scrap-pip';
+        pips.appendChild(dot);
+      }
+    }
+  }
+}
+
+const notebook = new NotebookEntity();
+const scrapTray = new ScrapTrayEntity();
+worldGroup.add(notebook.group, scrapTray.group);
+
+/* ============================================================================
+ * 3段階の日用品3Dオブジェクト生成ファクトリ
+ * Stage 0 (第1段階): 本の背表紙〜表紙に貼られた小さな値札（平面・小）
+ * Stage 1 (第2段階): 電子レンジの平面に貼られた大きな値札（平面・大）
+ * Stage 2 (第3段階): マグカップの円筒曲面に貼られた値札（曲面・法線/接線が連続変化）
+ * ============================================================================ */
+function buildStageItem(stageIndex, cycleCount = 0) {
+  const root = new THREE.Group();
+  let stickerSpec = null;
+
+  if (stageIndex === 0) {
+    // --- 第1段階：ハードカバーの本（小さな値札） ---
+    const coverTex = createBookCoverTexture(cycleCount);
+    const coverMat = new THREE.MeshStandardMaterial({ map: coverTex, roughness: 0.56, metalness: 0.04 });
+    const spineMat = new THREE.MeshStandardMaterial({
+      color: [0x2e536b, 0x476142, 0x6b394c][cycleCount % 3],
+      roughness: 0.52
+    });
+    const pagesMat = new THREE.MeshStandardMaterial({ color: 0xfbf6ea, roughness: 0.85 });
+
+    // 本を机の上に少し斜めに寝かせて置き、背表紙寄りの見やすい平面に小さな値札を配置
+    const bookGroup = new THREE.Group();
+
+    // 下表紙・上表紙・ページブロック・丸背表紙
+    const bottomCover = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.032, 1.56), coverMat);
+    bottomCover.position.y = 0.016;
+    bottomCover.castShadow = true;
+    bottomCover.receiveShadow = true;
+
+    const pages = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.20, 1.50), pagesMat);
+    pages.position.set(0.02, 0.132, 0);
+    pages.castShadow = true;
+    pages.receiveShadow = true;
+
+    const topCover = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.034, 1.56), coverMat);
+    topCover.position.y = 0.249;
+    topCover.castShadow = true;
+    topCover.receiveShadow = true;
+
+    const spine = new THREE.Mesh(new THREE.CylinderGeometry(0.133, 0.133, 1.56, 20, 1, false, 0, Math.PI), spineMat);
+    spine.rotation.x = Math.PI / 2;
+    spine.rotation.z = Math.PI / 2;
+    spine.position.set(-0.59, 0.133, 0);
+    spine.castShadow = true;
+    spine.receiveShadow = true;
+
+    // 赤いしおり紐
+    const bookmark = new THREE.Mesh(
+      new THREE.BoxGeometry(0.045, 0.008, 0.26),
+      new THREE.MeshStandardMaterial({ color: 0xe24c4b, roughness: 0.5 })
+    );
+    bookmark.position.set(0.15, 0.035, 0.85);
+
+    bookGroup.add(bottomCover, pages, topCover, spine, bookmark);
+    root.add(bookGroup);
+
+    // 小さな値札スペック（上表紙の背表紙寄り平面）
+    stickerSpec = {
+      type: 'planar',
+      width: 0.48,
+      height: 0.31,
+      anchorPos: new THREE.Vector3(-0.18, 0.268, 0.16),
+      anchorEuler: new THREE.Euler(-Math.PI / 2, 0, 0.04),
+      difficultyMod: 0.88, // 第1段階は寛容で剥がしやすい
+      cameraBaseOffset: new THREE.Vector3(0.05, 1.65, 1.48),
+      cameraLookAt: new THREE.Vector3(-0.08, 0.24, 0.08)
+    };
+  } else if (stageIndex === 1) {
+    // --- 第2段階：レトロポップな電子レンジ（大きな値札） ---
+    const bodyColors = [0x88c9bf, 0xf4d58d, 0xe8a598];
+    const bodyMat = new THREE.MeshPhysicalMaterial({
+      color: bodyColors[cycleCount % bodyColors.length],
+      roughness: 0.26,
+      metalness: 0.08,
+      clearcoat: 0.55
+    });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xfaf5ec, roughness: 0.35, metalness: 0.1 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xdadfe3, roughness: 0.18, metalness: 0.85 });
+
+    const mwGroup = new THREE.Group();
+
+    // 4本の脚
+    [[-0.72, -0.44], [0.72, -0.44], [-0.72, 0.44], [0.72, 0.44]].forEach(([fx, fz]) => {
+      const foot = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.06, 0.045, 0.08, 14),
+        new THREE.MeshStandardMaterial({ color: 0x3b3532, roughness: 0.7 })
+      );
+      foot.position.set(fx, 0.04, fz);
+      foot.castShadow = true;
+      mwGroup.add(foot);
+    });
+
+    // 本体筐体
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.74, 1.02, 1.12), bodyMat);
+    chassis.position.set(0, 0.58, 0);
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    mwGroup.add(chassis);
+
+    // 前面ドア枠（左〜中央）
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.86, 0.06), trimMat);
+    doorFrame.position.set(-0.21, 0.58, 0.57);
+    doorFrame.castShadow = true;
+    doorFrame.receiveShadow = true;
+    mwGroup.add(doorFrame);
+
+    // ドアのガラス窓（平面として値札が貼られる広い面）
+    const glassWindow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.96, 0.68, 0.02),
+      new THREE.MeshPhysicalMaterial({
+        color: 0x2b363b,
+        roughness: 0.14,
+        metalness: 0.15,
+        clearcoat: 0.85
+      })
+    );
+    glassWindow.position.set(-0.24, 0.58, 0.596);
+    glassWindow.receiveShadow = true;
+    mwGroup.add(glassWindow);
+
+    // ドアハンドル
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.62, 14), chromeMat);
+    handle.position.set(0.31, 0.58, 0.66);
+    handle.castShadow = true;
+    mwGroup.add(handle);
+    [-0.24, 0.24].forEach((hy) => {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.07, 10), chromeMat);
+      post.rotation.x = Math.PI / 2;
+      post.position.set(0.31, 0.58 + hy, 0.625);
+      mwGroup.add(post);
+    });
+
+    // 右側のコントロールパネル（文字なし：回転ダイヤル2個＋ランプドット）
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.86, 0.05), trimMat);
+    panel.position.set(0.61, 0.58, 0.565);
+    mwGroup.add(panel);
+
+    [0.74, 0.48].forEach((dy, idx) => {
+      const dial = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.06, 20), chromeMat);
+      dial.rotation.x = Math.PI / 2;
+      dial.position.set(0.61, dy, 0.61);
+      dial.castShadow = true;
+      mwGroup.add(dial);
+
+      const knobBar = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.12, 0.03), bodyMat);
+      knobBar.position.set(0.61, dy, 0.635);
+      knobBar.rotation.z = idx === 0 ? 0.5 : -0.7;
+      mwGroup.add(knobBar);
+    });
+
+    const lampGreen = new THREE.Mesh(
+      new THREE.SphereGeometry(0.026, 12, 12),
+      new THREE.MeshStandardMaterial({ color: 0x4cd97b, emissive: 0x28964c, emissiveIntensity: 0.5 })
+    );
+    lampGreen.position.set(0.54, 0.27, 0.595);
+    const lampAmber = new THREE.Mesh(
+      new THREE.SphereGeometry(0.026, 12, 12),
+      new THREE.MeshStandardMaterial({ color: 0xffae42, emissive: 0xb86b14, emissiveIntensity: 0.4 })
+    );
+    lampAmber.position.set(0.67, 0.27, 0.595);
+    mwGroup.add(lampGreen, lampAmber);
+
+    root.add(mwGroup);
+
+    // 大きな値札スペック（電子レンジ前面ガラス窓に貼られた大判シール）
+    stickerSpec = {
+      type: 'planar',
+      width: 0.84,
+      height: 0.54,
+      anchorPos: new THREE.Vector3(-0.24, 0.58, 0.609),
+      anchorEuler: new THREE.Euler(0, 0, -0.02),
+      difficultyMod: 1.05, // 面積が広いため丁寧な速度維持が活きる
+      cameraBaseOffset: new THREE.Vector3(-0.12, 0.92, 2.25),
+      cameraLookAt: new THREE.Vector3(-0.18, 0.58, 0.42)
+    };
+  } else {
+    // --- 第3段階：艶やかな陶器マグカップ（円筒曲面に貼られた値札） ---
+    const mugColors = [0xf2846e, 0x67a3d9, 0xf2b84b];
+    const ceramicMat = new THREE.MeshPhysicalMaterial({
+      color: mugColors[cycleCount % mugColors.length],
+      roughness: 0.16,
+      metalness: 0.03,
+      clearcoat: 0.88,
+      clearcoatRoughness: 0.12
+    });
+    const innerMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfff8ee,
+      roughness: 0.22,
+      clearcoat: 0.7
+    });
+
+    const mugGroup = new THREE.Group();
+    const R_OUTER = 0.54;
+    const R_INNER = 0.47;
+    const H_MUG = 1.08;
+
+    // 陶器ボディをLatheGeometryで肉厚かつ滑らかに造形
+    const lathePts = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(R_OUTER * 0.92, 0.0),
+      new THREE.Vector2(R_OUTER, 0.05),
+      new THREE.Vector2(R_OUTER, H_MUG - 0.04),
+      new THREE.Vector2(R_OUTER - 0.018, H_MUG),
+      new THREE.Vector2(R_INNER + 0.015, H_MUG),
+      new THREE.Vector2(R_INNER, H_MUG - 0.04),
+      new THREE.Vector2(R_INNER, 0.10),
+      new THREE.Vector2(0.0, 0.10)
+    ];
+    const mugBody = new THREE.Mesh(new THREE.LatheGeometry(lathePts, 48), ceramicMat);
+    mugBody.castShadow = true;
+    mugBody.receiveShadow = true;
+    mugGroup.add(mugBody);
+
+    // 内側の温かいココア水面
+    const drink = new THREE.Mesh(
+      new THREE.CylinderGeometry(R_INNER - 0.005, R_INNER - 0.005, 0.02, 32),
+      new THREE.MeshPhysicalMaterial({ color: 0x6b4228, roughness: 0.18, clearcoat: 0.9 })
+    );
+    drink.position.y = 0.84;
+    mugGroup.add(drink);
+
+    // マシュマロ2個（コミカルで可愛いディテール）
+    [-0.12, 0.10].forEach((mx, mi) => {
+      const mallow = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.075, 0.075, 0.07, 16),
+        innerMat
+      );
+      mallow.position.set(mx, 0.86, mi === 0 ? 0.08 : -0.09);
+      mallow.rotation.z = mi === 0 ? 0.12 : -0.15;
+      mugGroup.add(mallow);
+    });
+
+    // 持ち手ハンドル（左側奥寄り -X 方向へ付けて正面〜右曲面の値札を見やすくする）
+    const handle = new THREE.Mesh(
+      new THREE.TorusGeometry(0.28, 0.062, 16, 32, Math.PI * 1.12),
+      ceramicMat
+    );
+    handle.rotation.z = Math.PI / 2;
+    handle.rotation.y = Math.PI;
+    handle.position.set(-R_OUTER + 0.02, 0.56, 0.0);
+    handle.castShadow = true;
+    mugGroup.add(handle);
+
+    root.add(mugGroup);
+
+    // 曲面値札スペック（円筒半径 R_OUTER に密着、角度 phiStart=+0.74 rad から phiEnd=-0.54 rad まで巻き付く）
+    stickerSpec = {
+      type: 'cylindrical',
+      radius: R_OUTER + 0.004,
+      arcAngle: 1.28,       // 約73度ぶん曲面に巻き付く
+      centerPhi: 0.10,      // 正面やや右寄り中心
+      height: 0.48,
+      centerY: 0.54,
+      width: (R_OUTER + 0.004) * 1.28,
+      difficultyMod: 1.14,  // 曲率に合わせて引く方向を少しずつ変える手応え
+      cameraBaseOffset: new THREE.Vector3(0.42, 1.02, 2.08),
+      cameraLookAt: new THREE.Vector3(0.0, 0.54, 0.0)
+    };
+  }
+
+  return { root, stickerSpec };
+}
+
+/* ============================================================================
+ * 本物の3D頂点カール値札エンティティ (StickerEntity)
+ *  - 表（カラフルな値札デザイン）と裏（白い粘着剥離面）を持つ分割3Dメッシュ
+ *  - 剥離進行度 peelProgress と負荷 strain に応じてリアルタイムに頂点が立体カールし、
+ *    実際に下の本・電子レンジ・マグカップへ動く影(castShadow)を落とす！
+ * ============================================================================ */
+class StickerEntity {
+  constructor(spec, paletteIndex) {
+    this.id = `sticker_${Date.now()}_${Math.floor(Math.random() * 9999)}`;
+    this.spec = spec;
+    this.paletteIndex = paletteIndex;
+    this.texture = createPriceTagTexture(paletteIndex);
+
+    this.group = new THREE.Group();
+    if (spec.type === 'planar') {
+      this.group.position.copy(spec.anchorPos);
+      this.group.rotation.copy(spec.anchorEuler);
+    }
+
+    this.segX = CONFIG.STICKER_SEG_X;
+    this.segY = CONFIG.STICKER_SEG_Y;
+
+    // ベースUVと基準2D座標 (u in [-0.5, 0.5], v in [-0.5, 0.5]) を保持
+    this.geometry = new THREE.PlaneGeometry(1, 1, this.segX, this.segY);
+    const count = this.geometry.attributes.position.count;
+    this.baseUV = new Float32Array(count * 2);
+    const uvAttr = this.geometry.attributes.uv;
+    for (let i = 0; i < count; i++) {
+      this.baseUV[i * 2] = uvAttr.getX(i);     // 0 (左) -> 1 (右)
+      this.baseUV[i * 2 + 1] = uvAttr.getY(i); // 0 (下) -> 1 (上)
+    }
+
+    // 表裏で質感の違う2枚重ね（または両面）メッシュにして裏の白い粘着面を表現
+    this.frontMat = new THREE.MeshStandardMaterial({
+      map: this.texture,
+      roughness: 0.44,
+      metalness: 0.02,
+      emissive: new THREE.Color(0x000000),
+      side: THREE.FrontSide
+    });
+    this.backMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf7f9fc,
+      roughness: 0.24,
+      metalness: 0.02,
+      clearcoat: 0.5,
+      side: THREE.BackSide
+    });
+
+    this.frontMesh = new THREE.Mesh(this.geometry, this.frontMat);
+    this.frontMesh.castShadow = true;
+    this.frontMesh.receiveShadow = true;
+
+    this.backMesh = new THREE.Mesh(this.geometry, this.backMat);
+    this.backMesh.castShadow = false;
+
+    this.group.add(this.frontMesh, this.backMesh);
+
+    // 剥離先端の方向を示す控えめな3Dガイドリボン（文字ゼロ）
+    const arrowShape = new THREE.Shape();
+    arrowShape.moveTo(0, 0.04);
+    arrowShape.lineTo(0.11, 0.04);
+    arrowShape.lineTo(0.11, 0.085);
+    arrowShape.lineTo(0.20, 0);
+    arrowShape.lineTo(0.11, -0.085);
+    arrowShape.lineTo(0.11, -0.04);
+    arrowShape.lineTo(0, -0.04);
+    arrowShape.closePath();
+    this.pullHintMesh = new THREE.Mesh(
+      new THREE.ShapeGeometry(arrowShape),
+      new THREE.MeshBasicMaterial({
+        color: 0xffb340,
+        transparent: true,
+        opacity: 0.68,
+        side: THREE.DoubleSide,
+        depthTest: false
+      })
+    );
+    this.pullHintMesh.renderOrder = 5;
+    this.group.add(this.pullHintMesh);
+
+    // 状態変数
+    this.peelState = {
+      status: REACH_STATES.IDLE_ATTACHED,
+      peelProgress: 0.0,
+      strain: 0.0,
+      totalPull: 0.0,
+      gripActive: false,
+      allowedNextAction: 'GRIP_CORNER'
+    };
+
+    // 右上角 (u=1, v=1) から左下角 (u=0, v=0) へ斜めに剥がす自然な剥離軸
+    this.peelAxis2D = new THREE.Vector2(-0.82, -0.57).normalize();
+    this.maxProjDist = Math.abs(this.peelAxis2D.x) + Math.abs(this.peelAxis2D.y);
+
+    this.currentCornerWorld = new THREE.Vector3();
+    this.currentIdealWorldDir = new THREE.Vector3();
+    this.visualLiftPulse = 0;
+
+    this.deformVertices(0);
+  }
+
+  deformVertices(elapsed = 0) {
+    const pos = this.geometry.attributes.position;
+    const spec = this.spec;
+    const progress = this.peelState.peelProgress;
+    const strain = this.peelState.strain;
+    const gripped = this.peelState.gripActive;
+
+    // 最初から角がペロッと少しめくれ上がっていて誘う (0.11)
+    const idleCornerCurl = 0.11 + Math.sin(elapsed * 3.2) * 0.018;
+    const effectiveFront = Math.max(idleCornerCurl * (1 - progress), progress) * this.maxProjDist;
+    const curlRadius = spec.type === 'planar'
+      ? Math.max(0.055, spec.width * (0.16 - strain * 0.04))
+      : 0.085;
+
+    const jitterAmp = strain > 0.25 ? (strain - 0.25) * 0.016 : 0;
+
+    // 負荷が高い時に赤〜オレンジの緊張エミッシブ予兆を出す
+    if (strain > 0.22) {
+      const t = Math.min(1, (strain - 0.22) / 0.78);
+      this.frontMat.emissive.setRGB(0.42 * t, 0.12 * t * (1 - t * 0.5), 0.02);
+    } else {
+      this.frontMat.emissive.setRGB(0, 0, 0);
+    }
+
+    let tipAccum = new THREE.Vector3();
+    let tipSamples = 0;
+
+    for (let i = 0; i < pos.count; i++) {
+      const u = this.baseUV[i * 2];       // 0..1
+      const v = this.baseUV[i * 2 + 1];   // 0..1
+
+      // 右上角 (1, 1) からの剥離軸への投影距離 d in [0, maxProjDist]
+      const du = 1.0 - u;
+      const dv = 1.0 - v;
+      const d = du * (-this.peelAxis2D.x) + dv * (-this.peelAxis2D.y);
+
+      const peeledLen = effectiveFront - d;
+
+      if (spec.type === 'planar') {
+        const w = spec.width;
+        const h = spec.height;
+        let x = (u - 0.5) * w;
+        let y = (v - 0.5) * h;
+        let z = 0.002;
+
+        if (peeledLen > 0) {
+          const sWorld = peeledLen * ((w + h) * 0.5);
+          const maxAngle = gripped ? Math.PI * 0.74 : Math.PI * 0.52;
+          const theta = Math.min(maxAngle, sWorld / curlRadius);
+          const arcS = theta * curlRadius;
+          const rem = Math.max(0, sWorld - arcS);
+
+          // 剥離進行方向へカールしながら浮き上がる実3D座標計算
+          const shiftAlong = (arcS - curlRadius * Math.sin(theta)) + rem * (-Math.cos(theta));
+          const liftZ = curlRadius * (1 - Math.cos(theta)) + rem * Math.sin(theta);
+
+          x += this.peelAxis2D.x * shiftAlong;
+          y += this.peelAxis2D.y * shiftAlong;
+          z += liftZ;
+
+          if (jitterAmp > 0) {
+            const wave = Math.sin(elapsed * 58 + i * 0.7) * jitterAmp;
+            x += wave;
+            z += Math.abs(wave) * 0.6;
+          }
+        } else if (peeledLen > -0.08 && strain > 0.35) {
+          // 剥離境界線直前の粘着伸び予兆
+          z += (0.08 + peeledLen) * strain * 0.14;
+        }
+
+        pos.setXYZ(i, x, y, z);
+
+        if (u > 0.88 && v > 0.88) {
+          tipAccum.x += x;
+          tipAccum.y += y;
+          tipAccum.z += z;
+          tipSamples++;
+        }
+      } else {
+        // --- 第3段階：円筒曲面マグカップに沿った3Dカール計算 ---
+        const R = spec.radius;
+        const phiStart = spec.centerPhi + spec.arcAngle * 0.5; // 右側が起点 (u=1)
+        const phi = phiStart - (1.0 - u) * spec.arcAngle;
+        let y = spec.centerY + (v - 0.5) * spec.height;
+
+        if (peeledLen <= 0) {
+          let rCur = R;
+          if (peeledLen > -0.08 && strain > 0.35) {
+            rCur += (0.08 + peeledLen) * strain * 0.15;
+          }
+          const x = Math.sin(phi) * rCur;
+          const z = Math.cos(phi) * rCur;
+          pos.setXYZ(i, x, y, z);
+        } else {
+          // この頂点の剥離境界角 phiFront を基準に外向き法線 N と接線 T でカール展開
+          const uFront = Math.max(0, Math.min(1, u - peeledLen * (-this.peelAxis2D.x)));
+          const phiFront = phiStart - (1.0 - uFront) * spec.arcAngle;
+
+          const basePosX = Math.sin(phiFront) * R;
+          const basePosZ = Math.cos(phiFront) * R;
+          // 外向き法線 N と 左向き（剥離進行方向）接線 T
+          const nx = Math.sin(phiFront);
+          const nz = Math.cos(phiFront);
+          const tx = -Math.cos(phiFront);
+          const tz = Math.sin(phiFront);
+
+          const sWorld = peeledLen * ((spec.width + spec.height) * 0.5);
+          const maxAngle = gripped ? Math.PI * 0.68 : Math.PI * 0.48;
+          const theta = Math.min(maxAngle, sWorld / curlRadius);
+          const arcS = theta * curlRadius;
+          const rem = Math.max(0, sWorld - arcS);
+
+          const tangentDisp = (curlRadius * Math.sin(theta) + rem * Math.cos(theta)) * 0.55;
+          const normalLift = curlRadius * (1 - Math.cos(theta)) + rem * Math.sin(theta);
+
+          let x = basePosX + tx * tangentDisp + nx * normalLift;
+          let z = basePosZ + tz * tangentDisp + nz * normalLift;
+          y += this.peelAxis2D.y * (tangentDisp * 0.45);
+
+          if (jitterAmp > 0) {
+            const wave = Math.sin(elapsed * 58 + i * 0.7) * jitterAmp;
+            x += nx * wave;
+            y += wave * 0.5;
+          }
+
+          pos.setXYZ(i, x, y, z);
+
+          if (u > 0.88 && v > 0.88) {
+            tipAccum.x += x;
+            tipAccum.y += y;
+            tipAccum.z += z;
+            tipSamples++;
+          }
+        }
+      }
+    }
+
+    pos.needsUpdate = true;
+    this.geometry.computeVertexNormals();
+
+    // 現在のつまみ先端ワールド座標と理想牽引3D方向ベクトルを更新
+    if (tipSamples > 0) {
+      tipAccum.divideScalar(tipSamples);
+      this.currentCornerWorld.copy(this.group.localToWorld(tipAccum.clone()));
+    }
+
+    if (spec.type === 'planar') {
+      const localIdeal = new THREE.Vector3(this.peelAxis2D.x, this.peelAxis2D.y, 0.55).normalize();
+      this.currentIdealWorldDir.copy(localIdeal).transformDirection(this.group.matrixWorld).normalize();
+
+      // 3Dガイド矢印配置
+      this.pullHintMesh.visible = !gripped && this.peelState.status === REACH_STATES.IDLE_ATTACHED;
+      const frontU = 0.5 - progress * 0.55;
+      const frontV = 0.5 - progress * 0.38;
+      this.pullHintMesh.position.set(
+        (frontU - 0.1) * spec.width,
+        (frontV - 0.1) * spec.height,
+        0.09 + Math.sin(elapsed * 4) * 0.015
+      );
+      this.pullHintMesh.rotation.set(0, 0, Math.atan2(this.peelAxis2D.y, this.peelAxis2D.x));
+    } else {
+      // 曲面ステージ：進行度 progress に応じて理想牽引方向が円筒の接線に沿って連続変化する！
+      const phiStart = spec.centerPhi + spec.arcAngle * 0.5;
+      const curPhi = phiStart - progress * spec.arcAngle;
+      const tx = -Math.cos(curPhi);
+      const tz = Math.sin(curPhi);
+      const nx = Math.sin(curPhi);
+      const nz = Math.cos(curPhi);
+      this.currentIdealWorldDir.set(
+        tx * 0.82 + nx * 0.38,
+        -0.36,
+        tz * 0.82 + nz * 0.38
+      ).normalize();
+
+      this.pullHintMesh.visible = !gripped && this.peelState.status === REACH_STATES.IDLE_ATTACHED;
+      const hintPhi = curPhi - 0.18;
+      this.pullHintMesh.position.set(
+        Math.sin(hintPhi) * (spec.radius + 0.09),
+        spec.centerY + (0.22 - progress * 0.35) * spec.height,
+        Math.cos(hintPhi) * (spec.radius + 0.09)
+      );
+      this.pullHintMesh.lookAt(
+        this.pullHintMesh.position.x + nx,
+        this.pullHintMesh.position.y,
+        this.pullHintMesh.position.z + nz
+      );
+      this.pullHintMesh.rotateZ(Math.PI * 1.12);
+    }
+  }
+
+  dispose() {
+    this.geometry.dispose();
+    this.frontMat.dispose();
+    this.backMat.dispose();
+    this.pullHintMesh.geometry.dispose();
+    this.pullHintMesh.material.dispose();
+  }
+}
+
+/* ============================================================================
+ * 破断後に日用品表面に残る白い糊・紙片レイヤー (ResidueGroup)
+ * 往復ドラッグ（こすり操作）で耐久値 rubHealth が減り、0になると丸まった紙玉になってトレイへ飛ぶ
+ * ============================================================================ */
+class ResidueGroup {
+  constructor(spec, tearRatio, parentGroup) {
+    this.spec = spec;
+    this.patches = [];
+    this.group = new THREE.Group();
+    if (spec.type === 'planar') {
+      this.group.position.copy(spec.anchorPos);
+      this.group.rotation.copy(spec.anchorEuler);
+    }
+    parentGroup.add(this.group);
+
+    // 残存面積 (1 - tearRatio) に比例して5〜11個のギザギザ白い糊パッチを生成
+    const remainRatio = Math.max(0.18, 1.0 - tearRatio);
+    const patchCount = Math.max(5, Math.min(11, Math.round(5 + remainRatio * 7)));
+
+    for (let i = 0; i < patchCount; i++) {
+      // 未剥離領域（左下側 u in [0.08, 1 - tearRatio*0.7], v in [0.08, 1 - tearRatio*0.6]）に分布
+      const maxU = Math.max(0.28, 0.94 - tearRatio * 0.68);
+      const maxV = Math.max(0.28, 0.94 - tearRatio * 0.58);
+      const u = 0.08 + ((i * 0.37 + Math.random() * 0.18) % 1) * (maxU - 0.08);
+      const v = 0.08 + (((i * 0.61 + 0.2) + Math.random() * 0.18) % 1) * (maxV - 0.08);
+
+      const radius = (spec.type === 'planar' ? spec.width : 0.62) * (0.09 + Math.random() * 0.055);
+      const geo = new THREE.CircleGeometry(radius, 9);
+      const pAttr = geo.attributes.position;
+      for (let k = 1; k < pAttr.count; k++) {
+        const jitter = 0.72 + Math.random() * 0.52;
+        pAttr.setX(k, pAttr.getX(k) * jitter);
+        pAttr.setY(k, pAttr.getY(k) * jitter);
+      }
+      geo.computeVertexNormals();
+
+      const mat = new THREE.MeshStandardMaterial({
+        color: i % 2 === 0 ? 0xf7f4ed : 0xebe4d8,
+        roughness: 0.92,
+        side: THREE.DoubleSide
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+
+      if (spec.type === 'planar') {
+        mesh.position.set((u - 0.5) * spec.width, (v - 0.5) * spec.height, 0.004 + i * 0.0004);
+      } else {
+        const phiStart = spec.centerPhi + spec.arcAngle * 0.5;
+        const phi = phiStart - (1.0 - u) * spec.arcAngle;
+        const r = spec.radius + 0.003;
+        mesh.position.set(Math.sin(phi) * r, spec.centerY + (v - 0.5) * spec.height, Math.cos(phi) * r);
+        mesh.lookAt(Math.sin(phi) * (r + 1), mesh.position.y, Math.cos(phi) * (r + 1));
+      }
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+
+      this.patches.push({
+        mesh,
+        rubHealth: 1.0,
+        cleared: false
+      });
+    }
+  }
+
+  getRemainingCount() {
+    let n = 0;
+    for (const p of this.patches) if (!p.cleared) n++;
+    return n;
+  }
+
+  getCenterWorldPos() {
+    const acc = new THREE.Vector3();
+    let c = 0;
+    for (const p of this.patches) {
+      if (!p.cleared) {
+        acc.add(this.group.localToWorld(p.mesh.position.clone()));
+        c++;
+      }
+    }
+    return c > 0 ? acc.divideScalar(c) : new THREE.Vector3(0, 0.5, 0);
+  }
+
+  dispose() {
+    for (const p of this.patches) {
+      p.mesh.geometry.dispose();
+      p.mesh.material.dispose();
+    }
+    if (this.group.parent) this.group.parent.remove(this.group);
+  }
+}
+
+/* ============================================================================
+ * 飛行アニメーション演出管理（剥がした値札がノートへ飛ぶ / 破れ片と消しカスがトレイへ飛ぶ / キラキラ星）
+ * ============================================================================ */
+const flyingItems = [];
+const particleBursts = [];
+
+function spawnFlyingMesh(mesh, startWorld, endWorld, duration, arcHeight, onArrive) {
+  scene.add(mesh);
+  mesh.position.copy(startWorld);
+  flyingItems.push({
+    mesh,
+    start: startWorld.clone(),
+    end: endWorld.clone(),
+    elapsed: 0,
+    duration,
+    arcHeight,
+    spin: new THREE.Vector3((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6),
+    onArrive
+  });
+}
+
+function spawnSparkleBurst(worldPos, colorHex = 0xffcf48, count = 14) {
+  const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+  for (let i = 0; i < count; i++) {
+    const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.032, 0), mat);
+    m.position.copy(worldPos);
+    const a = (i / count) * Math.PI * 2 + Math.random() * 0.3;
+    const spd = 0.9 + Math.random() * 1.4;
+    scene.add(m);
+    particleBursts.push({
+      mesh: m,
+      vel: new THREE.Vector3(Math.cos(a) * spd, 1.1 + Math.random() * 1.3, Math.sin(a) * spd),
+      life: 0,
+      maxLife: 0.55 + Math.random() * 0.25
+    });
+  }
+}
+
+function spawnSlipRing(worldPos) {
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.04, 0.075, 24),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
+  );
+  ring.position.copy(worldPos);
+  ring.lookAt(camera.position);
+  scene.add(ring);
+  particleBursts.push({
+    mesh: ring,
+    isRing: true,
+    life: 0,
+    maxLife: 0.32
+  });
+}
+
+/* ============================================================================
+ * ステージ進行＆状態伝播コントローラー (ItemStageController)
+ *  - 系統A連鎖: StickerEntity(CLEAN_COMPLETE) -> FlyingSticker -> NotebookEntity貼付 -> 次段階アンロック
+ *  - 系統B連鎖: StickerEntity(TORN_RESIDUE) -> ScrapTrayEntity蓄積 & ResidueGroup露出 -> こすり清掃 -> 紙玉蓄積 -> 次段階アンロック
+ * ============================================================================ */
+const gameState = {
+  stageIndex: 0,         // 0:本(小) -> 1:電子レンジ(大) -> 2:マグカップ(曲面)
+  cycleCount: 0,         // 3段階クリア後の周回数
+  paletteCounter: 0,
+  stageResults: [null, null, null], // 'clean' | 'scrub' | null
+  currentItemObj: null,
+  currentSticker: null,
+  currentResidue: null,
+  stageTransitioning: false,
+  readyForNextStage: false,
+
+  // カメラダイナミクス状態（固定カメラ禁止：操作と焦点で透視投影の距離・角度・遠近が実際に変化）
+  cameraFocusMode: 'ITEM', // 'ITEM' | 'NOTEBOOK' | 'TRAY'
+  userOrbitYaw: 0.0,
+  userOrbitPitch: 0.0,
+  camPosCurrent: new THREE.Vector3(0, 1.8, 2.2),
+  camLookCurrent: new THREE.Vector3(0, 0.3, 0),
+
+  // ポインタ入力追跡変数
+  pointerMode: 'NONE',   // 'NONE' | 'PEEL' | 'SCRUB' | 'ORBIT'
+  pointerId: null,
+  lastNdc: new THREE.Vector2(),
+  prevScrubDir: new THREE.Vector2(),
+  smoothedSpeed: 0.0,
+  currentAngleDev: 0.0,
+  idleTimer: 0.0
+};
+
+const stageItemContainer = new THREE.Group();
+worldGroup.add(stageItemContainer);
+
+const stageDots = Array.from(document.querySelectorAll('.stage-dot'));
+const nextItemBtn = document.getElementById('next-item-btn');
+const strainRing = document.getElementById('strain-ring');
+const strainArc = document.getElementById('strain-arc');
+const strainDirArrow = document.getElementById('strain-dir-arrow');
+const handGuide = document.getElementById('hand-guide');
+
+function updateStageBarUI() {
+  stageDots.forEach((dot, idx) => {
+    dot.classList.toggle('active', idx === gameState.stageIndex);
+    dot.classList.toggle('done-clean', gameState.stageResults[idx] === 'clean');
+    dot.classList.toggle('done-scrub', gameState.stageResults[idx] === 'scrub');
+  });
+}
+
+function loadStage(stageIdx) {
+  // 既存オブジェクトのクリーンアップ
+  if (gameState.currentSticker) {
+    gameState.currentSticker.dispose();
+    gameState.currentSticker = null;
+  }
+  if (gameState.currentResidue) {
+    gameState.currentResidue.dispose();
+    gameState.currentResidue = null;
+  }
+  if (gameState.currentItemObj) {
+    stageItemContainer.remove(gameState.currentItemObj.root);
+    gameState.currentItemObj = null;
+  }
+
+  gameState.stageIndex = stageIdx;
+  gameState.readyForNextStage = false;
+  gameState.cameraFocusMode = 'ITEM';
+  gameState.userOrbitYaw = 0;
+  gameState.userOrbitPitch = 0;
+  gameState.idleTimer = 0;
+  nextItemBtn.classList.remove('visible');
+  document.getElementById('focus-notebook').classList.remove('focused');
+  document.getElementById('focus-tray').classList.remove('focused');
+
+  const built = buildStageItem(stageIdx, gameState.cycleCount);
+  gameState.currentItemObj = built;
+  // 登場ポップアップ演出用の初期スケール
+  built.root.scale.setScalar(0.01);
+  stageItemContainer.add(built.root);
+
+  const sticker = new StickerEntity(built.stickerSpec, gameState.paletteCounter++);
+  built.root.add(sticker.group);
+  gameState.currentSticker = sticker;
+
+  updateStageBarUI();
+}
+
+// 系統A連鎖発火：無傷剥離(STATE_CLEAN_COMPLETE) -> ノートへ飛行貼付 -> 次段階進行アンロック
+function triggerCleanCompleteChain() {
+  const sticker = gameState.currentSticker;
+  if (!sticker) return;
+
+  sound.playCleanComplete();
+  const startPos = sticker.currentCornerWorld.clone();
+  spawnSparkleBurst(startPos, 0xffcf48, 16);
+
+  const stickerId = sticker.id;
+  const stickerTex = sticker.texture;
+  const aspect = sticker.spec.width / sticker.spec.height;
+  const targetWorld = notebook.getNextSlotWorldPosition();
+
+  // 実物の値札オブジェクトを非表示化し、飛行シールメッシュがノートへ向かって舞う
+  sticker.group.visible = false;
+
+  const flyGeo = new THREE.PlaneGeometry(sticker.spec.width * 0.72, sticker.spec.height * 0.72);
+  const flyMat = new THREE.MeshStandardMaterial({ map: stickerTex, side: THREE.DoubleSide, roughness: 0.4 });
+  const flyMesh = new THREE.Mesh(flyGeo, flyMat);
+  flyMesh.castShadow = true;
+
+  gameState.stageResults[gameState.stageIndex] = 'clean';
+  updateStageBarUI();
+
+  spawnFlyingMesh(flyMesh, startPos, targetWorld, 0.72, 0.78, () => {
+    // 要素B発火：NotebookEntityがシールを受理してページスロットへ固定＆星チャーム更新
+    notebook.acceptCleanSticker(stickerId, stickerTex, aspect);
+    // 要素C発火：NotebookEntityの受理状態を参照して次段階進行UIをアンロック
+    if (notebook.lastAcceptedStickerId === stickerId) {
+      gameState.readyForNextStage = true;
+      nextItemBtn.classList.add('visible');
+    }
+  });
+}
+
+// 系統B連鎖発火：過負荷破断(STATE_TORN_RESIDUE) -> 前半破片がトレイ蓄積 ＆ 残留糊パッチ露出（自動クリア補正なし！）
+function triggerTornResidueChain() {
+  const sticker = gameState.currentSticker;
+  if (!sticker) return;
+
+  sound.playTear();
+  const tearRatio = sticker.peelState.tearRatio ?? sticker.peelState.peelProgress;
+  const startPos = sticker.currentCornerWorld.clone();
+  const stickerTex = sticker.texture;
+
+  // 元の値札メッシュを破断除去
+  sticker.group.visible = false;
+
+  // 要素B-1発火：ちぎれた前半分の紙片がトレイの山へ飛んで積み上がる
+  const trayTarget = scrapTray.addTornScrapMesh(stickerTex, tearRatio);
+  const latestScrap = scrapTray.pileMeshes[scrapTray.pileMeshes.length - 1];
+  latestScrap.visible = false;
+
+  const flyScrap = new THREE.Mesh(
+    new THREE.PlaneGeometry(sticker.spec.width * 0.48, sticker.spec.height * 0.45),
+    new THREE.MeshStandardMaterial({ map: stickerTex, side: THREE.DoubleSide })
+  );
+  flyScrap.castShadow = true;
+  spawnFlyingMesh(flyScrap, startPos, trayTarget, 0.56, 0.62, () => {
+    latestScrap.visible = true;
+  });
+
+  // 要素B-2発火：日用品表面に白い残留糊パッチ群(ResidueGroup)が露出（ここからこすり操作のみが受付可能）
+  gameState.currentResidue = new ResidueGroup(
+    sticker.spec,
+    tearRatio,
+    gameState.currentItemObj.root
+  );
+  gameState.idleTimer = 0.9; // すぐに「こする指ガイド」を見せる
+}
+
+function advanceToNextStage() {
+  if (!gameState.readyForNextStage) return;
+  const nextIdx = (gameState.stageIndex + 1) % CONFIG.STAGE_COUNT;
+  if (nextIdx === 0) {
+    gameState.cycleCount++;
+    gameState.stageResults = [null, null, null];
+  }
+  loadStage(nextIdx);
+}
+
+/* ============================================================================
+ * レイキャスト＆タップ／ドラッグ入力処理（文字ゼロ、寛容なつまみ判定、カメラ移動対応）
+ * ============================================================================ */
+const raycaster = new THREE.Raycaster();
+
+function clientToNDC(clientX, clientY) {
+  return new THREE.Vector2(
+    (clientX / window.innerWidth) * 2 - 1,
+    -(clientY / window.innerHeight) * 2 + 1
+  );
+}
+
+function worldToScreen(worldVec) {
+  const v = worldVec.clone().project(camera);
+  return {
+    x: (v.x * 0.5 + 0.5) * window.innerWidth,
+    y: (-v.y * 0.5 + 0.5) * window.innerHeight,
+    visible: v.z < 1.0
+  };
+}
+
+function updateStrainRingUI(clientX, clientY, strain, ideal2D) {
+  strainRing.style.left = `${clientX}px`;
+  strainRing.style.top = `${clientY}px`;
+
+  // 負荷0.0(緑) -> 0.55(黄) -> 0.85+(赤)
+  const clamped = Math.max(0.08, Math.min(1.0, strain));
+  const circumference = 188.5;
+  strainArc.setAttribute('stroke-dashoffset', `${circumference * (1 - clamped)}`);
+
+  let col = '#45cc72';
+  if (strain > 0.72) col = '#ef4b3f';
+  else if (strain > 0.38) col = '#f5a623';
+
+  strainArc.setAttribute('stroke', col);
+  strainDirArrow.setAttribute('stroke', col);
+
+  // 理想の引く方向へ小さな矢印チップを回転させる（文字なしで最適方向が直感的に分かる）
+  const angleDeg = (Math.atan2(ideal2D.y, -ideal2D.x) * 180) / Math.PI - 90;
+  // スクリーン座標系(右+X, 下+Y)に合わせて計算
+  const screenAngleDeg = (Math.atan2(-ideal2D.y, ideal2D.x) * 180) / Math.PI + 90;
+  strainDirArrow.setAttribute('transform', `rotate(${screenAngleDeg} 40 40)`);
+}
+
+function onPointerDown(e) {
+  if (e.target !== renderer.domElement) return;
+  sound.ensureContext();
+
+  const ndc = clientToNDC(e.clientX, e.clientY);
+  raycaster.setFromCamera(ndc, camera);
+  gameState.pointerId = e.pointerId;
+  gameState.lastNdc.copy(ndc);
+  gameState.smoothedSpeed = 0;
+  gameState.idleTimer = 0;
+
+  // 1. ノートやトレイ自体の3Dメッシュをタップしたかチェック（3Dカメラフォーカス体験）
+  const hitNotebook = raycaster.intersectObject(notebook.group, true);
+  if (hitNotebook.length > 0 && gameState.pointerMode === 'NONE') {
+    gameState.cameraFocusMode = gameState.cameraFocusMode === 'NOTEBOOK' ? 'ITEM' : 'NOTEBOOK';
+    syncFocusButtons();
+    return;
+  }
+  const hitTray = raycaster.intersectObject(scrapTray.group, true);
+  if (hitTray.length > 0 && gameState.pointerMode === 'NONE') {
+    gameState.cameraFocusMode = gameState.cameraFocusMode === 'TRAY' ? 'ITEM' : 'TRAY';
+    syncFocusButtons();
+    return;
+  }
+
+  // ノート/トレイ拡大中に中央アイテム付近を触ったらアイテム視点へ戻す
+  if (gameState.cameraFocusMode !== 'ITEM') {
+    gameState.cameraFocusMode = 'ITEM';
+    syncFocusButtons();
+  }
+
+  // 2. 完了待機状態なら日用品タップでも次段階へ進める
+  if (gameState.readyForNextStage && gameState.currentItemObj) {
+    const hitDoneItem = raycaster.intersectObject(gameState.currentItemObj.root, true);
+    if (hitDoneItem.length > 0) {
+      advanceToNextStage();
+      return;
+    }
+  }
+
+  const sticker = gameState.currentSticker;
+
+  // 3. STATE_TORN_RESIDUE の場合：角を引く操作はロックされており「こすり操作(SCRUB)」のみ受付可能
+  if (sticker && sticker.peelState.status === REACH_STATES.TORN_RESIDUE && gameState.currentResidue) {
+    const residueCenter = worldToScreen(gameState.currentResidue.getCenterWorldPos());
+    const distPx = Math.hypot(e.clientX - residueCenter.x, e.clientY - residueCenter.y);
+    const hitItem = raycaster.intersectObject(gameState.currentItemObj.root, true);
+    if (hitItem.length > 0 || distPx < Math.min(window.innerWidth, window.innerHeight) * 0.28) {
+      gameState.pointerMode = 'SCRUB';
+      gameState.prevScrubDir.set(0, 0);
+      renderer.domElement.setPointerCapture(e.pointerId);
+      return;
+    }
+  }
+
+  // 4. 値札剥離開始判定（正確な位置合わせ不要：めくれ角の周辺スクリーン半径 または 値札メッシュ全体のどこでも寛容につまめる！）
+  if (
+    sticker &&
+    (sticker.peelState.status === REACH_STATES.IDLE_ATTACHED ||
+     sticker.peelState.status === REACH_STATES.SLIP_ABORT)
+  ) {
+    const cornerScr = worldToScreen(sticker.currentCornerWorld);
+    const distToCornerPx = Math.hypot(e.clientX - cornerScr.x, e.clientY - cornerScr.y);
+    const generousRadiusPx = Math.max(78, Math.min(window.innerWidth, window.innerHeight) * 0.16);
+    const hitSticker = raycaster.intersectObject(sticker.frontMesh, false);
+
+    if (distToCornerPx <= generousRadiusPx || hitSticker.length > 0) {
+      gameState.pointerMode = 'PEEL';
+      sticker.peelState.status = REACH_STATES.PEELING_ACTIVE;
+      sticker.peelState.gripActive = true;
+      sticker.peelState.totalPull = 0;
+      sound.playGrip();
+
+      strainRing.classList.add('active');
+      updateStrainRingUI(e.clientX, e.clientY, sticker.peelState.strain, getIdealNdcDir(sticker));
+      renderer.domElement.setPointerCapture(e.pointerId);
+      return;
+    }
+  }
+
+  // 5. 背景（机や空間）のドラッグは3Dカメラの自由オービット見回し操作
+  gameState.pointerMode = 'ORBIT';
+  renderer.domElement.setPointerCapture(e.pointerId);
+}
+
+function getIdealNdcDir(sticker) {
+  const p0 = sticker.currentCornerWorld.clone().project(camera);
+  const p1 = sticker.currentCornerWorld.clone().addScaledVector(sticker.currentIdealWorldDir, 0.25).project(camera);
+  const dir = new THREE.Vector2(p1.x - p0.x, p1.y - p0.y);
+  if (dir.lengthSq() < 1e-6) dir.set(-0.7, -0.7);
+  return dir.normalize();
+}
+
+let lastMoveTimestamp = performance.now();
+
+function onPointerMove(e) {
+  if (gameState.pointerMode === 'NONE' || e.pointerId !== gameState.pointerId) return;
+
+  const now = performance.now();
+  const dt = Math.min(0.08, Math.max(0.004, (now - lastMoveTimestamp) / 1000));
+  lastMoveTimestamp = now;
+
+  const ndc = clientToNDC(e.clientX, e.clientY);
+  const deltaNdc = new THREE.Vector2().subVectors(ndc, gameState.lastNdc);
+  gameState.lastNdc.copy(ndc);
+  gameState.idleTimer = 0;
+
+  const distNdc = deltaNdc.length();
+  if (distNdc < 0.0002) return;
+
+  if (gameState.pointerMode === 'ORBIT') {
+    // 透視投影カメラを実際に3D空間内でオービット回転させ遠近・視差を変化させる
+    gameState.userOrbitYaw = THREE.MathUtils.clamp(gameState.userOrbitYaw - deltaNdc.x * 1.35, -0.78, 0.78);
+    gameState.userOrbitPitch = THREE.MathUtils.clamp(gameState.userOrbitPitch - deltaNdc.y * 0.95, -0.35, 0.52);
+    return;
+  }
+
+  if (gameState.pointerMode === 'PEEL') {
+    const sticker = gameState.currentSticker;
+    if (!sticker) return;
+
+    const idealDir2D = getIdealNdcDir(sticker);
+    const moveDir2D = deltaNdc.clone().normalize();
+    const dot = THREE.MathUtils.clamp(moveDir2D.dot(idealDir2D), -1, 1);
+    const angleDeviation = Math.acos(dot); // [0 .. PI]
+
+    const instSpeed = distNdc / dt;
+    gameState.smoothedSpeed = THREE.MathUtils.lerp(gameState.smoothedSpeed, instSpeed, 0.36);
+    gameState.currentAngleDev = angleDeviation;
+
+    // ステージに応じた値札全長に対する正規化牽引量
+    const pullScale = sticker.spec.type === 'planar'
+      ? (1.55 / Math.max(0.45, sticker.spec.width + 0.25))
+      : 1.42;
+    const pullDelta = distNdc * pullScale;
+
+    // コア状態遷移評価関数で入力変数(pullSpeed, angleDeviation, pullDelta)を直接評価！
+    const nextState = evaluatePeelStep(
+      sticker.peelState,
+      {
+        pullSpeed: gameState.smoothedSpeed,
+        angleDeviation,
+        pullDelta,
+        pointerReleased: false,
+        dt
+      },
+      sticker.spec.difficultyMod
+    );
+    sticker.peelState = nextState;
+
+    sound.playPeelGrain(gameState.smoothedSpeed, nextState.strain);
+    updateStrainRingUI(e.clientX, e.clientY, nextState.strain, idealDir2D);
+
+    // 到達状態分岐の処理
+    if (nextState.status === REACH_STATES.SLIP_ABORT) {
+      // 【到達状態3：初期空振り・逆方向押し戻しによる把持喪失（自動補正なし）】
+      gameState.pointerMode = 'NONE';
+      strainRing.classList.remove('active');
+      sound.playSlip();
+      spawnSlipRing(sticker.currentCornerWorld);
+    } else if (nextState.status === REACH_STATES.TORN_RESIDUE) {
+      // 【到達状態2：過負荷による途中破断＆残留糊発生（自動補正なし）】
+      gameState.pointerMode = 'NONE';
+      strainRing.classList.remove('active');
+      // 振動シェイク演出
+      if (navigator.vibrate) navigator.vibrate(45);
+      triggerTornResidueChain();
+    } else if (nextState.status === REACH_STATES.CLEAN_COMPLETE) {
+      // 【到達状態1：目標成立・完全無傷剥離】
+      gameState.pointerMode = 'NONE';
+      strainRing.classList.remove('active');
+      triggerCleanCompleteChain();
+    }
+    return;
+  }
+
+  if (gameState.pointerMode === 'SCRUB') {
+    const residue = gameState.currentResidue;
+    const sticker = gameState.currentSticker;
+    if (!residue || !sticker) return;
+
+    // 往復ドラッグ（方向反転）ボーナスを計算して「キュッキュッ」とこすり落とす手触りを強化
+    const curDir = deltaNdc.clone().normalize();
+    let reversalBonus = 1.0;
+    if (gameState.prevScrubDir.lengthSq() > 0.1 && curDir.dot(gameState.prevScrubDir) < -0.15) {
+      reversalBonus = 1.85;
+    }
+    gameState.prevScrubDir.lerp(curDir, 0.45);
+
+    const scrubPower = distNdc * 5.2 * reversalBonus;
+
+    for (const p of residue.patches) {
+      if (p.cleared) continue;
+      const patchWorld = residue.group.localToWorld(p.mesh.position.clone());
+      const patchScr = worldToScreen(patchWorld);
+      const dPx = Math.hypot(e.clientX - patchScr.x, e.clientY - patchScr.y);
+
+      if (dPx < 82) {
+        p.rubHealth -= scrubPower * (1 - dPx / 95);
+        // こすられて少しずつ縮みながら震える
+        const s = Math.max(0.25, p.rubHealth);
+        p.mesh.scale.set(s, s, 1);
+        p.mesh.rotation.z += 0.35;
+
+        if (p.rubHealth <= 0) {
+          p.cleared = true;
+          p.mesh.visible = false;
+          sound.playRubPop();
+
+          // 要素C連鎖：削れた糊パッチが白い紙玉(消しカス)3Dメッシュとなってトレイの山へ飛んで積み上がる！
+          const pileLocal = scrapTray.sampleNextPileLocalPos(0.036);
+          const pileWorld = scrapTray.group.localToWorld(pileLocal.clone());
+          const landedCrumb = scrapTray.addScrubCrumbMesh(pileLocal);
+          landedCrumb.visible = false;
+
+          const flyCrumb = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(0.04, 0),
+            new THREE.MeshStandardMaterial({ color: 0xf6f2ea, roughness: 0.85 })
+          );
+          flyCrumb.scale.set(1.35, 0.78, 0.85);
+          flyCrumb.castShadow = true;
+          spawnFlyingMesh(flyCrumb, patchWorld, pileWorld, 0.44, 0.45, () => {
+            landedCrumb.visible = true;
+          });
+        }
+      }
+    }
+
+    // 全ての残留糊パッチをこすり落としたら清掃完了状態へ遷移し、次段階進行アンロック
+    if (residue.getRemainingCount() === 0) {
+      sticker.peelState.status = REACH_STATES.SCRUBBED_CLEARED;
+      sticker.peelState.allowedNextAction = 'ADVANCE_NEXT_STAGE';
+      gameState.pointerMode = 'NONE';
+      gameState.stageResults[gameState.stageIndex] = 'scrub';
+      updateStageBarUI();
+      spawnSparkleBurst(residue.getCenterWorldPos(), 0xaee6c5, 10);
+      gameState.readyForNextStage = true;
+      nextItemBtn.classList.add('visible');
+    }
+  }
+}
+
+function onPointerUp(e) {
+  if (e.pointerId !== gameState.pointerId) return;
+
+  if (gameState.pointerMode === 'PEEL' && gameState.currentSticker) {
+    const sticker = gameState.currentSticker;
+    const nextState = evaluatePeelStep(
+      sticker.peelState,
+      {
+        pullSpeed: 0,
+        angleDeviation: 0,
+        pullDelta: 0,
+        pointerReleased: true,
+        dt: 0.016
+      },
+      sticker.spec.difficultyMod
+    );
+    sticker.peelState = nextState;
+    if (nextState.status === REACH_STATES.SLIP_ABORT) {
+      sound.playSlip();
+      spawnSlipRing(sticker.currentCornerWorld);
+    }
+  }
+
+  strainRing.classList.remove('active');
+  gameState.pointerMode = 'NONE';
+  gameState.pointerId = null;
+}
+
+renderer.domElement.addEventListener('pointerdown', onPointerDown);
+window.addEventListener('pointermove', onPointerMove);
+window.addEventListener('pointerup', onPointerUp);
+window.addEventListener('pointercancel', onPointerUp);
+
+/* ============================================================================
+ * ノンバーバルHUDアイコンボタンの操作バインド
+ * ============================================================================ */
+function syncFocusButtons() {
+  document.getElementById('focus-notebook').classList.toggle('focused', gameState.cameraFocusMode === 'NOTEBOOK');
+  document.getElementById('focus-tray').classList.toggle('focused', gameState.cameraFocusMode === 'TRAY');
+}
+
+document.getElementById('focus-notebook').addEventListener('click', () => {
+  sound.ensureContext();
+  gameState.cameraFocusMode = gameState.cameraFocusMode === 'NOTEBOOK' ? 'ITEM' : 'NOTEBOOK';
+  syncFocusButtons();
+});
+
+document.getElementById('focus-tray').addEventListener('click', () => {
+  sound.ensureContext();
+  gameState.cameraFocusMode = gameState.cameraFocusMode === 'TRAY' ? 'ITEM' : 'TRAY';
+  syncFocusButtons();
+});
+
+document.getElementById('btn-camera-home').addEventListener('click', () => {
+  sound.ensureContext();
+  gameState.cameraFocusMode = 'ITEM';
+  gameState.userOrbitYaw = 0;
+  gameState.userOrbitPitch = 0;
+  syncFocusButtons();
+});
+
+document.getElementById('btn-sound').addEventListener('click', (ev) => {
+  sound.muted = !sound.muted;
+  ev.currentTarget.classList.toggle('muted', sound.muted);
+  if (!sound.muted) {
+    sound.ensureContext();
+    sound.playGrip();
+  }
+});
+
+nextItemBtn.addEventListener('click', () => {
+  sound.ensureContext();
+  sound.playGrip();
+  advanceToNextStage();
+});
+
+stageDots.forEach((dot) => {
+  dot.addEventListener('click', () => {
+    sound.ensureContext();
+    const idx = Number(dot.dataset.stage);
+    if (!Number.isNaN(idx) && idx !== gameState.stageIndex) {
+      sound.playGrip();
+      loadStage(idx);
+    }
+  });
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+/* ============================================================================
+ * メインアニメーションループ（3D透視カメラの動的遠近移動・頂点カール・ノンバーバル指ガイド）
+ * ============================================================================ */
+const clock = new THREE.Clock();
+
+function updateDynamicCamera(dt, elapsed) {
+  const targetPos = new THREE.Vector3();
+  const targetLook = new THREE.Vector3();
+
+  if (gameState.cameraFocusMode === 'NOTEBOOK') {
+    // コレクションノートにグッと寄って貼られた立体値札を鑑賞する3Dカメラ位置
+    targetPos.set(-1.68, 1.48, 0.92);
+    targetLook.set(-1.92, 0.08, -0.24);
+  } else if (gameState.cameraFocusMode === 'TRAY') {
+    // 右側のトレイに寄ってこんもり積もった破れカス・紙玉の山を立体視するカメラ位置
+    targetPos.set(1.68, 1.25, 1.05);
+    targetLook.set(1.90, 0.14, -0.18);
+  } else if (gameState.currentItemObj && gameState.currentSticker) {
+    const spec = gameState.currentItemObj.stickerSpec;
+    const sticker = gameState.currentSticker;
+    const prog = sticker.peelState.peelProgress;
+    const gripped = sticker.peelState.gripActive;
+
+    targetPos.copy(spec.cameraBaseOffset);
+    targetLook.copy(spec.cameraLookAt);
+
+    // 剥離操作に応じて実際にカメラが回り込み・ドリーインし、透視投影の遠近感がダイナミックに変化する
+    if (spec.type === 'cylindrical') {
+      // 曲面ステージ（マグカップ）：剥がれ位置の円弧角に合わせてカメラが円筒周囲を約48度オービット移動！
+      const orbitAngle = (0.35 - prog * 0.85) + gameState.userOrbitYaw;
+      const dist = (gripped ? 1.82 : 2.08) - prog * 0.12;
+      const height = 0.96 + gameState.userOrbitPitch * 0.75 - (gripped ? 0.08 : 0);
+      targetPos.set(
+        Math.sin(orbitAngle) * dist,
+        Math.max(0.38, height),
+        Math.cos(orbitAngle) * dist
+      );
+      targetLook.set(Math.sin(orbitAngle) * 0.12, 0.54, Math.cos(orbitAngle) * 0.12);
+    } else {
+      // 平面ステージ（本・電子レンジ）：つまんで引く位置に合わせてドリーイン＆パララックス移動
+      const zoomFactor = gripped ? 0.86 : 1.0;
+      const baseVec = spec.cameraBaseOffset.clone().sub(spec.cameraLookAt).multiplyScalar(zoomFactor);
+
+      // ユーザーの背景ドラッグによるオービット角度＋剥離進行による自然な追従視差
+      const yaw = gameState.userOrbitYaw + (gripped ? (0.5 - prog) * 0.18 : Math.sin(elapsed * 0.45) * 0.03);
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const rx = baseVec.x * cosY + baseVec.z * sinY;
+      const rz = -baseVec.x * sinY + baseVec.z * cosY;
+      const ry = Math.max(0.35, baseVec.y + gameState.userOrbitPitch * 0.85);
+
+      targetPos.set(spec.cameraLookAt.x + rx, spec.cameraLookAt.y + ry, spec.cameraLookAt.z + rz);
+      if (gripped) {
+        targetLook.lerp(sticker.currentCornerWorld, 0.28);
+      }
+    }
+  }
+
+  const smooth = 1 - Math.exp(-dt * 6.5);
+  gameState.camPosCurrent.lerp(targetPos, smooth);
+  gameState.camLookCurrent.lerp(targetLook, smooth);
+  camera.position.copy(gameState.camPosCurrent);
+  camera.lookAt(gameState.camLookCurrent);
+}
+
+function updateNonVerbalHandGuide(dt, elapsed) {
+  if (gameState.pointerMode !== 'NONE' || gameState.readyForNextStage || gameState.cameraFocusMode !== 'ITEM') {
+    handGuide.classList.remove('visible');
+    return;
+  }
+
+  gameState.idleTimer += dt;
+  const sticker = gameState.currentSticker;
+  if (!sticker) return;
+
+  // 1.1秒以上無操作のとき、文字なしで「つまんで引く」または「往復でこする」指アニメーションを表示
+  if (gameState.idleTimer < 1.1) {
+    handGuide.classList.remove('visible');
+    return;
+  }
+
+  if (
+    sticker.peelState.status === REACH_STATES.IDLE_ATTACHED ||
+    sticker.peelState.status === REACH_STATES.SLIP_ABORT
+  ) {
+    const startScr = worldToScreen(sticker.currentCornerWorld);
+    const endWorld = sticker.currentCornerWorld.clone().addScaledVector(sticker.currentIdealWorldDir, 0.34);
+    const endScr = worldToScreen(endWorld);
+    if (!startScr.visible) {
+      handGuide.classList.remove('visible');
+      return;
+    }
+
+    // ゆっくり引くリズムそのものを指の動きの速さで視覚伝達する
+    const cycle = (elapsed * 0.58) % 1;
+    const ease = cycle < 0.75 ? (cycle / 0.75) : 1.0;
+    const gx = THREE.MathUtils.lerp(startScr.x, endScr.x, ease);
+    const gy = THREE.MathUtils.lerp(startScr.y, endScr.y, ease);
+
+    handGuide.style.left = `${gx}px`;
+    handGuide.style.top = `${gy}px`;
+    handGuide.style.opacity = cycle > 0.82 ? `${(1 - cycle) / 0.18}` : '0.94';
+    handGuide.classList.add('visible');
+  } else if (sticker.peelState.status === REACH_STATES.TORN_RESIDUE && gameState.currentResidue) {
+    // 破れた後は残った白い糊の上を左右に往復して「こすり落とす」ジェスチャーを提示
+    const centerScr = worldToScreen(gameState.currentResidue.getCenterWorldPos());
+    const rubOffset = Math.sin(elapsed * 7.2) * 30;
+    handGuide.style.left = `${centerScr.x + rubOffset}px`;
+    handGuide.style.top = `${centerScr.y + Math.cos(elapsed * 14.4) * 5}px`;
+    handGuide.style.opacity = '0.94';
+    handGuide.classList.add('visible');
+  } else {
+    handGuide.classList.remove('visible');
+  }
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  const elapsed = clock.elapsedTime;
+
+  // 日用品の登場ポップアップアニメーション
+  if (gameState.currentItemObj) {
+    const r = gameState.currentItemObj.root;
+    if (r.scale.x < 0.999) {
+      const s = THREE.MathUtils.lerp(r.scale.x, 1.0, Math.min(1, dt * 11));
+      r.scale.setScalar(s);
+    }
+  }
+
+  // 値札3Dメッシュのリアルタイムカール頂点更新
+  if (gameState.currentSticker && gameState.currentSticker.group.visible) {
+    // ポインタ静止中かつ把持中は負荷が少しずつ落ち着く
+    if (gameState.pointerMode === 'PEEL') {
+      gameState.smoothedSpeed *= Math.exp(-dt * 8);
+      if (gameState.smoothedSpeed < 0.05) {
+        gameState.currentSticker.peelState.strain = Math.max(
+          0,
+          gameState.currentSticker.peelState.strain - CONFIG.THRESHOLDS.STRAIN_DECAY_RATE * dt * 0.7
+        );
+      }
+    }
+    gameState.currentSticker.deformVertices(elapsed);
+  }
+
+  // 飛行中の値札・破れ片・消しカス紙玉の3D放物線補間
+  for (let i = flyingItems.length - 1; i >= 0; i--) {
+    const f = flyingItems[i];
+    f.elapsed += dt;
+    const t = Math.min(1, f.elapsed / f.duration);
+    const smoothT = t * t * (3 - 2 * t);
+
+    f.mesh.position.lerpVectors(f.start, f.end, smoothT);
+    f.mesh.position.y += Math.sin(t * Math.PI) * f.arcHeight;
+    f.mesh.rotation.x += f.spin.x * dt;
+    f.mesh.rotation.y += f.spin.y * dt;
+    f.mesh.rotation.z += f.spin.z * dt;
+
+    if (t >= 1) {
+      scene.remove(f.mesh);
+      f.mesh.geometry.dispose();
+      if (f.mesh.material.dispose) f.mesh.material.dispose();
+      if (f.onArrive) f.onArrive();
+      flyingItems.splice(i, 1);
+    }
+  }
+
+  // パーティクル＆空振り風リング更新
+  for (let i = particleBursts.length - 1; i >= 0; i--) {
+    const p = particleBursts[i];
+    p.life += dt;
+    const ratio = p.life / p.maxLife;
+    if (p.isRing) {
+      p.mesh.scale.setScalar(1 + ratio * 2.4);
+      p.mesh.material.opacity = 0.85 * (1 - ratio);
+    } else {
+      p.vel.y -= 4.2 * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mesh.rotation.x += 5 * dt;
+      p.mesh.rotation.y += 4 * dt;
+      p.mesh.scale.setScalar(Math.max(0.01, 1 - ratio));
+    }
+    if (ratio >= 1) {
+      scene.remove(p.mesh);
+      p.mesh.geometry.dispose();
+      particleBursts.splice(i, 1);
+    }
+  }
+
+  notebook.update(dt, elapsed);
+  updateDynamicCamera(dt, elapsed);
+  updateNonVerbalHandGuide(dt, elapsed);
+
+  renderer.render(scene, camera);
+}
+
+// 初期ステージ（第1段階：本の背表紙〜表紙の小さな値札）を開始
+loadStage(0);
+animate();
+
+/* ============================================================================
+ * 【インタラクティブ実装の完了条件4：検証対応関係3件の明記】
+ *
+ * ■ 検証対応関係1（最小値／逆方向押し戻し入力 → 目標不成立状態：空振り把持喪失）
+ * - 具体的入力値:
+ *   初期進行状態 { peelProgress: 0.01, strain: 0.0, totalPull: 0.01 } に対し、
+ *   input = { pullSpeed: 0.20, angleDeviation: 2.65 [rad], pullDelta: 0.02, pointerReleased: false, dt: 0.05 }
+ *   （または有効牽引量未満 { pullSpeed: 0.02, angleDeviation: 0.0, pullDelta: 0.002, pointerReleased: true }）
+ * - 発火条件式:
+ *   `peelProgress < 0.05 && (angleDev > 2.10 || (released && totalPull < 0.008))`
+ * - 到達状態ID:
+ *   `'STATE_SLIP_ABORT'`
+ * - 発生する構造変化:
+ *   つまんで持ち上がっていた値札角の3Dカール変形が `peelProgress = 0.0` の未剥離密着姿勢へ弾性復帰し、
+ *   空振り風リング(`spawnSlipRing`)のみが発生して把持が強制解除(`gripActive = false`)される。
+ *   自動補正は一切行われず、コレクションノートにもトレイにもメッシュは追加されない。
+ *   次に実行可能な操作は「再び角をつまんでドラッグし直す操作(`GRIP_CORNER_RETRY`)」のみとなる。
+ *
+ * ■ 検証対応関係2（有効範囲中央の適性低速・順方向入力 → 目標成立状態：完全無傷剥離）
+ * - 具体的入力値:
+ *   input = { pullSpeed: 0.65 [<= SPEED_SAFE_MAX 1.15], angleDeviation: 0.18 [rad <= ANGLE_SAFE_MAX 0.85],
+ *             pullDelta: 0.055, pointerReleased: false, dt: 0.05 } の継続ドラッグ入力
+ * - 発火条件式:
+ *   `nextStrain < 1.00 && nextProgress >= 1.00`
+ * - 到達状態ID:
+ *   `'STATE_CLEAN_COMPLETE'`
+ * - 発生する構造変化:
+ *   日用品から値札3Dメッシュが破断なく完全分離し、無傷シールメッシュが左側のコレクションノート
+ *   (`NotebookEntity`)の空きスロットへ飛行・貼付固定され、達成枚数に応じて金の星チャームが立体展開する。
+ *   日用品表面に残留糊メッシュは生成されず（こすり操作は無効）、次段階の日用品へ進む進行トリガーボタン
+ *   (`#next-item-btn` および日用品タップ進行 `ADVANCE_NEXT_STAGE_OR_INSPECT_NOTEBOOK`)がアンロックされる。
+ *
+ * ■ 検証対応関係3（最大値域の過大速度・無理角度入力 → 目標不成立状態：過負荷破断＆残留糊露出）
+ * - 具体的入力値:
+ *   剥離途中 { peelProgress: 0.18, strain: 0.15 } に対し、
+ *   input = { pullSpeed: 2.85 [> SPEED_SAFE_MAX 1.15], angleDeviation: 1.45 [rad > ANGLE_SAFE_MAX 0.85],
+ *             pullDelta: 0.08, pointerReleased: false, dt: 0.06 }
+ * - 発火条件式:
+ *   `peelProgress >= 0.05 && nextStrain >= 1.00 && nextProgress < 1.00`
+ * - 到達状態ID:
+ *   `'STATE_TORN_RESIDUE'`
+ * - 発生する構造変化:
+ *   値札3Dメッシュがその場で破断消滅し、ちぎれた前半分の紙片メッシュ(`tornScrapMesh`)だけが右側のトレイ
+ *   (`ScrapTrayEntity`)の山へ投棄蓄積されると同時に、日用品表面には残存面積に応じた複数の白い立体残留糊パッチ
+ *   (`ResidueGroup.patches[]`)が露出したまま停止する（自動クリア補正なし）。
+ *   「角を引く操作」および「次段階へ進む操作」はロックされ、露出した残留糊を往復ドラッグで削り取って紙玉に変える
+ *   「こすり落とし操作(`SCRUB_RESIDUE_ONLY`)」のみが実行可能な構造へ切り替わる。
+ * ============================================================================ */
+</script>
+</body>
+</html>
