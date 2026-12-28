@@ -1,0 +1,2525 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Claw Escape</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #18122b;
+      touch-action: none;
+    }
+    #app {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #gameCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: grab;
+    }
+    #gameCanvas:active {
+      cursor: grabbing;
+    }
+    #soundToggleBtn {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.5);
+      background: rgba(26, 20, 46, 0.62);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 20;
+      transition: transform 0.15s ease, background 0.2s ease;
+      touch-action: manipulation;
+    }
+    #soundToggleBtn:active {
+      transform: scale(0.91);
+    }
+    #soundToggleBtn svg {
+      width: 26px;
+      height: 26px;
+      fill: none;
+      stroke: #fff7e6;
+      stroke-width: 2.3;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    #soundSlash {
+      display: none;
+      stroke: #ff6b8e;
+      stroke-width: 2.6;
+    }
+    #soundToggleBtn.muted #soundWaves {
+      opacity: 0.25;
+    }
+    #soundToggleBtn.muted #soundSlash {
+      display: block;
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <canvas id="gameCanvas"></canvas>
+    <button id="soundToggleBtn" type="button">
+      <svg viewBox="0 0 24 24">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="rgba(255,247,230,0.24)"></polygon>
+        <g id="soundWaves">
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+        </g>
+        <line id="soundSlash" x1="3" y1="3" x2="21" y2="21"></line>
+      </svg>
+    </button>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================================
+      // 1. 核の指示文の物量・段階定数（数値をそのまま使用）
+      // =========================================================================
+      var SPEC_CONSTANTS = {
+        CUSTOMERS_COUNT: 1,                  // 客1人
+        CORNER_SHELTERS_COUNT: 4,            // 第1段階〜常設クッション陰：4方向（3〜4方向）
+        CLUSTER_GROUPS_COUNT: 4,             // 第2段階ダミー景品の群れ：4グループ（3〜4グループ）
+        PLUSHIES_PER_CLUSTER: 3,             // 4グループ × 3体 = 計12体（9〜12体）
+        CLUSTER_TOTAL_PLUSHIES: 12,
+        DECOY_CLONES_COUNT: 3,               // 第3段階タップ分身：3体（2〜3体）
+        COINS_SAFE_ESCAPE: 1,                // 安全回避：コイン+1枚
+        COINS_THRILL_MIN: 2,                 // ギリギリ／擬態かく乱：コイン+2枚
+        COINS_THRILL_MAX: 3,                 // 分身かく乱／超ギリギリ擬態：コイン+3枚
+        COINS_CAPTURED: 0,                   // 捕獲時：コイン+0枚
+        BUDDIES_ESCAPED_ADD: 1,              // 逃げ切り時：仲間+1体
+        BUDDIES_CAPTURED_ADD: 0,             // 捕獲時：仲間+0体
+        STAGE1_MAX_ESCAPED: 4,               // 第1段階目安：逃げ切り0〜4体 / コイン0〜8枚
+        STAGE1_MAX_COINS: 8,
+        STAGE2_MAX_ESCAPED: 9,               // 第2段階目安：逃げ切り5〜9体 / コイン9〜20枚
+        STAGE2_MAX_COINS: 20,
+        CLOSING_TARGET_ESCAPED: 15,          // 第3段階→閉店到達：逃げ切り15体（10〜15体）
+        CLOSING_TARGET_COINS: 30             // 第3段階→閉店到達：コイン30枚（21〜30枚）
+      };
+
+      var SHELTER_POSITIONS = [
+        { id: 0, x: -1.72, z: -1.02 },
+        { id: 1, x:  1.72, z: -1.02 },
+        { id: 2, x: -1.74, z:  0.42 },
+        { id: 3, x:  1.68, z:  1.05 }
+      ];
+
+      var ARCHETYPES = [
+        { id: 0, kind: 'bunny', bodyHex: 0xff5c9e, bellyHex: 0xffe6f0, accentHex: 0xd92b72 },
+        { id: 1, kind: 'bear',  bodyHex: 0x2ec4a6, bellyHex: 0xdffcf5, accentHex: 0x168f77 },
+        { id: 2, kind: 'chick', bodyHex: 0xffbe2e, bellyHex: 0xfff3cc, accentHex: 0xe86f1c },
+        { id: 3, kind: 'cat',   bodyHex: 0x9b6bff, bellyHex: 0xede3ff, accentHex: 0x673ab7 }
+      ];
+
+      var DEFAULT_CLUSTERS = [
+        { id: 0, colorId: 0, x: -1.25, z: -0.72 },
+        { id: 1, colorId: 1, x:  1.25, z: -0.72 },
+        { id: 2, colorId: 2, x: -1.18, z:  0.78 },
+        { id: 3, colorId: 3, x:  1.22, z:  0.76 }
+      ];
+
+      function createSeededRng(seed) {
+        var s = seed >>> 0;
+        return function () {
+          s += 0x6D2B79F5;
+          var t = Math.imul(s ^ (s >>> 15), 1 | s);
+          t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      var rng = createSeededRng(20261228);
+
+      // =========================================================================
+      // 2. 純粋状態遷移・分岐評価エンジン（実ゲームと検証関数が同一ロジックを共有）
+      // =========================================================================
+      function computeStageFromCounts(escapedCount, coinCount, isClosingLatched) {
+        if (isClosingLatched) return 4;
+        if (coinCount >= SPEC_CONSTANTS.CLOSING_TARGET_COINS || escapedCount >= SPEC_CONSTANTS.CLOSING_TARGET_ESCAPED) {
+          return 4;
+        }
+        if (escapedCount >= 10 || coinCount >= 21) {
+          return 3;
+        }
+        if (escapedCount >= 5 || coinCount >= 9) {
+          return 2;
+        }
+        return 1;
+      }
+
+      function evaluateRoundOutcome(input, snapshot) {
+        var clampedX = Math.max(-2.15, Math.min(2.15, Number(input.dragX) || 0));
+        var clampedZ = Math.max(-1.35, Math.min(1.40, Number(input.dragZ) || 0));
+        var leadSec = Math.max(0, Number(input.escapeLeadTimeSec) || 0);
+        var tappedDecoy = Boolean(input.tappedDecoy);
+
+        var rawDist = Math.hypot(clampedX - snapshot.clawTargetX, clampedZ - snapshot.clawTargetZ);
+
+        var inMatchingCluster = false;
+        var inWrongCluster = false;
+        var matchingClusterId = -1;
+        if (snapshot.stage >= 2 && Array.isArray(snapshot.clusters)) {
+          for (var i = 0; i < snapshot.clusters.length; i++) {
+            var cl = snapshot.clusters[i];
+            var dCl = Math.hypot(clampedX - cl.x, clampedZ - cl.z);
+            if (dCl <= 0.92) {
+              if (cl.colorId === snapshot.heroColorId) {
+                inMatchingCluster = true;
+                matchingClusterId = cl.id;
+              } else {
+                inWrongCluster = true;
+              }
+            }
+          }
+        }
+
+        var inCornerShelter = false;
+        for (var s = 0; s < SHELTER_POSITIONS.length; s++) {
+          var sh = SHELTER_POSITIONS[s];
+          if (Math.hypot(clampedX - sh.x, clampedZ - sh.z) <= 0.82) {
+            inCornerShelter = true;
+            break;
+          }
+        }
+
+        var decoyIntercepted = Boolean(
+          tappedDecoy &&
+          snapshot.decoysAvailable &&
+          leadSec >= 0.08 &&
+          rawDist >= 0.45
+        );
+
+        var camouflageBonus = inMatchingCluster ? 0.62 : (inWrongCluster ? -0.18 : 0.0);
+        var shelterBonus = (snapshot.stage === 1 && inCornerShelter) ? 0.22 : 0.0;
+        var effectiveDist = rawDist + camouflageBonus + shelterBonus;
+
+        // 分岐1：目標不成立状態（自動補正を行わない捕獲ロック状態）
+        if (!decoyIntercepted && (effectiveDist < 0.82 || leadSec < 0.10)) {
+          return {
+            stateId: 'STATE_CAPTURED_BY_CLAW',
+            goalAchieved: false,
+            coinsAdded: SPEC_CONSTANTS.COINS_CAPTURED,
+            buddiesAdded: SPEC_CONSTANTS.BUDDIES_CAPTURED_ADD,
+            nextEscapedCount: snapshot.escapedCount,
+            nextCoinCount: snapshot.coinCount,
+            nextStage: snapshot.stage,
+            heroStatus: 'CAPTURED_SUSPENDED',
+            clawHoldingHero: true,
+            feverAuraVisible: false,
+            decoySmokeBurst: false,
+            nearMissSparks: false,
+            inMatchingCluster: inMatchingCluster,
+            matchingClusterId: matchingClusterId,
+            decoyIntercepted: false,
+            customerState: 'CUSTOMER_CHEER_WIN',
+            allowedActions: ['TAP_WIGGLE_RELEASE'],
+            metrics: {
+              rawDist: Number(rawDist.toFixed(3)),
+              effectiveDist: Number(effectiveDist.toFixed(3)),
+              escapeLeadTimeSec: Number(leadSec.toFixed(3))
+            }
+          };
+        }
+
+        // 分岐2：目標成立状態②（ギリギリ回避・同色群れ擬態・分身かく乱による連コイン急増）
+        var isThrillBait = decoyIntercepted || (
+          effectiveDist >= 0.82 &&
+          leadSec >= 0.10 &&
+          (effectiveDist < 1.42 || leadSec < 0.72 || inMatchingCluster)
+        );
+
+        if (isThrillBait) {
+          var thrillCoins = decoyIntercepted
+            ? SPEC_CONSTANTS.COINS_THRILL_MAX
+            : ((inMatchingCluster && leadSec < 0.72) ? SPEC_CONSTANTS.COINS_THRILL_MAX : SPEC_CONSTANTS.COINS_THRILL_MIN);
+          var nextEsc1 = snapshot.escapedCount + SPEC_CONSTANTS.BUDDIES_ESCAPED_ADD;
+          var nextCoin1 = snapshot.coinCount + thrillCoins;
+          var nextStage1 = computeStageFromCounts(nextEsc1, nextCoin1, false);
+          var reachesClosing1 = !snapshot.alreadyClosedOnce && (
+            nextCoin1 >= SPEC_CONSTANTS.CLOSING_TARGET_COINS ||
+            nextEsc1 >= SPEC_CONSTANTS.CLOSING_TARGET_ESCAPED
+          );
+
+          return {
+            stateId: reachesClosing1 ? 'STATE_CLOSING_LIGHTS_OUT' : 'STATE_THRILL_BAIT_ESCAPE',
+            baseResolutionId: 'STATE_THRILL_BAIT_ESCAPE',
+            goalAchieved: true,
+            coinsAdded: thrillCoins,
+            buddiesAdded: SPEC_CONSTANTS.BUDDIES_ESCAPED_ADD,
+            nextEscapedCount: nextEsc1,
+            nextCoinCount: nextCoin1,
+            nextStage: reachesClosing1 ? 4 : nextStage1,
+            heroStatus: reachesClosing1 ? 'PARTY_CELEBRATION' : 'FREE_BOOSTED',
+            clawHoldingHero: false,
+            feverAuraVisible: true,
+            decoySmokeBurst: decoyIntercepted,
+            nearMissSparks: true,
+            inMatchingCluster: inMatchingCluster,
+            matchingClusterId: matchingClusterId,
+            decoyIntercepted: decoyIntercepted,
+            customerState: reachesClosing1 ? 'CUSTOMER_CLOSING_LEAVE' : 'CUSTOMER_FRENZY_MULTICOIN',
+            allowedActions: reachesClosing1
+              ? ['DRAG_HERO_PARTY', 'TAP_REOPEN_SWITCH']
+              : ['DRAG_HERO', 'TAP_SPAWN_DECOY'],
+            metrics: {
+              rawDist: Number(rawDist.toFixed(3)),
+              effectiveDist: Number(effectiveDist.toFixed(3)),
+              escapeLeadTimeSec: Number(leadSec.toFixed(3))
+            }
+          };
+        }
+
+        // 分岐3：目標成立状態①（早めの遠方退避による安全回避・コイン+1枚）
+        var nextEsc2 = snapshot.escapedCount + SPEC_CONSTANTS.BUDDIES_ESCAPED_ADD;
+        var nextCoin2 = snapshot.coinCount + SPEC_CONSTANTS.COINS_SAFE_ESCAPE;
+        var nextStage2 = computeStageFromCounts(nextEsc2, nextCoin2, false);
+        var reachesClosing2 = !snapshot.alreadyClosedOnce && (
+          nextCoin2 >= SPEC_CONSTANTS.CLOSING_TARGET_COINS ||
+          nextEsc2 >= SPEC_CONSTANTS.CLOSING_TARGET_ESCAPED
+        );
+
+        return {
+          stateId: reachesClosing2 ? 'STATE_CLOSING_LIGHTS_OUT' : 'STATE_SAFE_ESCAPE',
+          baseResolutionId: 'STATE_SAFE_ESCAPE',
+          goalAchieved: true,
+          coinsAdded: SPEC_CONSTANTS.COINS_SAFE_ESCAPE,
+          buddiesAdded: SPEC_CONSTANTS.BUDDIES_ESCAPED_ADD,
+          nextEscapedCount: nextEsc2,
+          nextCoinCount: nextCoin2,
+          nextStage: reachesClosing2 ? 4 : nextStage2,
+          heroStatus: reachesClosing2 ? 'PARTY_CELEBRATION' : 'FREE_SAFE',
+          clawHoldingHero: false,
+          feverAuraVisible: nextStage2 >= 3,
+          decoySmokeBurst: false,
+          nearMissSparks: false,
+          inMatchingCluster: false,
+          matchingClusterId: -1,
+          decoyIntercepted: false,
+          customerState: reachesClosing2 ? 'CUSTOMER_CLOSING_LEAVE' : 'CUSTOMER_MILD_RETRY',
+          allowedActions: reachesClosing2
+            ? ['DRAG_HERO_PARTY', 'TAP_REOPEN_SWITCH']
+            : (nextStage2 >= 3 ? ['DRAG_HERO', 'TAP_SPAWN_DECOY'] : ['DRAG_HERO']),
+          metrics: {
+            rawDist: Number(rawDist.toFixed(3)),
+            effectiveDist: Number(effectiveDist.toFixed(3)),
+            escapeLeadTimeSec: Number(leadSec.toFixed(3))
+          }
+        };
+      }
+
+      // =========================================================================
+      // 3. 手続き型 Web Audio サウンドシンセサイザー（外部音源ゼロ・ミュート対応）
+      // =========================================================================
+      var SoundEngine = (function () {
+        var ctx = null;
+        var muted = false;
+        var bgmTimer = 0;
+        var bgmStep = 0;
+
+        function ensureContext() {
+          if (muted) return null;
+          if (!ctx) {
+            var AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) {
+              try {
+                ctx = new AC();
+              } catch (e) {
+                ctx = null;
+              }
+            }
+          }
+          if (ctx && ctx.state === 'suspended') {
+            ctx.resume().catch(function () {});
+          }
+          return ctx;
+        }
+
+        function playTone(freq, endFreq, duration, type, gainVal, delaySec) {
+          var ac = ensureContext();
+          if (!ac) return;
+          var start = ac.currentTime + (delaySec || 0);
+          var osc = ac.createOscillator();
+          var gain = ac.createGain();
+          osc.type = type || 'sine';
+          osc.frequency.setValueAtTime(Math.max(40, freq), start);
+          if (endFreq && endFreq !== freq) {
+            osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), start + duration);
+          }
+          gain.gain.setValueAtTime(0.0001, start);
+          gain.gain.linearRampToValueAtTime(gainVal || 0.08, start + Math.min(0.02, duration * 0.25));
+          gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+          osc.connect(gain);
+          gain.connect(ac.destination);
+          osc.start(start);
+          osc.stop(start + duration + 0.02);
+        }
+
+        return {
+          unlock: function () { ensureContext(); },
+          toggleMute: function () {
+            muted = !muted;
+            return muted;
+          },
+          isMuted: function () { return muted; },
+          playHop: function () {
+            playTone(320, 540, 0.11, 'sine', 0.07, 0);
+          },
+          playCamouflage: function () {
+            playTone(523.25, 659.25, 0.12, 'triangle', 0.06, 0);
+            playTone(659.25, 783.99, 0.14, 'triangle', 0.06, 0.07);
+          },
+          playDecoySpawn: function () {
+            playTone(420, 840, 0.11, 'triangle', 0.09, 0);
+            playTone(660, 1120, 0.13, 'sine', 0.07, 0.05);
+          },
+          playClawWarn: function () {
+            playTone(740, 680, 0.05, 'square', 0.025, 0);
+          },
+          playClawPlunge: function () {
+            playTone(480, 190, 0.24, 'triangle', 0.06, 0);
+          },
+          playCoinStack: function (count) {
+            for (var i = 0; i < count; i++) {
+              playTone(1318.5, 1760, 0.16, 'sine', 0.075, i * 0.13);
+              playTone(2637, 2637, 0.11, 'triangle', 0.035, i * 0.13 + 0.02);
+            }
+          },
+          playBuddyCheer: function () {
+            playTone(523.25, 587.33, 0.10, 'sine', 0.06, 0.02);
+            playTone(659.25, 783.99, 0.16, 'sine', 0.07, 0.11);
+          },
+          playDecoyPoof: function () {
+            playTone(300, 120, 0.18, 'sawtooth', 0.05, 0);
+            playTone(880, 1320, 0.16, 'sine', 0.07, 0.05);
+          },
+          playCaptured: function () {
+            playTone(380, 220, 0.18, 'triangle', 0.08, 0);
+            playTone(260, 185, 0.22, 'sine', 0.08, 0.14);
+          },
+          playPopRelease: function () {
+            playTone(260, 680, 0.15, 'sine', 0.10, 0);
+            playTone(520, 880, 0.14, 'triangle', 0.07, 0.08);
+          },
+          playLightsOutFanfare: function () {
+            playTone(220, 110, 0.12, 'square', 0.05, 0);
+            var notes = [523.25, 659.25, 783.99, 1046.5];
+            for (var i = 0; i < notes.length; i++) {
+              playTone(notes[i], notes[i] * 1.01, 0.26, 'triangle', 0.075, 0.16 + i * 0.12);
+            }
+          },
+          tickBgm: function (dt, stage) {
+            if (!ctx || muted || ctx.state !== 'running') return;
+            var interval = stage === 3 ? 0.24 : (stage === 4 ? 0.44 : 0.34);
+            bgmTimer += dt;
+            if (bgmTimer >= interval) {
+              bgmTimer = 0;
+              var scale1 = [523.25, 587.33, 659.25, 783.99, 659.25, 587.33, 523.25, 392.0];
+              var scale2 = [440.0, 523.25, 587.33, 659.25, 587.33, 523.25, 440.0, 392.0];
+              var scale3 = [587.33, 659.25, 783.99, 880.0, 783.99, 659.25, 783.99, 587.33];
+              var scale4 = [523.25, 659.25, 783.99, 659.25, 587.33, 698.46, 659.25, 523.25];
+              var seq = stage === 4 ? scale4 : (stage === 3 ? scale3 : (stage === 2 ? scale2 : scale1));
+              var note = seq[bgmStep % seq.length];
+              bgmStep++;
+              playTone(note, note, stage === 4 ? 0.28 : 0.13, 'sine', stage === 4 ? 0.024 : 0.018, 0);
+            }
+          }
+        };
+      })();
+
+      // =========================================================================
+      // 4. Three.js 本物3Dシーン初期化（PerspectiveCamera + PBR + 影 + ACES）
+      // =========================================================================
+      var canvas = document.getElementById('gameCanvas');
+      var soundBtn = document.getElementById('soundToggleBtn');
+
+      soundBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var isMuted = SoundEngine.toggleMute();
+        soundBtn.classList.toggle('muted', isMuted);
+      });
+
+      var renderer = new THREE.WebGLRenderer({
+        canvas: canvas,
+        antialias: true,
+        powerPreference: 'high-performance'
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 0.96;
+      if ('outputColorSpace' in renderer && THREE.SRGBColorSpace) {
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+      } else {
+        renderer.outputEncoding = THREE.sRGBEncoding;
+      }
+
+      var scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x211938);
+      scene.fog = new THREE.FogExp2(0x211938, 0.014);
+
+      var camera = new THREE.PerspectiveCamera(
+        44,
+        window.innerWidth / Math.max(1, window.innerHeight),
+        0.1,
+        60
+      );
+      camera.position.set(0.0, 4.35, 6.65);
+      camera.lookAt(0.0, 0.85, -0.15);
+
+      // PBR IBL 環境マップ生成（PMREMGenerator）
+      (function buildEnvironment() {
+        try {
+          if (THREE.PMREMGenerator) {
+            var pmrem = new THREE.PMREMGenerator(renderer);
+            var envScene = new THREE.Scene();
+            envScene.background = new THREE.Color(0x261f3d);
+            var domeGeo = new THREE.SphereGeometry(12, 16, 12);
+            var domeMat = new THREE.MeshBasicMaterial({ color: 0x352b52, side: THREE.BackSide });
+            envScene.add(new THREE.Mesh(domeGeo, domeMat));
+
+            var panelMat1 = new THREE.MeshBasicMaterial({ color: 0xffe8c8 });
+            var p1 = new THREE.Mesh(new THREE.PlaneGeometry(6, 4), panelMat1);
+            p1.position.set(0, 7, 2);
+            p1.lookAt(0, 0, 0);
+            envScene.add(p1);
+
+            var panelMat2 = new THREE.MeshBasicMaterial({ color: 0xff7aa8 });
+            var p2 = new THREE.Mesh(new THREE.PlaneGeometry(5, 3.5), panelMat2);
+            p2.position.set(-6, 3, 4);
+            p2.lookAt(0, 0, 0);
+            envScene.add(p2);
+
+            var panelMat3 = new THREE.MeshBasicMaterial({ color: 0x56dfc4 });
+            var p3 = new THREE.Mesh(new THREE.PlaneGeometry(5, 3.5), panelMat3);
+            p3.position.set(6, 3, -3);
+            p3.lookAt(0, 0, 0);
+            envScene.add(p3);
+
+            var envRT = pmrem.fromScene(envScene);
+            scene.environment = envRT.texture;
+            pmrem.dispose();
+          }
+        } catch (err) {
+          // ソフトウェアWebGL環境でも安全にフォールバック
+        }
+      })();
+
+      // =========================================================================
+      // 5. ライティング（店の明かりが段階的に落ちていく閉店演出）
+      // =========================================================================
+      var hemiLight = new THREE.HemisphereLight(0xfff0dd, 0x241a3b, 0.46);
+      scene.add(hemiLight);
+
+      var shopMainLight = new THREE.DirectionalLight(0xfff1d6, 0.92);
+      shopMainLight.position.set(3.8, 8.6, 4.6);
+      shopMainLight.castShadow = true;
+      shopMainLight.shadow.mapSize.width = 1024;
+      shopMainLight.shadow.mapSize.height = 1024;
+      shopMainLight.shadow.camera.near = 1.0;
+      shopMainLight.shadow.camera.far = 22.0;
+      shopMainLight.shadow.camera.left = -5.5;
+      shopMainLight.shadow.camera.right = 5.5;
+      shopMainLight.shadow.camera.top = 5.5;
+      shopMainLight.shadow.camera.bottom = -5.5;
+      shopMainLight.shadow.bias = -0.0008;
+      scene.add(shopMainLight);
+
+      var cabinetSpot = new THREE.SpotLight(0xfff6e5, 0.95, 14, Math.PI * 0.36, 0.48, 1.15);
+      cabinetSpot.position.set(0.0, 4.15, 0.15);
+      cabinetSpot.target.position.set(0.0, 0.0, 0.0);
+      cabinetSpot.castShadow = true;
+      cabinetSpot.shadow.mapSize.width = 1024;
+      cabinetSpot.shadow.mapSize.height = 1024;
+      scene.add(cabinetSpot);
+      scene.add(cabinetSpot.target);
+
+      var windowGlowLight = new THREE.PointLight(0xffcf96, 0.65, 16);
+      windowGlowLight.position.set(-4.5, 4.2, -5.2);
+      scene.add(windowGlowLight);
+
+      var garlandWarmLight = new THREE.PointLight(0xffae42, 0.0, 8.5);
+      garlandWarmLight.position.set(0.0, 2.55, -0.2);
+      scene.add(garlandWarmLight);
+
+      // =========================================================================
+      // 6. 3Dメッシュ構築ヘルパー（すべて実在の3Dジオメトリ）
+      // =========================================================================
+      function makeStdMat(hex, rough, metal, extra) {
+        var params = {
+          color: hex,
+          roughness: rough !== undefined ? rough : 0.65,
+          metalness: metal !== undefined ? metal : 0.08
+        };
+        if (extra) {
+          for (var k in extra) {
+            if (Object.prototype.hasOwnProperty.call(extra, k)) {
+              params[k] = extra[k];
+            }
+          }
+        }
+        return new THREE.MeshStandardMaterial(params);
+      }
+
+      function createCapsuleLimb(radius, len, mat) {
+        var g = new THREE.Group();
+        var cyl = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, len, 12), mat);
+        cyl.castShadow = true;
+        g.add(cyl);
+        var topCap = new THREE.Mesh(new THREE.SphereGeometry(radius, 12, 10), mat);
+        topCap.position.y = len * 0.5;
+        topCap.castShadow = true;
+        g.add(topCap);
+        var botCap = new THREE.Mesh(new THREE.SphereGeometry(radius, 12, 10), mat);
+        botCap.position.y = -len * 0.5;
+        botCap.castShadow = true;
+        g.add(botCap);
+        return g;
+      }
+
+      function createPlushieMesh(archetypeId, scaleMul, isGhostDecoy) {
+        var arch = ARCHETYPES[archetypeId % ARCHETYPES.length];
+        var root = new THREE.Group();
+        var sc = scaleMul || 1.0;
+
+        var matOpts = isGhostDecoy
+          ? { transparent: true, opacity: 0.76, emissive: arch.bodyHex, emissiveIntensity: 0.28 }
+          : {};
+        var bodyMat = makeStdMat(arch.bodyHex, 0.78, 0.04, matOpts);
+        var bellyMat = makeStdMat(arch.bellyHex, 0.85, 0.02, isGhostDecoy ? { transparent: true, opacity: 0.75 } : {});
+        var accentMat = makeStdMat(arch.accentHex, 0.65, 0.05, isGhostDecoy ? { transparent: true, opacity: 0.8 } : {});
+        var eyeMat = makeStdMat(0x1b1226, 0.2, 0.12);
+        var shineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        var cheekMat = makeStdMat(0xff4d88, 0.55, 0.0, { emissive: 0xff2e6e, emissiveIntensity: 0.18 });
+
+        var body = new THREE.Mesh(new THREE.SphereGeometry(0.36, 22, 18), bodyMat);
+        body.scale.set(1.04, 0.94, 0.98);
+        body.position.y = 0.34;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        root.add(body);
+
+        var belly = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 14), bellyMat);
+        belly.scale.set(0.95, 0.88, 0.55);
+        belly.position.set(0, 0.30, 0.23);
+        root.add(belly);
+
+        // 種類別の耳・トサカ形状（色だけでなく立体形状でも識別可能）
+        var earsGroup = new THREE.Group();
+        if (arch.kind === 'bunny') {
+          for (var s = -1; s <= 1; s += 2) {
+            var ear = createCapsuleLimb(0.075, 0.28, bodyMat);
+            ear.position.set(s * 0.15, 0.76, -0.02);
+            ear.rotation.z = -s * 0.18;
+            earsGroup.add(ear);
+            var innerEar = createCapsuleLimb(0.04, 0.18, accentMat);
+            innerEar.position.set(s * 0.15, 0.76, 0.03);
+            innerEar.rotation.z = -s * 0.18;
+            earsGroup.add(innerEar);
+          }
+        } else if (arch.kind === 'bear') {
+          for (var b = -1; b <= 1; b += 2) {
+            var bearEar = new THREE.Mesh(new THREE.SphereGeometry(0.12, 14, 12), bodyMat);
+            bearEar.position.set(b * 0.24, 0.65, -0.02);
+            bearEar.castShadow = true;
+            earsGroup.add(bearEar);
+            var bearIn = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), accentMat);
+            bearIn.position.set(b * 0.24, 0.65, 0.05);
+            earsGroup.add(bearIn);
+          }
+        } else if (arch.kind === 'chick') {
+          var tuft1 = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), bodyMat);
+          tuft1.scale.set(0.7, 1.45, 0.7);
+          tuft1.position.set(0.0, 0.72, 0.0);
+          earsGroup.add(tuft1);
+          var tuft2 = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), bodyMat);
+          tuft2.scale.set(0.7, 1.3, 0.7);
+          tuft2.position.set(0.08, 0.69, 0.0);
+          tuft2.rotation.z = -0.45;
+          earsGroup.add(tuft2);
+          var beak = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.12, 12), accentMat);
+          beak.rotation.x = Math.PI * 0.5;
+          beak.position.set(0, 0.39, 0.38);
+          root.add(beak);
+        } else {
+          for (var c = -1; c <= 1; c += 2) {
+            var catEar = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.24, 12), bodyMat);
+            catEar.position.set(c * 0.22, 0.69, -0.01);
+            catEar.rotation.z = -c * 0.26;
+            catEar.castShadow = true;
+            earsGroup.add(catEar);
+          }
+          var tail = createCapsuleLimb(0.045, 0.24, accentMat);
+          tail.position.set(0.18, 0.26, -0.34);
+          tail.rotation.x = -0.7;
+          tail.rotation.z = -0.4;
+          root.add(tail);
+        }
+        root.add(earsGroup);
+
+        // 通常目と捕獲時のコミカルな渦巻きリング目
+        var normalEyesGroup = new THREE.Group();
+        var swirlEyesGroup = new THREE.Group();
+        swirlEyesGroup.visible = false;
+
+        for (var e = -1; e <= 1; e += 2) {
+          var eye = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), eyeMat);
+          eye.position.set(e * 0.13, 0.44, 0.32);
+          normalEyesGroup.add(eye);
+
+          var glint = new THREE.Mesh(new THREE.SphereGeometry(0.019, 8, 8), shineMat);
+          glint.position.set(e * 0.13 + 0.016, 0.458, 0.362);
+          normalEyesGroup.add(glint);
+
+          var cheek = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 10), cheekMat);
+          cheek.scale.set(1.2, 0.75, 0.5);
+          cheek.position.set(e * 0.22, 0.37, 0.29);
+          root.add(cheek);
+
+          var swirlRing = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.016, 8, 18), eyeMat);
+          swirlRing.position.set(e * 0.13, 0.44, 0.33);
+          swirlEyesGroup.add(swirlRing);
+          var swirlDot = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), accentMat);
+          swirlDot.position.set(e * 0.13 + 0.025, 0.44, 0.34);
+          swirlEyesGroup.add(swirlDot);
+        }
+        root.add(normalEyesGroup);
+        root.add(swirlEyesGroup);
+
+        var leftArm = createCapsuleLimb(0.062, 0.14, bodyMat);
+        leftArm.position.set(-0.35, 0.34, 0.08);
+        leftArm.rotation.z = 0.55;
+        root.add(leftArm);
+
+        var rightArm = createCapsuleLimb(0.062, 0.14, bodyMat);
+        rightArm.position.set(0.35, 0.34, 0.08);
+        rightArm.rotation.z = -0.55;
+        root.add(rightArm);
+
+        var leftFoot = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), accentMat);
+        leftFoot.scale.set(1.0, 0.65, 1.35);
+        leftFoot.position.set(-0.15, 0.06, 0.10);
+        leftFoot.castShadow = true;
+        root.add(leftFoot);
+
+        var rightFoot = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), accentMat);
+        rightFoot.scale.set(1.0, 0.65, 1.35);
+        rightFoot.position.set(0.15, 0.06, 0.10);
+        rightFoot.castShadow = true;
+        root.add(rightFoot);
+
+        root.scale.setScalar(sc);
+        root.userData = {
+          archetypeId: arch.id,
+          body: body,
+          earsGroup: earsGroup,
+          normalEyesGroup: normalEyesGroup,
+          swirlEyesGroup: swirlEyesGroup,
+          leftArm: leftArm,
+          rightArm: rightArm,
+          leftFoot: leftFoot,
+          rightFoot: rightFoot
+        };
+        return root;
+      }
+
+      // =========================================================================
+      // 7. 店内背景・クレーンゲーム筐体・4隅クッション・ひな壇・コイン受け構築
+      // =========================================================================
+      var worldGroup = new THREE.Group();
+      scene.add(worldGroup);
+
+      var arcadeRoomGroup = new THREE.Group();
+      worldGroup.add(arcadeRoomGroup);
+
+      var shopFloor = new THREE.Mesh(
+        new THREE.PlaneGeometry(28, 26),
+        makeStdMat(0x282040, 0.85, 0.06)
+      );
+      shopFloor.rotation.x = -Math.PI * 0.5;
+      shopFloor.position.y = -1.35;
+      shopFloor.receiveShadow = true;
+      arcadeRoomGroup.add(shopFloor);
+
+      var backWall = new THREE.Mesh(
+        new THREE.BoxGeometry(26, 13, 0.4),
+        makeStdMat(0x322850, 0.88, 0.04)
+      );
+      backWall.position.set(0, 4.2, -6.2);
+      arcadeRoomGroup.add(backWall);
+
+      // 店内窓（昼の青空→夕焼けオレンジ→夜空）と閉店シャッター＆三日月シルエット（文字なし）
+      var windowFrame = new THREE.Mesh(
+        new THREE.BoxGeometry(4.4, 3.1, 0.25),
+        makeStdMat(0x1f1833, 0.6, 0.2)
+      );
+      windowFrame.position.set(-4.6, 3.6, -5.95);
+      arcadeRoomGroup.add(windowFrame);
+
+      var windowSkyMat = new THREE.MeshBasicMaterial({ color: 0x7dd8ff });
+      var windowSkyPane = new THREE.Mesh(new THREE.PlaneGeometry(3.9, 2.6), windowSkyMat);
+      windowSkyPane.position.set(-4.6, 3.6, -5.81);
+      arcadeRoomGroup.add(windowSkyPane);
+
+      var shutterGroup = new THREE.Group();
+      shutterGroup.position.set(-4.6, 5.1, -5.77);
+      var shutterMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(3.92, 2.62, 0.06),
+        makeStdMat(0x232038, 0.55, 0.35)
+      );
+      shutterGroup.add(shutterMesh);
+      var moonMat = makeStdMat(0xffd43b, 0.3, 0.2, { emissive: 0xffb703, emissiveIntensity: 0.85 });
+      var moonRing = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.11, 12, 24, Math.PI * 1.35), moonMat);
+      moonRing.position.set(0, -0.1, 0.07);
+      moonRing.rotation.z = 0.65;
+      shutterGroup.add(moonRing);
+      shutterGroup.scale.y = 0.01;
+      arcadeRoomGroup.add(shutterGroup);
+
+      // 店内の天井蛍光灯3本（段階が進むごとに1本ずつ消えていく）
+      var ceilingTubes = [];
+      for (var lt = 0; lt < 3; lt++) {
+        var tubeMat = makeStdMat(0xfff9eb, 0.2, 0.1, { emissive: 0xffe9b8, emissiveIntensity: 1.1 });
+        var tubeMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 3.4, 12), tubeMat);
+        tubeMesh.rotation.z = Math.PI * 0.5;
+        tubeMesh.position.set(-3.2 + lt * 3.2, 6.2, -3.6);
+        arcadeRoomGroup.add(tubeMesh);
+        ceilingTubes.push({ mesh: tubeMesh, mat: tubeMat });
+      }
+
+      // 非常灯グリーンランプ（閉店消灯時に光る・文字なし）
+      var exitLampMat = makeStdMat(0x1f5c3a, 0.4, 0.1, { emissive: 0x2ee585, emissiveIntensity: 0.18 });
+      var exitLampBox = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.34, 0.12), exitLampMat);
+      exitLampBox.position.set(4.5, 4.9, -5.92);
+      arcadeRoomGroup.add(exitLampBox);
+
+      // クレーンゲーム筐体本体
+      var cabinetGroup = new THREE.Group();
+      worldGroup.add(cabinetGroup);
+
+      var basePedestal = new THREE.Mesh(
+        new THREE.BoxGeometry(5.6, 1.35, 4.1),
+        makeStdMat(0xe63e6d, 0.42, 0.18)
+      );
+      basePedestal.position.set(0, -0.70, 0);
+      basePedestal.receiveShadow = true;
+      cabinetGroup.add(basePedestal);
+
+      var feltFloor = new THREE.Mesh(
+        new THREE.BoxGeometry(5.25, 0.14, 3.75),
+        makeStdMat(0xf5dec9, 0.90, 0.02)
+      );
+      feltFloor.position.set(0, -0.06, 0);
+      feltFloor.receiveShadow = true;
+      cabinetGroup.add(feltFloor);
+
+      var centerMatMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.52, 1.52, 0.016, 36),
+        makeStdMat(0xf4b8ce, 0.88, 0.0)
+      );
+      centerMatMesh.position.set(0.1, 0.012, 0.08);
+      centerMatMesh.receiveShadow = true;
+      cabinetGroup.add(centerMatMesh);
+
+      // 筐体の4本フレーム柱と上部キャノピー
+      var frameMat = makeStdMat(0xeb4270, 0.35, 0.24);
+      var pillarCoords = [
+        [-2.58, -1.82], [2.58, -1.82],
+        [-2.58,  1.82], [2.58,  1.82]
+      ];
+      for (var pc = 0; pc < pillarCoords.length; pc++) {
+        var pillar = new THREE.Mesh(new THREE.BoxGeometry(0.17, 4.15, 0.17), frameMat);
+        pillar.position.set(pillarCoords[pc][0], 2.05, pillarCoords[pc][1]);
+        pillar.castShadow = true;
+        cabinetGroup.add(pillar);
+      }
+
+      var topCanopy = new THREE.Mesh(
+        new THREE.BoxGeometry(5.65, 0.36, 4.05),
+        makeStdMat(0xd93261, 0.38, 0.20)
+      );
+      topCanopy.position.set(0, 4.22, 0);
+      cabinetGroup.add(topCanopy);
+
+      // 客側のコントロールパネル（ジョイスティック＆降下ボタン3Dメッシュ）
+      var controlDeck = new THREE.Mesh(
+        new THREE.BoxGeometry(2.2, 0.22, 0.55),
+        makeStdMat(0xffb703, 0.38, 0.25)
+      );
+      controlDeck.position.set(0.35, 1.52, -2.06);
+      cabinetGroup.add(controlDeck);
+
+      var joyStickShaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.035, 0.035, 0.26, 10),
+        makeStdMat(0xd8e2ec, 0.2, 0.85)
+      );
+      joyStickShaft.position.set(-0.25, 1.72, -2.06);
+      cabinetGroup.add(joyStickShaft);
+
+      var joyStickBall = new THREE.Mesh(
+        new THREE.SphereGeometry(0.095, 12, 10),
+        makeStdMat(0xff2a5f, 0.25, 0.2)
+      );
+      joyStickBall.position.set(-0.25, 1.86, -2.06);
+      cabinetGroup.add(joyStickBall);
+
+      var arcadeDropBtn = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.12, 0.14, 0.08, 16),
+        makeStdMat(0x06d6a0, 0.3, 0.2)
+      );
+      arcadeDropBtn.position.set(0.35, 1.66, -2.06);
+      cabinetGroup.add(arcadeDropBtn);
+
+      // 透明ガラスパネル（PBR Physical Material）
+      var glassMat = new THREE.MeshPhysicalMaterial({
+        color: 0xd8f3ff,
+        roughness: 0.06,
+        metalness: 0.06,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05,
+        reflectivity: 0.85,
+        transparent: true,
+        opacity: 0.10
+      });
+      var backGlass = new THREE.Mesh(new THREE.BoxGeometry(5.05, 4.0, 0.04), glassMat);
+      backGlass.position.set(0, 2.02, -1.82);
+      cabinetGroup.add(backGlass);
+
+      var leftGlass = new THREE.Mesh(new THREE.BoxGeometry(0.04, 4.0, 3.55), glassMat);
+      leftGlass.position.set(-2.58, 2.02, 0);
+      cabinetGroup.add(leftGlass);
+
+      var rightGlass = new THREE.Mesh(new THREE.BoxGeometry(0.04, 4.0, 3.55), glassMat);
+      rightGlass.position.set(2.58, 2.02, 0);
+      cabinetGroup.add(rightGlass);
+
+      // 筐体内ガーランド豆電球12灯（閉店クライマックスで温かく点灯！）
+      var garlandBulbs = [];
+      for (var gb = 0; gb < 12; gb++) {
+        var bMat = makeStdMat(0xffd97d, 0.3, 0.1, { emissive: 0xff9f1c, emissiveIntensity: 0.12 });
+        var bulb = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 10), bMat);
+        var gx = -2.25 + (gb / 11) * 4.5;
+        var sag = Math.sin((gb / 11) * Math.PI) * 0.22;
+        bulb.position.set(gx, 3.85 - sag, -1.65);
+        cabinetGroup.add(bulb);
+        garlandBulbs.push(bMat);
+      }
+
+      // 取り出し口シュート＆バウンスクッション（左手前）
+      var chuteGroup = new THREE.Group();
+      chuteGroup.position.set(-1.88, 0.0, 1.32);
+      var chuteRim = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, 0.36, 0.78),
+        makeStdMat(0x2ec4b6, 0.42, 0.18)
+      );
+      chuteRim.position.y = 0.18;
+      chuteRim.castShadow = true;
+      chuteRim.receiveShadow = true;
+      chuteGroup.add(chuteRim);
+
+      var chutePad = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.34, 0.38, 0.16, 20),
+        makeStdMat(0xffd166, 0.80, 0.04)
+      );
+      chutePad.position.y = 0.37;
+      chuteGroup.add(chutePad);
+      cabinetGroup.add(chuteGroup);
+
+      // 4隅のふかふかクッション陰（鮮やかなキャンディカラー）
+      var shelterMeshes = [];
+      var shelterColors = [0xff7aa8, 0x4adbc0, 0xffca4b, 0xa882ff];
+      for (var shIdx = 0; shIdx < SHELTER_POSITIONS.length; shIdx++) {
+        var sp = SHELTER_POSITIONS[shIdx];
+        var shGroup = new THREE.Group();
+        shGroup.position.set(sp.x, 0.0, sp.z);
+
+        var pillow = new THREE.Mesh(
+          new THREE.SphereGeometry(0.46, 18, 14),
+          makeStdMat(shelterColors[shIdx], 0.80, 0.04)
+        );
+        pillow.scale.set(1.22, 0.58, 0.92);
+        pillow.position.y = 0.20;
+        pillow.castShadow = true;
+        pillow.receiveShadow = true;
+        shGroup.add(pillow);
+
+        var buttonDot = new THREE.Mesh(
+          new THREE.SphereGeometry(0.08, 10, 10),
+          makeStdMat(0xfff5e4, 0.6, 0.05)
+        );
+        buttonDot.position.set(0, 0.38, 0);
+        shGroup.add(buttonDot);
+
+        cabinetGroup.add(shGroup);
+        shelterMeshes.push(shGroup);
+      }
+
+      // =========================================================================
+      // 8. 蓄積②「逃げ切った景品仲間そのもの」安全お祝いひな壇（左奥〜左側3段15席+）
+      // =========================================================================
+      var buddyBleacherGroup = new THREE.Group();
+      buddyBleacherGroup.position.set(-2.22, 0.02, -0.25);
+      cabinetGroup.add(buddyBleacherGroup);
+
+      var tierColors = [0xd6457a, 0xbf3467, 0xa62655];
+      for (var tier = 0; tier < 3; tier++) {
+        var stepMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.42, 0.22 + tier * 0.24, 2.35),
+          makeStdMat(tierColors[tier], 0.72, 0.08)
+        );
+        stepMesh.position.set(-0.08 * tier, (0.22 + tier * 0.24) * 0.5, 0);
+        stepMesh.castShadow = true;
+        stepMesh.receiveShadow = true;
+        buddyBleacherGroup.add(stepMesh);
+
+        for (var seat = 0; seat < 5; seat++) {
+          var seatPad = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.13, 0.14, 0.04, 14),
+            makeStdMat(0xffd166, 0.75, 0.10)
+          );
+          seatPad.position.set(-0.08 * tier, 0.23 + tier * 0.24, -0.92 + seat * 0.46);
+          buddyBleacherGroup.add(seatPad);
+        }
+      }
+
+      var escapedBuddyMeshes = [];
+
+      function addEscapedBuddyMesh(archetypeId) {
+        var idx = escapedBuddyMeshes.length;
+        var tierIdx = Math.floor(idx / 5) % 4;
+        var rowIdx = idx % 5;
+        var extraRowOffset = idx >= 15 ? 0.16 : 0.0;
+        var buddy = createPlushieMesh(archetypeId, 0.52, false);
+        buddy.position.set(
+          -0.08 * Math.min(2, tierIdx) + extraRowOffset,
+          0.24 + Math.min(2, tierIdx) * 0.24 + (idx >= 15 ? 0.26 : 0),
+          -0.92 + rowIdx * 0.46
+        );
+        buddy.rotation.y = Math.PI * 0.46;
+        buddy.userData.baseY = buddy.position.y;
+        buddy.userData.phase = idx * 0.7;
+        buddy.userData.spawnPop = 1.0;
+        buddyBleacherGroup.add(buddy);
+        escapedBuddyMeshes.push(buddy);
+      }
+
+      // =========================================================================
+      // 9. 蓄積①「客が入れたコインの山」透明コイン受け＆30枚リムライン（右脇）
+      // =========================================================================
+      var coinTowerGroup = new THREE.Group();
+      coinTowerGroup.position.set(2.96, 0.0, -0.15);
+      cabinetGroup.add(coinTowerGroup);
+
+      var coinTrayBase = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.56, 0.62, 0.18, 24),
+        makeStdMat(0x3f335c, 0.38, 0.42)
+      );
+      coinTrayBase.position.y = 0.09;
+      coinTrayBase.castShadow = true;
+      coinTowerGroup.add(coinTrayBase);
+
+      var coinTubeGlass = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.50, 0.50, 2.25, 24, 1, true),
+        new THREE.MeshPhysicalMaterial({
+          color: 0xe6f7ff,
+          roughness: 0.08,
+          metalness: 0.06,
+          clearcoat: 1.0,
+          transparent: true,
+          opacity: 0.22,
+          side: THREE.DoubleSide
+        })
+      );
+      coinTubeGlass.position.y = 1.28;
+      coinTowerGroup.add(coinTubeGlass);
+
+      var coinGoalRimMat = makeStdMat(0xffc300, 0.22, 0.88, {
+        emissive: 0xff9900,
+        emissiveIntensity: 0.55
+      });
+      var coinGoalRim = new THREE.Mesh(
+        new THREE.TorusGeometry(0.51, 0.048, 12, 28),
+        coinGoalRimMat
+      );
+      coinGoalRim.rotation.x = Math.PI * 0.5;
+      coinGoalRim.position.y = 2.08;
+      coinTowerGroup.add(coinGoalRim);
+
+      var coinSlideChute = new THREE.Mesh(
+        new THREE.BoxGeometry(1.45, 0.08, 0.26),
+        makeStdMat(0xd49b35, 0.28, 0.78)
+      );
+      coinSlideChute.position.set(-0.72, 2.38, -0.78);
+      coinSlideChute.rotation.z = -0.26;
+      coinSlideChute.rotation.y = -0.45;
+      coinTowerGroup.add(coinSlideChute);
+
+      var coinSharedGeo = new THREE.CylinderGeometry(0.20, 0.20, 0.058, 20);
+      var coinSharedRimGeo = new THREE.TorusGeometry(0.19, 0.018, 8, 20);
+      var coinSharedMat = makeStdMat(0xffc425, 0.18, 0.90, {
+        emissive: 0x704800,
+        emissiveIntensity: 0.25
+      });
+
+      var coinPileMeshes = [];
+
+      function spawnCoinMesh(delayIndex) {
+        var idx = coinPileMeshes.length;
+        var col = idx % 3;
+        var layer = Math.floor(idx / 3);
+        var angle = col * ((Math.PI * 2) / 3) + layer * 0.18;
+        var rad = 0.21;
+        var targetX = Math.cos(angle) * rad;
+        var targetZ = Math.sin(angle) * rad;
+        var targetY = 0.21 + layer * 0.062;
+
+        var cGroup = new THREE.Group();
+        var disc = new THREE.Mesh(coinSharedGeo, coinSharedMat);
+        disc.castShadow = true;
+        cGroup.add(disc);
+        var rim = new THREE.Mesh(coinSharedRimGeo, coinSharedMat);
+        rim.rotation.x = Math.PI * 0.5;
+        cGroup.add(rim);
+
+        cGroup.position.set(-0.95, 2.75 + delayIndex * 0.28, -0.95);
+        cGroup.rotation.set(0.5, angle, 0.4);
+        cGroup.userData = {
+          targetX: targetX,
+          targetY: targetY,
+          targetZ: targetZ,
+          dropProgress: -delayIndex * 0.22,
+          settled: false
+        };
+        coinTowerGroup.add(cGroup);
+        coinPileMeshes.push(cGroup);
+      }
+
+      // 閉店後に現れる「次の開店（太陽ランプ）3Dスイッチ」（文字なし）
+      var reopenSwitchGroup = new THREE.Group();
+      reopenSwitchGroup.position.set(2.58, 2.85, 1.84);
+      reopenSwitchGroup.visible = false;
+      var switchPlate = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.32, 0.32, 0.10, 20),
+        makeStdMat(0xfff1c9, 0.4, 0.2)
+      );
+      switchPlate.rotation.x = Math.PI * 0.5;
+      reopenSwitchGroup.add(switchPlate);
+      var sunButtonMat = makeStdMat(0xffbe2e, 0.25, 0.3, { emissive: 0xff9e00, emissiveIntensity: 0.85 });
+      var sunSphere = new THREE.Mesh(new THREE.SphereGeometry(0.20, 16, 14), sunButtonMat);
+      sunSphere.position.z = 0.08;
+      reopenSwitchGroup.add(sunSphere);
+      for (var sr = 0; sr < 8; sr++) {
+        var rayCone = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.12, 8), sunButtonMat);
+        var ra = (sr / 8) * Math.PI * 2;
+        rayCone.position.set(Math.cos(ra) * 0.27, Math.sin(ra) * 0.27, 0.08);
+        rayCone.rotation.z = ra - Math.PI * 0.5;
+        reopenSwitchGroup.add(rayCone);
+      }
+      cabinetGroup.add(reopenSwitchGroup);
+
+      // =========================================================================
+      // 10. ガラス越しの3D客キャラクター（1人：床まで脚があり表情・連コイン動作が変化）
+      // =========================================================================
+      var customerGroup = new THREE.Group();
+      customerGroup.position.set(0.35, 0.85, -2.55);
+      worldGroup.add(customerGroup);
+
+      var pantsMat = makeStdMat(0x2b3a67, 0.8, 0.05);
+      for (var legSide = -1; legSide <= 1; legSide += 2) {
+        var legMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.20, 1.55, 14), pantsMat);
+        legMesh.position.set(legSide * 0.28, -1.35, 0);
+        customerGroup.add(legMesh);
+      }
+
+      var custTorso = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.56, 0.68, 1.55, 18),
+        makeStdMat(0x2980b9, 0.72, 0.06)
+      );
+      custTorso.position.y = 0.18;
+      custTorso.castShadow = true;
+      customerGroup.add(custTorso);
+
+      var custHeadGroup = new THREE.Group();
+      custHeadGroup.position.set(0, 1.48, 0.08);
+      customerGroup.add(custHeadGroup);
+
+      var skinMat = makeStdMat(0xf7c59f, 0.70, 0.02);
+      var custHead = new THREE.Mesh(new THREE.SphereGeometry(0.54, 22, 18), skinMat);
+      custHead.castShadow = true;
+      custHeadGroup.add(custHead);
+
+      var capCrown = new THREE.Mesh(
+        new THREE.SphereGeometry(0.56, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
+        makeStdMat(0xf77f00, 0.62, 0.06)
+      );
+      capCrown.position.y = 0.04;
+      custHeadGroup.add(capCrown);
+
+      var capBrim = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.52, 0.52, 0.06, 18, 1, false, -0.8, 1.6),
+        makeStdMat(0xd65a00, 0.62, 0.06)
+      );
+      capBrim.position.set(0, 0.28, 0.25);
+      capBrim.rotation.x = 0.18;
+      custHeadGroup.add(capBrim);
+
+      var custPupils = [];
+      var custBrows = [];
+      var custCheeks = [];
+      var custEyeDarkMat = makeStdMat(0x1b1526, 0.2, 0.1);
+      var custEyeWhiteMat = makeStdMat(0xffffff, 0.3, 0.0);
+      var custAngryCheekMat = makeStdMat(0xff476f, 0.5, 0.0, { emissive: 0xe6194b, emissiveIntensity: 0.16 });
+
+      for (var ce = -1; ce <= 1; ce += 2) {
+        var eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), custEyeWhiteMat);
+        eyeWhite.position.set(ce * 0.20, 0.06, 0.46);
+        custHeadGroup.add(eyeWhite);
+
+        var pupil = new THREE.Mesh(new THREE.SphereGeometry(0.062, 10, 10), custEyeDarkMat);
+        pupil.position.set(ce * 0.20, 0.06, 0.55);
+        custHeadGroup.add(pupil);
+        custPupils.push(pupil);
+
+        var brow = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.052, 0.06), makeStdMat(0x2d1e18, 0.7, 0.0));
+        brow.position.set(ce * 0.20, 0.22, 0.49);
+        custHeadGroup.add(brow);
+        custBrows.push(brow);
+
+        var cCheek = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), custAngryCheekMat);
+        cCheek.position.set(ce * 0.33, -0.10, 0.43);
+        cCheek.scale.setScalar(0.75);
+        custHeadGroup.add(cCheek);
+        custCheeks.push(cCheek);
+      }
+
+      var custMouth = new THREE.Mesh(
+        new THREE.TorusGeometry(0.11, 0.034, 8, 16, Math.PI),
+        makeStdMat(0x7a1f2b, 0.6, 0.0)
+      );
+      custMouth.position.set(0, -0.18, 0.50);
+      custMouth.rotation.z = Math.PI;
+      custHeadGroup.add(custMouth);
+
+      var custLeftHand = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 10), skinMat);
+      custLeftHand.position.set(-0.60, 1.02, 0.48);
+      customerGroup.add(custLeftHand);
+
+      var custRightHand = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 10), skinMat);
+      custRightHand.position.set(0.88, 1.08, 0.52);
+      customerGroup.add(custRightHand);
+
+      var sweatDrops = [];
+      var sweatMat = makeStdMat(0x64dfdf, 0.15, 0.1, { emissive: 0x38bdf8, emissiveIntensity: 0.38 });
+      for (var sw = 0; sw < 3; sw++) {
+        var drop = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 10), sweatMat);
+        drop.visible = false;
+        custHeadGroup.add(drop);
+        sweatDrops.push(drop);
+      }
+
+      // =========================================================================
+      // 11. 3本爪3D金属クレーンアーム＆床ターゲット影・スポット輪
+      // =========================================================================
+      var gantryRailZ = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055, 0.055, 5.1, 12),
+        makeStdMat(0xc5d0de, 0.20, 0.88)
+      );
+      gantryRailZ.rotation.z = Math.PI * 0.5;
+      gantryRailZ.position.set(0, 3.92, 0);
+      cabinetGroup.add(gantryRailZ);
+
+      var clawAssembly = new THREE.Group();
+      clawAssembly.position.set(0, 3.92, 0);
+      cabinetGroup.add(clawAssembly);
+
+      var carriageBox = new THREE.Mesh(
+        new THREE.BoxGeometry(0.52, 0.24, 0.52),
+        makeStdMat(0xffb703, 0.30, 0.48)
+      );
+      clawAssembly.add(carriageBox);
+
+      var statusBeaconMat = makeStdMat(0x22c55e, 0.2, 0.1, { emissive: 0x22c55e, emissiveIntensity: 0.9 });
+      var statusBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), statusBeaconMat);
+      statusBeacon.position.y = -0.15;
+      clawAssembly.add(statusBeacon);
+
+      var clawCable = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.026, 0.026, 1.0, 10),
+        makeStdMat(0x8895a7, 0.28, 0.88)
+      );
+      clawCable.position.y = -0.5;
+      clawAssembly.add(clawCable);
+
+      var clawHeadGroup = new THREE.Group();
+      clawHeadGroup.position.y = -1.0;
+      clawAssembly.add(clawHeadGroup);
+
+      var chromeMat = makeStdMat(0xd9e4f0, 0.15, 0.90);
+      var clawHub = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.22, 18), chromeMat);
+      clawHub.castShadow = true;
+      clawHeadGroup.add(clawHub);
+
+      var clawProngs = [];
+      var tipMat = makeStdMat(0xff4d79, 0.38, 0.22);
+      for (var pr = 0; pr < 3; pr++) {
+        var prongPivot = new THREE.Group();
+        var pa = (pr / 3) * Math.PI * 2;
+        prongPivot.rotation.y = pa;
+        prongPivot.position.y = -0.08;
+
+        var armGroup = new THREE.Group();
+        armGroup.position.x = 0.14;
+
+        var upperSeg = createCapsuleLimb(0.036, 0.34, chromeMat);
+        upperSeg.position.set(0.12, -0.15, 0);
+        upperSeg.rotation.z = 0.52;
+        armGroup.add(upperSeg);
+
+        var lowerSeg = createCapsuleLimb(0.034, 0.32, chromeMat);
+        lowerSeg.position.set(0.20, -0.44, 0);
+        lowerSeg.rotation.z = -0.35;
+        armGroup.add(lowerSeg);
+
+        var rubberTip = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 10), tipMat);
+        rubberTip.position.set(0.14, -0.60, 0);
+        armGroup.add(rubberTip);
+
+        prongPivot.add(armGroup);
+        clawHeadGroup.add(prongPivot);
+        clawProngs.push(armGroup);
+      }
+
+      var targetShadowGroup = new THREE.Group();
+      targetShadowGroup.position.set(0, 0.022, 0);
+      cabinetGroup.add(targetShadowGroup);
+
+      var shadowDiscMat = new THREE.MeshBasicMaterial({
+        color: 0x261438,
+        transparent: true,
+        opacity: 0.30,
+        depthWrite: false
+      });
+      var shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.78, 32), shadowDiscMat);
+      shadowDisc.rotation.x = -Math.PI * 0.5;
+      targetShadowGroup.add(shadowDisc);
+
+      var targetRingMat = new THREE.MeshBasicMaterial({
+        color: 0xff3b78,
+        transparent: true,
+        opacity: 0.80,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      var targetRing = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.82, 36), targetRingMat);
+      targetRing.rotation.x = -Math.PI * 0.5;
+      targetRing.position.y = 0.005;
+      targetShadowGroup.add(targetRing);
+
+      // =========================================================================
+      // 12. 主役景品・第2段階ダミー群れ12体・第3段階分身3体・エフェクト群
+      // =========================================================================
+      var heroAnchorGroup = new THREE.Group();
+      cabinetGroup.add(heroAnchorGroup);
+
+      var heroMesh = createPlushieMesh(0, 1.0, false);
+      heroAnchorGroup.add(heroMesh);
+
+      var heroGuideRingMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.68,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      var heroGuideRing = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.56, 32), heroGuideRingMat);
+      heroGuideRing.rotation.x = -Math.PI * 0.5;
+      heroGuideRing.position.y = 0.03;
+      heroAnchorGroup.add(heroGuideRing);
+
+      var introDotsGroup = new THREE.Group();
+      for (var idot = 0; idot < 5; idot++) {
+        var dotMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(0.058, 10, 10),
+          new THREE.MeshBasicMaterial({ color: 0xffbe2e, transparent: true, opacity: 0.85 - idot * 0.11 })
+        );
+        var frac = (idot + 1) / 6;
+        dotMesh.position.set(-1.65 * frac, 0.08 + Math.sin(frac * Math.PI) * 0.12, -0.95 * frac);
+        introDotsGroup.add(dotMesh);
+      }
+      cabinetGroup.add(introDotsGroup);
+
+      var feverAuraGroup = new THREE.Group();
+      feverAuraGroup.visible = false;
+      for (var fa = 0; fa < 3; fa++) {
+        var orb = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.095, 0),
+          makeStdMat(0x48bfe3, 0.2, 0.3, { emissive: 0x56cfe1, emissiveIntensity: 0.95 })
+        );
+        feverAuraGroup.add(orb);
+      }
+      heroAnchorGroup.add(feverAuraGroup);
+
+      var rescueTapRingMat = new THREE.MeshBasicMaterial({
+        color: 0xffd166,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide
+      });
+      var rescueTapRing = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.68, 32), rescueTapRingMat);
+      rescueTapRing.visible = false;
+      heroAnchorGroup.add(rescueTapRing);
+
+      // 第2段階〜：4グループ×3体＝計12体のダミー景品の群れ
+      var clusterGroups3D = [];
+      for (var cg = 0; cg < DEFAULT_CLUSTERS.length; cg++) {
+        var cDef = DEFAULT_CLUSTERS[cg];
+        var cHolder = new THREE.Group();
+        cHolder.position.set(cDef.x, 0.0, cDef.z);
+        cHolder.visible = false;
+
+        var inviteRingMat = new THREE.MeshBasicMaterial({
+          color: ARCHETYPES[cDef.colorId].bodyHex,
+          transparent: true,
+          opacity: 0.0,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        var inviteRing = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.84, 32), inviteRingMat);
+        inviteRing.rotation.x = -Math.PI * 0.5;
+        inviteRing.position.y = 0.02;
+        cHolder.add(inviteRing);
+
+        var members = [];
+        for (var m = 0; m < SPEC_CONSTANTS.PLUSHIES_PER_CLUSTER; m++) {
+          var ma = (m / SPEC_CONSTANTS.PLUSHIES_PER_CLUSTER) * Math.PI * 2 + 0.35;
+          var dummyPlush = createPlushieMesh(cDef.colorId, 0.80, false);
+          var bx = Math.cos(ma) * 0.38;
+          var bz = Math.sin(ma) * 0.34;
+          dummyPlush.position.set(bx, 0, bz);
+          dummyPlush.rotation.y = -ma + Math.PI * 0.5;
+          dummyPlush.userData.baseX = bx;
+          dummyPlush.userData.baseZ = bz;
+          dummyPlush.userData.angle = ma;
+          cHolder.add(dummyPlush);
+          members.push(dummyPlush);
+        }
+
+        cabinetGroup.add(cHolder);
+        clusterGroups3D.push({
+          def: cDef,
+          group: cHolder,
+          members: members,
+          inviteRing: inviteRing,
+          inviteRingMat: inviteRingMat
+        });
+      }
+
+      var decoyMeshes3D = [];
+      function clearDecoyMeshes() {
+        for (var i = 0; i < decoyMeshes3D.length; i++) {
+          cabinetGroup.remove(decoyMeshes3D[i]);
+        }
+        decoyMeshes3D.length = 0;
+      }
+
+      function spawnDecoyTrio(centerX, centerZ, archetypeId) {
+        clearDecoyMeshes();
+        for (var d = 0; d < SPEC_CONSTANTS.DECOY_CLONES_COUNT; d++) {
+          var cloneMesh = createPlushieMesh(archetypeId, 0.94, true);
+          var ang = (d / SPEC_CONSTANTS.DECOY_CLONES_COUNT) * Math.PI * 2 + 0.3;
+          var rx = Math.max(-2.05, Math.min(2.05, centerX + Math.cos(ang) * 0.48));
+          var rz = Math.max(-1.25, Math.min(1.30, centerZ + Math.sin(ang) * 0.42));
+          cloneMesh.position.set(rx, 0.02, rz);
+          if (d === 0) {
+            cloneMesh.rotation.z = 0.35;
+            cloneMesh.userData.leftArm.rotation.z = 2.4;
+            cloneMesh.userData.rightArm.rotation.z = -2.4;
+          } else if (d === 1) {
+            cloneMesh.rotation.x = -0.28;
+            cloneMesh.rotation.y = 0.6;
+          } else {
+            cloneMesh.rotation.z = -0.45;
+            cloneMesh.rotation.y = -0.5;
+          }
+          cloneMesh.userData.poseIndex = d;
+          cabinetGroup.add(cloneMesh);
+          decoyMeshes3D.push(cloneMesh);
+        }
+      }
+
+      var activeParticles = [];
+      var starGeo = new THREE.OctahedronGeometry(0.11, 0);
+      var puffGeo = new THREE.SphereGeometry(0.16, 10, 10);
+
+      function spawnBurst3D(x, y, z, count, isSmokePoof) {
+        var palette = [0xffd166, 0xff5c9e, 0x2ec4a6, 0xffffff];
+        for (var i = 0; i < count; i++) {
+          var isPuff = isSmokePoof && (i % 2 === 0);
+          var mat = makeStdMat(
+            isPuff ? 0xfff8ff : palette[i % palette.length],
+            0.4,
+            0.1,
+            {
+              transparent: true,
+              opacity: 0.92,
+              emissive: isPuff ? 0xe9d5ff : palette[i % palette.length],
+              emissiveIntensity: 0.45
+            }
+          );
+          var mesh = new THREE.Mesh(isPuff ? puffGeo : starGeo, mat);
+          mesh.position.set(x, y, z);
+          var theta = (i / count) * Math.PI * 2 + rng() * 0.4;
+          var spd = 1.2 + rng() * 2.1;
+          mesh.userData = {
+            vx: Math.cos(theta) * spd,
+            vy: 1.4 + rng() * 2.2,
+            vz: Math.sin(theta) * spd,
+            life: 0,
+            maxLife: 0.55 + rng() * 0.35,
+            isPuff: isPuff
+          };
+          cabinetGroup.add(mesh);
+          activeParticles.push(mesh);
+        }
+      }
+
+      // =========================================================================
+      // 13. ゲーム進行・連鎖状態管理オブジェクト
+      // =========================================================================
+      var gameState = {
+        stage: 1,
+        escapedCount: 0,
+        coinCount: 0,
+        alreadyClosedOnce: false,
+        heroColorId: 0,
+        heroX: 0.0,
+        heroZ: 0.25,
+        heroY: 0.0,
+        targetHeroX: 0.0,
+        targetHeroZ: 0.25,
+        heroStatus: 'FREE_IDLE',
+        instantDecoyReady: false,
+        decoyDeployedThisRound: false,
+        lastEscapeLeadTimeSec: 0.02,
+        wasInsideDanger: true,
+        hasPlayerMovedYet: false,
+
+        clawPhase: 'HUNTING',
+        clawX: 0.0,
+        clawZ: 0.25,
+        clawTargetX: 0.0,
+        clawTargetZ: 0.25,
+        clawExtension: 0.0,
+        clawGrip: 0.0,
+        clawTrackingState: 'LOCKED',
+        huntDuration: 3.3,
+        huntRemaining: 3.3,
+        phaseTimer: 0.0,
+        warnSoundTimer: 0.0,
+        grabbedDecoyMesh: null,
+
+        customerState: 'CUSTOMER_AIMING',
+        customerMoodTimer: 0.0,
+
+        lastTerminalStateId: 'NONE',
+        allowedActions: ['DRAG_HERO'],
+
+        orbitYaw: 0.0,
+        orbitPitch: 0.44,
+        camZoomOffset: 0.0
+      };
+
+      function rebuildHeroArchetype(newColorId) {
+        gameState.heroColorId = newColorId % ARCHETYPES.length;
+        heroAnchorGroup.remove(heroMesh);
+        heroMesh = createPlushieMesh(gameState.heroColorId, 1.0, false);
+        heroAnchorGroup.add(heroMesh);
+      }
+
+      function getHuntDurationForStage(stage) {
+        if (stage === 1) return gameState.hasPlayerMovedYet ? 2.65 : 3.35;
+        if (stage === 2) return 2.30;
+        if (stage === 3) return 1.78;
+        return 2.60;
+      }
+
+      function startNextHuntingRound(cycleArchetype) {
+        clearDecoyMeshes();
+        gameState.grabbedDecoyMesh = null;
+        if (cycleArchetype) {
+          rebuildHeroArchetype((gameState.heroColorId + 1) % ARCHETYPES.length);
+        }
+        if (gameState.stage === 4) {
+          gameState.clawPhase = 'CLOSED_IDLE';
+          gameState.heroStatus = 'PARTY_CELEBRATION';
+          gameState.allowedActions = ['DRAG_HERO_PARTY', 'TAP_REOPEN_SWITCH'];
+          return;
+        }
+        gameState.clawPhase = 'HUNTING';
+        gameState.huntDuration = getHuntDurationForStage(gameState.stage);
+        gameState.huntRemaining = gameState.huntDuration;
+        gameState.phaseTimer = 0.0;
+        gameState.clawExtension = 0.0;
+        gameState.clawGrip = 0.0;
+        gameState.decoyDeployedThisRound = false;
+        gameState.clawTrackingState = 'LOCKED';
+        gameState.clawTargetX = gameState.heroX;
+        gameState.clawTargetZ = gameState.heroZ;
+        gameState.wasInsideDanger = true;
+        gameState.lastEscapeLeadTimeSec = 0.02;
+
+        var decoysAvail = (gameState.stage >= 3) || gameState.instantDecoyReady;
+        feverAuraGroup.visible = decoysAvail;
+        rescueTapRing.visible = false;
+        gameState.allowedActions = decoysAvail ? ['DRAG_HERO', 'TAP_SPAWN_DECOY'] : ['DRAG_HERO'];
+        gameState.customerState = 'CUSTOMER_AIMING';
+      }
+
+      function reopenArcadeMorning() {
+        SoundEngine.playPopRelease();
+        gameState.stage = 1;
+        gameState.escapedCount = 0;
+        gameState.coinCount = 0;
+        gameState.alreadyClosedOnce = false;
+        gameState.instantDecoyReady = false;
+        for (var i = 0; i < escapedBuddyMeshes.length; i++) {
+          buddyBleacherGroup.remove(escapedBuddyMeshes[i]);
+        }
+        escapedBuddyMeshes.length = 0;
+        for (var c = 0; c < coinPileMeshes.length; c++) {
+          coinTowerGroup.remove(coinPileMeshes[c]);
+        }
+        coinPileMeshes.length = 0;
+        reopenSwitchGroup.visible = false;
+        customerGroup.position.set(0.35, 0.85, -2.55);
+        custHeadGroup.rotation.x = 0;
+        gameState.heroX = 0.0;
+        gameState.heroZ = 0.25;
+        gameState.targetHeroX = 0.0;
+        gameState.targetHeroZ = 0.25;
+        rebuildHeroArchetype(0);
+        startNextHuntingRound(false);
+      }
+
+      // =========================================================================
+      // 14. タップ＆ドラッグ入力処理（床レイキャスト・分身タップ・救済タップ・3D視点回転）
+      // =========================================================================
+      var raycaster = new THREE.Raycaster();
+      var pointerNDC = new THREE.Vector2();
+      var floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      var rayHitPoint = new THREE.Vector3();
+
+      var pointerState = {
+        active: false,
+        pointerId: null,
+        mode: 'NONE',
+        downTimeMs: 0,
+        startScreenX: 0,
+        startScreenY: 0,
+        lastScreenX: 0,
+        lastScreenY: 0,
+        movedPx: 0
+      };
+
+      function updatePointerNDC(clientX, clientY) {
+        var rect = canvas.getBoundingClientRect();
+        pointerNDC.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+        pointerNDC.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+      }
+
+      function getFloorIntersection(clientX, clientY) {
+        updatePointerNDC(clientX, clientY);
+        raycaster.setFromCamera(pointerNDC, camera);
+        var hit = raycaster.ray.intersectPlane(floorPlane, rayHitPoint);
+        return hit ? { x: rayHitPoint.x, z: rayHitPoint.z } : null;
+      }
+
+      function recordHeroMoveInput(newX, newZ) {
+        gameState.targetHeroX = Math.max(-2.12, Math.min(2.12, newX));
+        gameState.targetHeroZ = Math.max(-1.32, Math.min(1.36, newZ));
+        if (!gameState.hasPlayerMovedYet) {
+          gameState.hasPlayerMovedYet = true;
+          introDotsGroup.visible = false;
+        }
+        if (gameState.clawPhase === 'HUNTING') {
+          var d = Math.hypot(gameState.targetHeroX - gameState.clawTargetX, gameState.targetHeroZ - gameState.clawTargetZ);
+          var inMatch = false;
+          if (gameState.stage >= 2) {
+            var mc = DEFAULT_CLUSTERS[gameState.heroColorId];
+            if (mc && Math.hypot(gameState.targetHeroX - mc.x, gameState.targetHeroZ - mc.z) <= 0.92) {
+              inMatch = true;
+            }
+          }
+          var eff = d + (inMatch ? 0.62 : 0);
+          if (eff >= 0.82 && gameState.wasInsideDanger) {
+            gameState.lastEscapeLeadTimeSec = Math.max(0.11, gameState.huntRemaining);
+            gameState.wasInsideDanger = false;
+          } else if (eff < 0.82) {
+            gameState.wasInsideDanger = true;
+            gameState.lastEscapeLeadTimeSec = Math.min(0.05, gameState.huntRemaining);
+          }
+        }
+      }
+
+      function triggerDecoyAction() {
+        var decoysAvail = (gameState.stage >= 3) || gameState.instantDecoyReady;
+        if (!decoysAvail || gameState.clawPhase !== 'HUNTING' || gameState.decoyDeployedThisRound) {
+          return false;
+        }
+        gameState.decoyDeployedThisRound = true;
+        gameState.instantDecoyReady = false;
+        gameState.clawTrackingState = 'DECOY_BAITED';
+        gameState.lastEscapeLeadTimeSec = Math.max(0.18, gameState.huntRemaining);
+        spawnDecoyTrio(gameState.clawTargetX, gameState.clawTargetZ, gameState.heroColorId);
+        var stepDir = gameState.heroX <= 0 ? 0.72 : -0.72;
+        recordHeroMoveInput(gameState.heroX + stepDir, gameState.heroZ + 0.25);
+        SoundEngine.playDecoySpawn();
+        return true;
+      }
+
+      function triggerCapturedReleaseTap() {
+        if (gameState.heroStatus !== 'CAPTURED_SUSPENDED') return false;
+        SoundEngine.playPopRelease();
+        heroMesh.userData.normalEyesGroup.visible = true;
+        heroMesh.userData.swirlEyesGroup.visible = false;
+        heroAnchorGroup.position.set(-1.55, 0.45, 1.05);
+        gameState.heroX = -1.15;
+        gameState.heroZ = 0.85;
+        gameState.targetHeroX = -1.15;
+        gameState.targetHeroZ = 0.85;
+        gameState.heroStatus = 'FREE_IDLE';
+        rescueTapRing.visible = false;
+        spawnBurst3D(-1.55, 0.55, 1.05, 8, false);
+        startNextHuntingRound(true);
+        return true;
+      }
+
+      canvas.addEventListener('pointerdown', function (ev) {
+        SoundEngine.unlock();
+        if (pointerState.active) return;
+
+        pointerState.active = true;
+        pointerState.pointerId = ev.pointerId;
+        pointerState.downTimeMs = performance.now();
+        pointerState.startScreenX = ev.clientX;
+        pointerState.startScreenY = ev.clientY;
+        pointerState.lastScreenX = ev.clientX;
+        pointerState.lastScreenY = ev.clientY;
+        pointerState.movedPx = 0;
+
+        try {
+          canvas.setPointerCapture(ev.pointerId);
+        } catch (e) {}
+
+        updatePointerNDC(ev.clientX, ev.clientY);
+        raycaster.setFromCamera(pointerNDC, camera);
+
+        if (reopenSwitchGroup.visible) {
+          var swHits = raycaster.intersectObjects(reopenSwitchGroup.children, true);
+          if (swHits.length > 0) {
+            pointerState.mode = 'TAP_SWITCH';
+            return;
+          }
+        }
+
+        if (gameState.heroStatus === 'CAPTURED_SUSPENDED') {
+          pointerState.mode = 'CAPTURED_TAP_WAIT';
+          return;
+        }
+
+        var floorHit = getFloorIntersection(ev.clientX, ev.clientY);
+        var insideCabinetFloor = floorHit &&
+          Math.abs(floorHit.x) <= 2.48 &&
+          floorHit.z >= -1.72 &&
+          floorHit.z <= 1.78;
+
+        if (insideCabinetFloor) {
+          pointerState.mode = 'DRAG_HERO';
+          var distToHero = Math.hypot(floorHit.x - gameState.heroX, floorHit.z - gameState.heroZ);
+          if (distToHero > 0.35) {
+            recordHeroMoveInput(floorHit.x, floorHit.z);
+          }
+        } else {
+          pointerState.mode = 'ORBIT_CAMERA';
+        }
+      });
+
+      canvas.addEventListener('pointermove', function (ev) {
+        if (!pointerState.active || ev.pointerId !== pointerState.pointerId) return;
+        var dx = ev.clientX - pointerState.lastScreenX;
+        var dy = ev.clientY - pointerState.lastScreenY;
+        pointerState.movedPx += Math.hypot(dx, dy);
+        pointerState.lastScreenX = ev.clientX;
+        pointerState.lastScreenY = ev.clientY;
+
+        if (pointerState.mode === 'DRAG_HERO' && gameState.heroStatus !== 'CAPTURED_SUSPENDED') {
+          var floorHit = getFloorIntersection(ev.clientX, ev.clientY);
+          if (floorHit) {
+            recordHeroMoveInput(floorHit.x, floorHit.z);
+          }
+        } else if (pointerState.mode === 'ORBIT_CAMERA') {
+          gameState.orbitYaw = Math.max(-0.62, Math.min(0.62, gameState.orbitYaw - dx * 0.0055));
+          gameState.orbitPitch = Math.max(0.22, Math.min(0.74, gameState.orbitPitch + dy * 0.0045));
+        }
+      });
+
+      function finishPointer(ev) {
+        if (!pointerState.active || ev.pointerId !== pointerState.pointerId) return;
+        var elapsed = performance.now() - pointerState.downTimeMs;
+        var wasTap = pointerState.movedPx < 18 && elapsed < 360;
+
+        if (pointerState.mode === 'TAP_SWITCH' && wasTap) {
+          reopenArcadeMorning();
+        } else if (gameState.heroStatus === 'CAPTURED_SUSPENDED') {
+          if (pointerState.movedPx < 36) {
+            triggerCapturedReleaseTap();
+          }
+        } else if (wasTap && pointerState.mode === 'DRAG_HERO') {
+          var spawned = triggerDecoyAction();
+          if (!spawned) {
+            var hit = getFloorIntersection(ev.clientX, ev.clientY);
+            if (hit) {
+              recordHeroMoveInput(hit.x, hit.z);
+              SoundEngine.playHop();
+            }
+          }
+        }
+
+        pointerState.active = false;
+        pointerState.pointerId = null;
+        pointerState.mode = 'NONE';
+      }
+
+      canvas.addEventListener('pointerup', finishPointer);
+      canvas.addEventListener('pointercancel', finishPointer);
+
+      // =========================================================================
+      // 15. 状態伝播（連鎖）とラウンド解決の適用
+      // =========================================================================
+      var prevCamouflageClusterId = -1;
+
+      function applyOutcomeTo3DWorld(outcome) {
+        gameState.lastTerminalStateId = outcome.stateId;
+        gameState.allowedActions = outcome.allowedActions.slice();
+        gameState.customerState = outcome.customerState;
+        gameState.customerMoodTimer = 1.6;
+
+        if (outcome.stateId === 'STATE_CAPTURED_BY_CLAW') {
+          gameState.heroStatus = 'CAPTURED_SUSPENDED';
+          gameState.clawPhase = 'CAPTURED_HOLD';
+          gameState.phaseTimer = 0.0;
+          heroMesh.userData.normalEyesGroup.visible = false;
+          heroMesh.userData.swirlEyesGroup.visible = true;
+          feverAuraGroup.visible = false;
+          rescueTapRing.visible = true;
+          SoundEngine.playCaptured();
+          return;
+        }
+
+        gameState.escapedCount = outcome.nextEscapedCount;
+        gameState.coinCount = outcome.nextCoinCount;
+        gameState.stage = outcome.nextStage;
+        gameState.heroStatus = outcome.heroStatus;
+
+        if (outcome.baseResolutionId === 'STATE_THRILL_BAIT_ESCAPE') {
+          gameState.instantDecoyReady = true;
+        }
+
+        for (var b = 0; b < outcome.buddiesAdded; b++) {
+          addEscapedBuddyMesh(gameState.heroColorId);
+        }
+        SoundEngine.playBuddyCheer();
+
+        if (outcome.coinsAdded > 0) {
+          for (var c = 0; c < outcome.coinsAdded; c++) {
+            spawnCoinMesh(c);
+          }
+          SoundEngine.playCoinStack(outcome.coinsAdded);
+        }
+
+        if (outcome.decoySmokeBurst && decoyMeshes3D.length > 0) {
+          gameState.grabbedDecoyMesh = decoyMeshes3D[0];
+          SoundEngine.playDecoyPoof();
+        } else if (outcome.nearMissSparks) {
+          spawnBurst3D(gameState.clawX, 0.38, gameState.clawZ, 10, false);
+        }
+
+        if (outcome.stateId === 'STATE_CLOSING_LIGHTS_OUT') {
+          gameState.alreadyClosedOnce = true;
+          reopenSwitchGroup.visible = true;
+          spawnBurst3D(0.0, 1.4, 0.0, 22, false);
+          SoundEngine.playLightsOutFanfare();
+        }
+
+        gameState.clawPhase = 'RISING';
+        gameState.phaseTimer = 0.0;
+      }
+
+      // =========================================================================
+      // 16. 毎フレーム3D物理・アニメーション・照明段階・透視カメラ更新
+      // =========================================================================
+      var clock = new THREE.Clock();
+      var elapsedTotal = 0;
+      var hopSoundCooldown = 0;
+
+      function updateLightingAndStageVisuals(dt) {
+        var st = gameState.stage;
+        for (var i = 0; i < clusterGroups3D.length; i++) {
+          var cg = clusterGroups3D[i];
+          var shouldShow = (st >= 2);
+          if (shouldShow && !cg.group.visible) {
+            cg.group.visible = true;
+            cg.group.scale.setScalar(0.05);
+          }
+          if (cg.group.visible) {
+            var targetScale = shouldShow ? 1.0 : 0.01;
+            var curS = cg.group.scale.x + (targetScale - cg.group.scale.x) * Math.min(1, dt * 7);
+            cg.group.scale.setScalar(curS);
+            if (!shouldShow && curS < 0.03) cg.group.visible = false;
+          }
+        }
+
+        var targetBg = new THREE.Color(
+          st === 1 ? 0x261d42 : (st === 2 ? 0x2a1938 : (st === 3 ? 0x161126 : 0x0c0917))
+        );
+        scene.background.lerp(targetBg, Math.min(1, dt * 2.6));
+        scene.fog.color.copy(scene.background);
+
+        var targetSky = new THREE.Color(
+          st === 1 ? 0x7dd8ff : (st === 2 ? 0xff8c5a : (st === 3 ? 0x23244d : 0x0f1024))
+        );
+        windowSkyMat.color.lerp(targetSky, Math.min(1, dt * 2.6));
+
+        var targetMainInt = st === 1 ? 0.92 : (st === 2 ? 0.62 : (st === 3 ? 0.22 : 0.04));
+        var targetHemiInt = st === 1 ? 0.46 : (st === 2 ? 0.34 : (st === 3 ? 0.20 : 0.12));
+        var targetSpotInt = st === 1 ? 0.95 : (st === 2 ? 1.08 : (st === 3 ? 1.35 : 0.36));
+        var targetGarland = st === 4 ? 1.25 : 0.0;
+
+        shopMainLight.intensity += (targetMainInt - shopMainLight.intensity) * Math.min(1, dt * 3.2);
+        hemiLight.intensity += (targetHemiInt - hemiLight.intensity) * Math.min(1, dt * 3.2);
+        cabinetSpot.intensity += (targetSpotInt - cabinetSpot.intensity) * Math.min(1, dt * 3.2);
+        garlandWarmLight.intensity += (targetGarland - garlandWarmLight.intensity) * Math.min(1, dt * 3.5);
+
+        for (var t = 0; t < ceilingTubes.length; t++) {
+          var tubeOn = (st === 1) || (st === 2 && t < 2) || (st === 3 && t === 1);
+          var tEm = tubeOn ? 1.10 : 0.03;
+          ceilingTubes[t].mat.emissiveIntensity += (tEm - ceilingTubes[t].mat.emissiveIntensity) * Math.min(1, dt * 5);
+        }
+
+        var targetShutter = st === 4 ? 1.0 : 0.01;
+        shutterGroup.scale.y += (targetShutter - shutterGroup.scale.y) * Math.min(1, dt * 3.5);
+        shutterGroup.position.y = 5.1 - shutterGroup.scale.y * 1.5;
+
+        exitLampMat.emissiveIntensity = st === 4 ? 0.95 : 0.18;
+        for (var gb = 0; gb < garlandBulbs.length; gb++) {
+          var pulse = st === 4 ? (0.95 + Math.sin(elapsedTotal * 4.5 + gb) * 0.25) : 0.10;
+          garlandBulbs[gb].emissiveIntensity += (pulse - garlandBulbs[gb].emissiveIntensity) * Math.min(1, dt * 5);
+        }
+      }
+
+      function updateHeroAndClusters(dt) {
+        hopSoundCooldown = Math.max(0, hopSoundCooldown - dt);
+
+        if (gameState.heroStatus === 'CAPTURED_SUSPENDED') {
+          var clawTipY = 3.92 - (0.55 + gameState.clawExtension * 2.28) - 0.68;
+          heroAnchorGroup.position.set(gameState.clawX, clawTipY, gameState.clawZ);
+          heroMesh.rotation.z = Math.sin(elapsedTotal * 15) * 0.24;
+          heroMesh.rotation.y = Math.sin(elapsedTotal * 8) * 0.35;
+          heroMesh.userData.leftArm.rotation.z = 1.1 + Math.sin(elapsedTotal * 22) * 0.65;
+          heroMesh.userData.rightArm.rotation.z = -1.1 - Math.sin(elapsedTotal * 22) * 0.65;
+          heroMesh.userData.leftFoot.position.y = 0.06 + Math.abs(Math.sin(elapsedTotal * 20)) * 0.07;
+          heroMesh.userData.rightFoot.position.y = 0.06 + Math.abs(Math.cos(elapsedTotal * 20)) * 0.07;
+
+          rescueTapRing.lookAt(camera.position);
+          var rScale = 1.0 + Math.sin(elapsedTotal * 9) * 0.22;
+          rescueTapRing.scale.setScalar(rScale);
+          heroGuideRing.visible = false;
+          return;
+        }
+
+        heroGuideRing.visible = true;
+        var speed = (gameState.heroStatus === 'FREE_BOOSTED' ? 11.5 : 8.8);
+        var dx = gameState.targetHeroX - gameState.heroX;
+        var dz = gameState.targetHeroZ - gameState.heroZ;
+        var distMove = Math.hypot(dx, dz);
+
+        gameState.heroX += dx * Math.min(1, dt * speed);
+        gameState.heroZ += dz * Math.min(1, dt * speed);
+
+        var hopHeight = 0;
+        if (distMove > 0.05) {
+          hopHeight = Math.abs(Math.sin(elapsedTotal * 16)) * Math.min(0.24, distMove * 0.35);
+          var moveAngle = Math.atan2(dx, dz);
+          var angleDiff = moveAngle - heroMesh.rotation.y;
+          while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+          while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+          heroMesh.rotation.y += angleDiff * Math.min(1, dt * 12);
+          heroMesh.rotation.z = Math.sin(elapsedTotal * 18) * 0.16;
+          if (hopSoundCooldown <= 0 && distMove > 0.28) {
+            SoundEngine.playHop();
+            hopSoundCooldown = 0.22;
+          }
+        } else if (gameState.heroStatus === 'PARTY_CELEBRATION') {
+          hopHeight = Math.abs(Math.sin(elapsedTotal * 7.5)) * 0.34;
+          heroMesh.rotation.y += dt * 2.2;
+          heroMesh.rotation.z = Math.sin(elapsedTotal * 7.5) * 0.14;
+        } else {
+          hopHeight = Math.sin(elapsedTotal * 3.5) * 0.025;
+          heroMesh.rotation.z *= 0.88;
+        }
+
+        heroAnchorGroup.position.set(gameState.heroX, Math.max(0, hopHeight), gameState.heroZ);
+        heroGuideRing.scale.setScalar(1.0 + Math.sin(elapsedTotal * 5) * 0.08);
+
+        for (var s = 0; s < shelterMeshes.length; s++) {
+          var sp = SHELTER_POSITIONS[s];
+          var dSh = Math.hypot(gameState.heroX - sp.x, gameState.heroZ - sp.z);
+          var squash = dSh < 0.82 ? 0.84 : 1.0;
+          shelterMeshes[s].scale.y += (squash - shelterMeshes[s].scale.y) * Math.min(1, dt * 10);
+        }
+
+        var activeCamoId = -1;
+        if (gameState.stage >= 2) {
+          for (var c = 0; c < clusterGroups3D.length; c++) {
+            var cg = clusterGroups3D[c];
+            var isSameColor = (cg.def.colorId === gameState.heroColorId);
+            var dCl = Math.hypot(gameState.heroX - cg.def.x, gameState.heroZ - cg.def.z);
+
+            if (isSameColor) {
+              cg.inviteRingMat.opacity = 0.36 + Math.sin(elapsedTotal * 6) * 0.18;
+              if (dCl <= 0.92) {
+                activeCamoId = cg.def.id;
+              }
+            } else {
+              cg.inviteRingMat.opacity = 0.0;
+            }
+
+            for (var m = 0; m < cg.members.length; m++) {
+              var mem = cg.members[m];
+              var ang = mem.userData.angle;
+              var spread = (isSameColor && dCl <= 0.95) ? 1.38 : 1.0;
+              var tx = Math.cos(ang) * 0.38 * spread;
+              var tz = Math.sin(ang) * 0.34 * spread;
+              mem.position.x += (tx - mem.position.x) * Math.min(1, dt * 9);
+              mem.position.z += (tz - mem.position.z) * Math.min(1, dt * 9);
+              if (isSameColor) {
+                var waveSpeed = dCl <= 0.95 ? 18 : 6.5;
+                mem.rotation.z = Math.sin(elapsedTotal * waveSpeed + m) * 0.14;
+                mem.userData.leftArm.rotation.z = 1.6 + Math.sin(elapsedTotal * 10 + m) * 0.4;
+                mem.userData.rightArm.rotation.z = -1.6 - Math.sin(elapsedTotal * 10 + m) * 0.4;
+              } else {
+                mem.rotation.z = Math.sin(elapsedTotal * 2.5 + m) * 0.04;
+              }
+            }
+          }
+        }
+
+        if (activeCamoId !== -1 && prevCamouflageClusterId !== activeCamoId) {
+          SoundEngine.playCamouflage();
+        }
+        prevCamouflageClusterId = activeCamoId;
+
+        if (gameState.clawPhase === 'HUNTING' && !gameState.decoyDeployedThisRound) {
+          gameState.clawTrackingState = (activeCamoId !== -1) ? 'CONFUSED_DRIFT' : 'LOCKED';
+        }
+
+        var showAura = (gameState.stage >= 3 || gameState.instantDecoyReady) && gameState.clawPhase === 'HUNTING' && !gameState.decoyDeployedThisRound;
+        feverAuraGroup.visible = showAura;
+        if (showAura) {
+          for (var fa = 0; fa < feverAuraGroup.children.length; fa++) {
+            var orb = feverAuraGroup.children[fa];
+            var oa = elapsedTotal * 4.5 + (fa / 3) * Math.PI * 2;
+            orb.position.set(Math.cos(oa) * 0.56, 0.48 + Math.sin(elapsedTotal * 6 + fa) * 0.08, Math.sin(oa) * 0.56);
+            orb.rotation.y += dt * 4;
+          }
+        }
+      }
+
+      function updateClawCycle(dt) {
+        if (gameState.clawPhase === 'CLOSED_IDLE') {
+          gameState.clawExtension += (0.0 - gameState.clawExtension) * Math.min(1, dt * 4);
+          gameState.clawGrip += (0.35 - gameState.clawGrip) * Math.min(1, dt * 4);
+          targetShadowGroup.visible = false;
+          statusBeaconMat.color.setHex(0x64748b);
+          statusBeaconMat.emissive.setHex(0x334155);
+        } else if (gameState.clawPhase === 'HUNTING') {
+          targetShadowGroup.visible = true;
+          gameState.huntRemaining = Math.max(0, gameState.huntRemaining - dt);
+
+          var lockThreshold = gameState.stage === 3 ? 0.62 : (gameState.stage === 2 ? 0.85 : 1.05);
+          if (gameState.clawTrackingState === 'CONFUSED_DRIFT') {
+            var driftX = Math.sin(elapsedTotal * 3.8) * 1.15;
+            var driftZ = Math.cos(elapsedTotal * 2.9) * 0.85;
+            gameState.clawTargetX += (driftX - gameState.clawTargetX) * Math.min(1, dt * 2.4);
+            gameState.clawTargetZ += (driftZ - gameState.clawTargetZ) * Math.min(1, dt * 2.4);
+          } else if (gameState.clawTrackingState === 'DECOY_BAITED' && decoyMeshes3D.length > 0) {
+            var dm = decoyMeshes3D[0];
+            gameState.clawTargetX += (dm.position.x - gameState.clawTargetX) * Math.min(1, dt * 7.5);
+            gameState.clawTargetZ += (dm.position.z - gameState.clawTargetZ) * Math.min(1, dt * 7.5);
+          } else if (gameState.huntRemaining > lockThreshold) {
+            var trackRate = gameState.stage === 3 ? 5.2 : (gameState.stage === 2 ? 3.5 : 2.3);
+            gameState.clawTargetX += (gameState.heroX - gameState.clawTargetX) * Math.min(1, dt * trackRate);
+            gameState.clawTargetZ += (gameState.heroZ - gameState.clawTargetZ) * Math.min(1, dt * trackRate);
+
+            var curD = Math.hypot(gameState.heroX - gameState.clawTargetX, gameState.heroZ - gameState.clawTargetZ);
+            if (curD < 0.82) {
+              gameState.wasInsideDanger = true;
+              gameState.lastEscapeLeadTimeSec = Math.min(0.05, gameState.huntRemaining);
+            }
+          }
+
+          var moveSpeed = gameState.stage === 3 ? 7.5 : (gameState.stage === 2 ? 5.2 : 3.8);
+          gameState.clawX += (gameState.clawTargetX - gameState.clawX) * Math.min(1, dt * moveSpeed);
+          gameState.clawZ += (gameState.clawTargetZ - gameState.clawZ) * Math.min(1, dt * moveSpeed);
+
+          var isWarning = gameState.huntRemaining <= 0.68;
+          if (isWarning) {
+            statusBeaconMat.color.setHex(0xff2a5f);
+            statusBeaconMat.emissive.setHex(0xff2a5f);
+            targetRingMat.color.setHex(0xff2a5f);
+            gameState.warnSoundTimer -= dt;
+            if (gameState.warnSoundTimer <= 0) {
+              SoundEngine.playClawWarn();
+              gameState.warnSoundTimer = 0.14;
+            }
+          } else {
+            statusBeaconMat.color.setHex(0x22c55e);
+            statusBeaconMat.emissive.setHex(0x22c55e);
+            targetRingMat.color.setHex(0xff5c8a);
+          }
+
+          var prog = 1 - (gameState.huntRemaining / Math.max(0.1, gameState.huntDuration));
+          var ringScale = 1.15 - prog * 0.35;
+          targetRing.scale.setScalar(Math.max(0.7, ringScale));
+
+          if (gameState.huntRemaining <= 0) {
+            gameState.clawPhase = 'PLUNGING';
+            gameState.phaseTimer = 0;
+            SoundEngine.playClawPlunge();
+          }
+        } else if (gameState.clawPhase === 'PLUNGING') {
+          var plungeDur = gameState.stage === 3 ? 0.28 : 0.38;
+          gameState.phaseTimer += dt;
+          var p = Math.min(1, gameState.phaseTimer / plungeDur);
+          gameState.clawExtension = p;
+          gameState.clawGrip = p > 0.78 ? ((p - 0.78) / 0.22) : 0.0;
+
+          if (p >= 1) {
+            var liveInput = {
+              dragX: gameState.heroX,
+              dragZ: gameState.heroZ,
+              escapeLeadTimeSec: gameState.lastEscapeLeadTimeSec,
+              tappedDecoy: gameState.decoyDeployedThisRound
+            };
+            var liveSnapshot = {
+              stage: gameState.stage,
+              clawTargetX: gameState.clawX,
+              clawTargetZ: gameState.clawZ,
+              heroColorId: gameState.heroColorId,
+              clusters: DEFAULT_CLUSTERS,
+              decoysAvailable: true,
+              escapedCount: gameState.escapedCount,
+              coinCount: gameState.coinCount,
+              alreadyClosedOnce: gameState.alreadyClosedOnce
+            };
+            var outcome = evaluateRoundOutcome(liveInput, liveSnapshot);
+            applyOutcomeTo3DWorld(outcome);
+          }
+        } else if (gameState.clawPhase === 'CAPTURED_HOLD') {
+          gameState.phaseTimer += dt;
+          var lift = Math.max(0.22, 1.0 - Math.min(1, gameState.phaseTimer / 0.55) * 0.78);
+          gameState.clawExtension = lift;
+          gameState.clawGrip = 0.90;
+          targetShadowGroup.visible = false;
+          gameState.clawX += (-1.35 - gameState.clawX) * Math.min(1, dt * 2.2);
+          gameState.clawZ += (0.95 - gameState.clawZ) * Math.min(1, dt * 2.2);
+        } else if (gameState.clawPhase === 'RISING') {
+          gameState.phaseTimer += dt;
+          var riseDur = 0.55;
+          var rp = Math.min(1, gameState.phaseTimer / riseDur);
+          gameState.clawExtension = 1.0 - rp;
+          gameState.clawGrip = 0.92 - rp * 0.75;
+
+          if (gameState.grabbedDecoyMesh) {
+            var clawTipY2 = 3.92 - (0.55 + gameState.clawExtension * 2.28) - 0.65;
+            gameState.grabbedDecoyMesh.position.set(gameState.clawX, clawTipY2, gameState.clawZ);
+            if (rp >= 0.48) {
+              spawnBurst3D(gameState.clawX, clawTipY2, gameState.clawZ, 16, true);
+              clearDecoyMeshes();
+              gameState.grabbedDecoyMesh = null;
+            }
+          }
+
+          if (rp >= 1) {
+            clearDecoyMeshes();
+            startNextHuntingRound(false);
+          }
+        }
+
+        var rattleX = (gameState.clawPhase === 'HUNTING' && gameState.huntRemaining <= 0.68)
+          ? Math.sin(elapsedTotal * 55) * 0.035
+          : 0;
+        gantryRailZ.position.z = gameState.clawZ;
+        clawAssembly.position.set(gameState.clawX + rattleX, 3.92, gameState.clawZ);
+
+        var cableLen = 0.55 + gameState.clawExtension * 2.28;
+        clawCable.scale.y = cableLen;
+        clawCable.position.y = -0.12 - cableLen * 0.5;
+        clawHeadGroup.position.y = -0.12 - cableLen;
+
+        // 3本爪：待機・降下時は大きく開き（+0.36）、把持時にキュッと閉じる（-0.24）
+        var prongAngle = 0.36 - gameState.clawGrip * 0.60;
+        for (var pIdx = 0; pIdx < clawProngs.length; pIdx++) {
+          clawProngs[pIdx].rotation.z = prongAngle;
+        }
+
+        targetShadowGroup.position.set(gameState.clawX, 0.024, gameState.clawZ);
+      }
+
+      function updateCustomerAndAccumulations(dt) {
+        gameState.customerMoodTimer = Math.max(0, gameState.customerMoodTimer - dt);
+
+        var cState = gameState.customerState;
+        if (gameState.stage === 4 || cState === 'CUSTOMER_CLOSING_LEAVE') {
+          customerGroup.rotation.y += (Math.PI * 0.82 - customerGroup.rotation.y) * Math.min(1, dt * 2.4);
+          customerGroup.position.x += (-2.8 - customerGroup.position.x) * Math.min(1, dt * 0.65);
+          customerGroup.position.z += (-4.2 - customerGroup.position.z) * Math.min(1, dt * 0.65);
+          custHeadGroup.rotation.x = 0.28;
+          for (var sw0 = 0; sw0 < sweatDrops.length; sw0++) sweatDrops[sw0].visible = false;
+        } else {
+          customerGroup.rotation.y += (0 - customerGroup.rotation.y) * Math.min(1, dt * 4);
+          var leanZ = gameState.stage === 1 ? -2.55 : (gameState.stage === 2 ? -2.32 : -2.22);
+          customerGroup.position.z += (leanZ - customerGroup.position.z) * Math.min(1, dt * 3);
+
+          var lookTargetX = (gameState.clawX - 0.35) * 0.12;
+          for (var cp = 0; cp < custPupils.length; cp++) {
+            var basePX = (cp === 0 ? -0.20 : 0.20);
+            custPupils[cp].position.x = basePX + Math.max(-0.04, Math.min(0.04, lookTargetX));
+          }
+
+          if (cState === 'CUSTOMER_FRENZY_MULTICOIN' && gameState.customerMoodTimer > 0) {
+            customerGroup.position.y = 0.85 + Math.abs(Math.sin(elapsedTotal * 22)) * 0.22;
+            custBrows[0].rotation.z = -0.38;
+            custBrows[1].rotation.z = 0.38;
+            custCheeks[0].scale.setScalar(1.35);
+            custCheeks[1].scale.setScalar(1.35);
+            custMouth.rotation.z = 0;
+            custRightHand.position.set(1.25, 1.35 + Math.sin(elapsedTotal * 24) * 0.25, 0.72);
+            for (var sw1 = 0; sw1 < sweatDrops.length; sw1++) {
+              sweatDrops[sw1].visible = true;
+              sweatDrops[sw1].position.set(-0.55 + sw1 * 0.55, 0.35 - ((elapsedTotal * 1.8 + sw1 * 0.3) % 0.45), 0.45);
+            }
+          } else if (cState === 'CUSTOMER_CHEER_WIN') {
+            customerGroup.position.y = 0.85 + Math.abs(Math.sin(elapsedTotal * 10)) * 0.14;
+            custBrows[0].rotation.z = 0.18;
+            custBrows[1].rotation.z = -0.18;
+            custCheeks[0].scale.setScalar(0.85);
+            custCheeks[1].scale.setScalar(0.85);
+            custMouth.rotation.z = Math.PI;
+            custLeftHand.position.y = 1.48 + Math.sin(elapsedTotal * 12) * 0.12;
+            custRightHand.position.set(0.68, 1.48 + Math.cos(elapsedTotal * 12) * 0.12, 0.52);
+            for (var sw2 = 0; sw2 < sweatDrops.length; sw2++) sweatDrops[sw2].visible = false;
+          } else {
+            customerGroup.position.y = 0.85 + Math.sin(elapsedTotal * 3) * 0.03;
+            var determin = gameState.stage >= 2 ? 0.22 : 0.05;
+            custBrows[0].rotation.z = -determin;
+            custBrows[1].rotation.z = determin;
+            custCheeks[0].scale.setScalar(gameState.stage === 3 ? 1.05 : 0.75);
+            custCheeks[1].scale.setScalar(gameState.stage === 3 ? 1.05 : 0.75);
+            custMouth.rotation.z = Math.PI;
+            var joySpeed = gameState.stage === 3 ? 20 : 6;
+            var jiggle = Math.sin(elapsedTotal * joySpeed) * 0.08;
+            custLeftHand.position.set(-0.60 + jiggle, 1.02, 0.48);
+            joyStickBall.position.x = -0.25 + jiggle * 0.5;
+            custRightHand.position.set(0.88, 1.08, 0.52);
+            for (var sw3 = 0; sw3 < sweatDrops.length; sw3++) {
+              sweatDrops[sw3].visible = (gameState.stage === 3);
+              if (gameState.stage === 3) {
+                sweatDrops[sw3].position.set(-0.52 + sw3 * 0.52, 0.36 - ((elapsedTotal * 1.4 + sw3 * 0.3) % 0.4), 0.44);
+              }
+            }
+          }
+        }
+
+        for (var c = 0; c < coinPileMeshes.length; c++) {
+          var cm = coinPileMeshes[c];
+          if (!cm.userData.settled) {
+            cm.userData.dropProgress += dt * 2.6;
+            var cp2 = Math.max(0, Math.min(1, cm.userData.dropProgress));
+            if (cp2 > 0) {
+              cm.position.x = -0.95 + (cm.userData.targetX - (-0.95)) * cp2;
+              cm.position.z = -0.95 + (cm.userData.targetZ - (-0.95)) * cp2;
+              var arcY = Math.sin(cp2 * Math.PI) * 0.35;
+              cm.position.y = 2.55 + (cm.userData.targetY - 2.55) * cp2 + arcY;
+              cm.rotation.x *= (1 - cp2);
+              cm.rotation.z *= (1 - cp2);
+              if (cp2 >= 1) {
+                cm.position.set(cm.userData.targetX, cm.userData.targetY, cm.userData.targetZ);
+                cm.rotation.set(0, c * 0.4, 0);
+                cm.userData.settled = true;
+              }
+            }
+          }
+        }
+
+        for (var b = 0; b < escapedBuddyMeshes.length; b++) {
+          var bm = escapedBuddyMeshes[b];
+          var cheerAmp = gameState.stage === 4 ? 0.24 : 0.055;
+          var cheerFreq = gameState.stage === 4 ? 9.5 : 5.2;
+          bm.position.y = bm.userData.baseY + Math.abs(Math.sin(elapsedTotal * cheerFreq + bm.userData.phase)) * cheerAmp;
+          bm.rotation.z = Math.sin(elapsedTotal * 6 + bm.userData.phase) * 0.12;
+          bm.userData.leftArm.rotation.z = 1.8 + Math.sin(elapsedTotal * 9 + b) * 0.4;
+          bm.userData.rightArm.rotation.z = -1.8 - Math.sin(elapsedTotal * 9 + b) * 0.4;
+        }
+
+        if (reopenSwitchGroup.visible) {
+          reopenSwitchGroup.rotation.z = Math.sin(elapsedTotal * 3) * 0.18;
+          var swPulse = 1.0 + Math.sin(elapsedTotal * 6) * 0.10;
+          reopenSwitchGroup.scale.setScalar(swPulse);
+        }
+
+        for (var d = 0; d < decoyMeshes3D.length; d++) {
+          var dm2 = decoyMeshes3D[d];
+          if (dm2 !== gameState.grabbedDecoyMesh) {
+            dm2.position.y = 0.04 + Math.abs(Math.sin(elapsedTotal * 12 + d)) * 0.14;
+            dm2.rotation.y += dt * (d % 2 === 0 ? 3.2 : -3.2);
+          }
+        }
+
+        for (var p = activeParticles.length - 1; p >= 0; p--) {
+          var pt = activeParticles[p];
+          pt.userData.life += dt;
+          var tNorm = pt.userData.life / pt.userData.maxLife;
+          if (tNorm >= 1) {
+            cabinetGroup.remove(pt);
+            activeParticles.splice(p, 1);
+          } else {
+            pt.position.x += pt.userData.vx * dt;
+            pt.position.y += pt.userData.vy * dt;
+            pt.position.z += pt.userData.vz * dt;
+            pt.userData.vy -= 4.2 * dt;
+            var sVal = pt.userData.isPuff ? (1.0 + tNorm * 1.4) : (1.0 - tNorm * 0.7);
+            pt.scale.setScalar(Math.max(0.05, sVal));
+            pt.material.opacity = 0.92 * (1 - tNorm);
+            pt.rotation.x += dt * 5;
+            pt.rotation.y += dt * 6;
+          }
+        }
+      }
+
+      function updateDynamicPerspectiveCamera(dt) {
+        var radius = 7.45;
+        if (gameState.clawPhase === 'PLUNGING') {
+          radius = 6.75;
+        } else if (gameState.heroStatus === 'CAPTURED_SUSPENDED') {
+          radius = 6.55;
+        } else if (gameState.stage === 4) {
+          radius = 7.95;
+        }
+
+        var heroParallaxYaw = gameState.heroX * 0.095;
+        var partyAutoYaw = gameState.stage === 4 ? Math.sin(elapsedTotal * 0.55) * 0.16 : 0.0;
+        var totalYaw = gameState.orbitYaw + heroParallaxYaw + partyAutoYaw;
+        var totalPitch = gameState.orbitPitch - gameState.heroZ * 0.045;
+
+        var desCamX = Math.sin(totalYaw) * Math.cos(totalPitch) * radius;
+        var desCamY = 1.15 + Math.sin(totalPitch) * radius;
+        var desCamZ = Math.cos(totalYaw) * Math.cos(totalPitch) * radius;
+
+        camera.position.x += (desCamX - camera.position.x) * Math.min(1, dt * 4.8);
+        camera.position.y += (desCamY - camera.position.y) * Math.min(1, dt * 4.8);
+        camera.position.z += (desCamZ - camera.position.z) * Math.min(1, dt * 4.8);
+
+        var focusX = gameState.heroX * 0.34 + (gameState.clawPhase === 'CAPTURED_HOLD' ? -0.35 : 0.08);
+        var focusY = gameState.heroStatus === 'CAPTURED_SUSPENDED' ? 1.55 : 1.05;
+        var focusZ = gameState.heroZ * 0.24 - 0.18;
+        camera.lookAt(focusX, focusY, focusZ);
+      }
+
+      // =========================================================================
+      // 17. インタラクティブ実装の完了条件 検証用アサーション関数
+      // =========================================================================
+      window.__verifyInteractiveStates = function () {
+        var baseSnapshot = {
+          stage: 2,
+          clawTargetX: 0.0,
+          clawTargetZ: 0.0,
+          heroColorId: 0,
+          clusters: DEFAULT_CLUSTERS,
+          decoysAvailable: false,
+          escapedCount: 5,
+          coinCount: 10,
+          alreadyClosedOnce: false
+        };
+
+        var input1 = { dragX: 0.12, dragZ: -0.08, escapeLeadTimeSec: 0.04, tappedDecoy: false };
+        var res1 = evaluateRoundOutcome(input1, baseSnapshot);
+
+        var input2 = { dragX: -1.25, dragZ: -0.72, escapeLeadTimeSec: 0.45, tappedDecoy: false };
+        var res2 = evaluateRoundOutcome(input2, baseSnapshot);
+
+        var input3 = { dragX: 1.75, dragZ: 1.05, escapeLeadTimeSec: 1.65, tappedDecoy: false };
+        var res3 = evaluateRoundOutcome(input3, baseSnapshot);
+
+        var closingSnapshot = {
+          stage: 3,
+          clawTargetX: 0.0,
+          clawTargetZ: 0.0,
+          heroColorId: 1,
+          clusters: DEFAULT_CLUSTERS,
+          decoysAvailable: true,
+          escapedCount: 13,
+          coinCount: 28,
+          alreadyClosedOnce: false
+        };
+        var inputClosing = { dragX: 0.75, dragZ: 0.30, escapeLeadTimeSec: 0.35, tappedDecoy: true };
+        var resClosing = evaluateRoundOutcome(inputClosing, closingSnapshot);
+
+        var allDistinct = (
+          res1.stateId === 'STATE_CAPTURED_BY_CLAW' &&
+          res2.stateId === 'STATE_THRILL_BAIT_ESCAPE' &&
+          res3.stateId === 'STATE_SAFE_ESCAPE' &&
+          resClosing.stateId === 'STATE_CLOSING_LIGHTS_OUT'
+        );
+        var validFailureAndGoals = (
+          res1.goalAchieved === false &&
+          res1.clawHoldingHero === true &&
+          res1.coinsAdded === 0 &&
+          res1.allowedActions.length === 1 &&
+          res1.allowedActions[0] === 'TAP_WIGGLE_RELEASE' &&
+          res2.goalAchieved === true &&
+          res2.coinsAdded === 3 &&
+          res2.feverAuraVisible === true &&
+          res2.allowedActions.indexOf('TAP_SPAWN_DECOY') !== -1 &&
+          res3.goalAchieved === true &&
+          res3.coinsAdded === 1 &&
+          res3.feverAuraVisible === false &&
+          res3.allowedActions.length === 1 &&
+          res3.allowedActions[0] === 'DRAG_HERO'
+        );
+
+        var report = {
+          passed: Boolean(allDistinct && validFailureAndGoals),
+          cases: [
+            { input: input1, stateId: res1.stateId, outcome: res1 },
+            { input: input2, stateId: res2.stateId, outcome: res2 },
+            { input: input3, stateId: res3.stateId, outcome: res3 },
+            { input: inputClosing, stateId: resClosing.stateId, outcome: resClosing }
+          ]
+        };
+        if (!report.passed) {
+          throw new Error('Interactive state branching verification failed');
+        }
+        return report;
+      };
+
+      // =========================================================================
+      // 18. リサイズ処理とアニメーションループ起動
+      // =========================================================================
+      var animFrameId = null;
+
+      function handleResize() {
+        var w = window.innerWidth || 800;
+        var h = window.innerHeight || 600;
+        camera.aspect = w / Math.max(1, h);
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+
+      window.addEventListener('resize', handleResize);
+
+      function animate() {
+        animFrameId = requestAnimationFrame(animate);
+        var dt = Math.min(0.05, clock.getDelta());
+        elapsedTotal += dt;
+
+        SoundEngine.tickBgm(dt, gameState.stage);
+        updateHeroAndClusters(dt);
+        updateClawCycle(dt);
+        updateCustomerAndAccumulations(dt);
+        updateLightingAndStageVisuals(dt);
+        updateDynamicPerspectiveCamera(dt);
+
+        renderer.render(scene, camera);
+      }
+
+      window.onload = function () {
+        window.__INTERACTIVE_VERIFICATION_REPORT__ = window.__verifyInteractiveStates();
+        handleResize();
+        startNextHuntingRound(false);
+        if (animFrameId !== null) {
+          cancelAnimationFrame(animFrameId);
+        }
+        clock.start();
+        animate();
+      };
+
+      /*
+       * =========================================================================
+       * 【有効入力範囲内の3つの具体的入力値・発火条件式・到達状態ID・構造変化の対応関係】
+       * （基準スナップショット：stage = 2, clawTarget = (0, 0), heroColorId = 0,
+       *   同色群れ中心 = (-1.25, -0.72), decoysAvailable = false, escapedCount = 5, coinCount = 10）
+       *
+       * 1. 目標不成立状態（自動補正なし・捕獲失敗ロック）
+       *    - 具体的入力値：{ dragX: 0.12, dragZ: -0.08, escapeLeadTimeSec: 0.04, tappedDecoy: false }
+       *    - 発火条件式：!decoyIntercepted && (effectiveDist < 0.82 || leadSec < 0.10)
+       *      （実測 effectiveDist = 0.144 < 0.82, leadSec = 0.04 < 0.10）
+       *    - 到達状態ID：STATE_CAPTURED_BY_CLAW
+       *    - 発生する構造変化：自動回避補正を行わずアームの3本爪が閉じて主役3Dメッシュを空中把持拘束し、
+       *      主役の目が渦巻き目3Dメッシュ＋救済タップ波紋リングへ切り替わる。ひな壇の仲間追加 +0・3D金貨追加 +0、
+       *      客が歓喜状態 CUSTOMER_CHEER_WIN に遷移し、通常の床ドラッグが無効化されて次に実行可能な操作が
+       *      もがき救済タップ ['TAP_WIGGLE_RELEASE'] のみに制限される。
+       *
+       * 2. 目標成立状態②（同色群れ擬態／ギリギリ回避かく乱・連コイン急増）
+       *    - 具体的入力値：{ dragX: -1.25, dragZ: -0.72, escapeLeadTimeSec: 0.45, tappedDecoy: false }
+       *    - 発火条件式：decoyIntercepted || (effectiveDist >= 0.82 && leadSec >= 0.10 &&
+       *      (effectiveDist < 1.42 || leadSec < 0.72 || inMatchingCluster))
+       *      （同色群れ中心距離 0.000 <= 0.92 で inMatchingCluster = true, effectiveDist = 2.063 >= 0.82, leadSec = 0.45 < 0.72）
+       *    - 到達状態ID：STATE_THRILL_BAIT_ESCAPE
+       *    - 発生する構造変化：ひな壇に新規3D景品仲間メッシュ 1体、透明コイン受けに実在3D金貨メッシュ 3枚が生成・物理積層され、
+       *      爪先の空振りスパーク3Dメッシュ群と主役周囲の3Dフィーバー分身オーラリングが出現。客が激昂連コイン状態
+       *      CUSTOMER_FRENZY_MULTICOIN へ遷移し、次に実行可能な操作に特別分身タップ ['DRAG_HERO', 'TAP_SPAWN_DECOY'] が解放される。
+       *
+       * 3. 目標成立状態①（早めの遠方クッション退避・安全単発コイン）
+       *    - 具体的入力値：{ dragX: 1.75, dragZ: 1.05, escapeLeadTimeSec: 1.65, tappedDecoy: false }
+       *    - 発火条件式：!decoyIntercepted && !inMatchingCluster && effectiveDist >= 1.42 && leadSec >= 0.72
+       *      （inMatchingCluster = false, 実測 effectiveDist = 2.041 >= 1.42, leadSec = 1.65 >= 0.72）
+       *    - 到達状態ID：STATE_SAFE_ESCAPE
+       *    - 発生する構造変化：ひな壇に新規3D景品仲間メッシュ 1体と透明コイン受けに実在3D金貨メッシュ 1枚のみが生成・積層され
+       *      （スパーク群およびフィーバー分身オーラは非生成）、客が通常再挑戦状態 CUSTOMER_MILD_RETRY へ遷移し、
+       *      次に実行可能な操作は基本ドラッグ ['DRAG_HERO'] のみとなる。
+       * =========================================================================
+       */
+    })();
+  </script>
+</body>
+</html>
