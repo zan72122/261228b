@@ -1,0 +1,2998 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>🎂🍓🍫</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 25%, #fbe3ec 0%, #efc1d3 58%, #dba0b8 100%);
+    touch-action: none;
+    overscroll-behavior: none;
+    position: fixed;
+    inset: 0;
+  }
+
+  #app {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    touch-action: none;
+  }
+
+  #webgl-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+  }
+
+  #webgl-canvas.dragging-support {
+    cursor: grabbing;
+  }
+
+  /* Purely pictorial icon-only sound toggle (zero text, zero numbers) */
+  #sound-btn {
+    position: fixed;
+    top: max(16px, env(safe-area-inset-top, 16px));
+    right: max(16px, env(safe-area-inset-right, 16px));
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    border: 3px solid rgba(255, 255, 255, 0.92);
+    background: rgba(255, 138, 171, 0.86);
+    box-shadow: 0 6px 18px rgba(145, 58, 89, 0.24);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 20;
+    transition: transform 0.16s ease, background 0.2s ease;
+    touch-action: manipulation;
+  }
+
+  #sound-btn:active {
+    transform: scale(0.91);
+  }
+
+  #sound-btn.muted {
+    background: rgba(168, 148, 158, 0.82);
+  }
+
+  #sound-btn svg {
+    width: 28px;
+    height: 28px;
+    fill: none;
+    stroke: #ffffff;
+    stroke-width: 2.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+<div id="app">
+  <canvas id="webgl-canvas"></canvas>
+  <button id="sound-btn" type="button" aria-label="sound">
+    <svg id="icon-sound-on" viewBox="0 0 24 24">
+      <path d="M11 5L6 9H3v6h3l5 4V5z" fill="rgba(255,255,255,0.28)"/>
+      <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+      <path d="M18.8 5.8a9 9 0 0 1 0 12.4"/>
+    </svg>
+    <svg id="icon-sound-off" viewBox="0 0 24 24" style="display:none;">
+      <path d="M11 5L6 9H3v6h3l5 4V5z" fill="rgba(255,255,255,0.2)"/>
+      <line x1="16" y1="9" x2="22" y2="15"/>
+      <line x1="22" y1="9" x2="16" y2="15"/>
+    </svg>
+  </button>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =========================================================================
+     CORE CONSTANTS (100% Matching 核の指示文 Exact Numerical Specifications)
+     - 3-tier wedding cake (下段・中段・上段)
+     - 3 plates around table: Left Guest (1), Right Guest (1), Self Front (1)
+     - 18 supports total: 9 Strawberries + 9 Choco Sticks
+       * Left side:  6 supports (Bottom: 2 strawberry + 2 choco, Middle: 1 strawberry + 1 choco)
+       * Right side: 6 supports (Bottom: 2 strawberry + 2 choco, Middle: 1 strawberry + 1 choco)
+       * Front side: 6 supports (Bottom: 2 strawberry + 2 choco, Middle: 1 strawberry + 1 choco)
+     - 4 Stages:
+       * Stage 1 (穴が開く): totalPulled 1..2 && maxSideMissing <= 1
+       * Stage 2 (クリームが垂れる): (totalPulled 3..5 && maxSideMissing <= 2) || maxSideMissing === 2
+       * Stage 3 (上の段が傾く): totalPulled >= 6 || maxSideMissing in {3, 4}
+       * Stage 4 (ケーキが丸ごと滑り落ちる): pulledBySide[side] >= 5 || netTorque[side] >= SLIDE_TORQUE_LIMIT
+     ========================================================================= */
+  const TOTAL_SUPPORTS = 18;
+  const SIDE_KEYS = ['left', 'right', 'front'];
+  const SLIDE_TORQUE_LIMIT = 4.55;
+  const PULL_COMMIT_PX = 14;       // Forgiving pull distance; short tap also commits
+  const INWARD_CANCEL_DOT = -0.22; // Dragging inward cancels cleanly back to hole
+
+  const TERMINAL_STATES = {
+    PLAYING: 'STATE_PLAYING',
+    PULL_CANCEL_RETURN: 'STATE_PULL_CANCEL_RETURN',
+    LANDED_LEFT_GUEST: 'STATE_LANDED_LEFT_GUEST',
+    LANDED_RIGHT_GUEST: 'STATE_LANDED_RIGHT_GUEST',
+    BURIED_SELF_PLATE: 'STATE_BURIED_SELF_PLATE'
+  };
+
+  const SUPPORT_BLUEPRINTS = [
+    // LEFT SIDE (6 supports: 4 bottom, 2 middle -> faces Left Guest Plate at x = -3.25, z = +0.38)
+    { id: 'L_BOT_STRAW_0', side: 'left',  tier: 'bottom', kind: 'strawberry', angle: -1.70 },
+    { id: 'L_BOT_CHOCO_0', side: 'left',  tier: 'bottom', kind: 'choco',      angle: -1.42 },
+    { id: 'L_BOT_STRAW_1', side: 'left',  tier: 'bottom', kind: 'strawberry', angle: -1.14 },
+    { id: 'L_BOT_CHOCO_1', side: 'left',  tier: 'bottom', kind: 'choco',      angle: -0.86 },
+    { id: 'L_MID_STRAW_0', side: 'left',  tier: 'middle', kind: 'strawberry', angle: -1.46 },
+    { id: 'L_MID_CHOCO_0', side: 'left',  tier: 'middle', kind: 'choco',      angle: -1.06 },
+
+    // RIGHT SIDE (6 supports: 4 bottom, 2 middle -> faces Right Guest Plate at x = +3.25, z = +0.38)
+    { id: 'R_BOT_CHOCO_0', side: 'right', tier: 'bottom', kind: 'choco',      angle:  0.86 },
+    { id: 'R_BOT_STRAW_0', side: 'right', tier: 'bottom', kind: 'strawberry', angle:  1.14 },
+    { id: 'R_BOT_CHOCO_1', side: 'right', tier: 'bottom', kind: 'choco',      angle:  1.42 },
+    { id: 'R_BOT_STRAW_1', side: 'right', tier: 'bottom', kind: 'strawberry', angle:  1.70 },
+    { id: 'R_MID_CHOCO_0', side: 'right', tier: 'middle', kind: 'choco',      angle:  1.06 },
+    { id: 'R_MID_STRAW_0', side: 'right', tier: 'middle', kind: 'strawberry', angle:  1.46 },
+
+    // FRONT SIDE (6 supports: 4 bottom, 2 middle -> faces Player Self Plate at x = 0, z = +3.18)
+    { id: 'F_BOT_STRAW_0', side: 'front', tier: 'bottom', kind: 'strawberry', angle: -0.39 },
+    { id: 'F_BOT_CHOCO_0', side: 'front', tier: 'bottom', kind: 'choco',      angle: -0.13 },
+    { id: 'F_BOT_STRAW_1', side: 'front', tier: 'bottom', kind: 'strawberry', angle:  0.13 },
+    { id: 'F_BOT_CHOCO_1', side: 'front', tier: 'bottom', kind: 'choco',      angle:  0.39 },
+    { id: 'F_MID_CHOCO_0', side: 'front', tier: 'middle', kind: 'choco',      angle: -0.18 },
+    { id: 'F_MID_STRAW_0', side: 'front', tier: 'middle', kind: 'strawberry', angle:  0.18 }
+  ];
+
+  const PLATE_COORDS = {
+    left:  { x: -3.25, y: 0.06, z: 0.38 },
+    right: { x:  3.25, y: 0.06, z: 0.38 },
+    front: { x:  0.00, y: 0.06, z: 3.18 }
+  };
+
+  /* =========================================================================
+     PURE STATE ENGINE (Shared by Live 3D Gameplay & Deterministic Verifier)
+     Evaluates user input variables directly in conditional branching formulas
+     and executes >= 2-step cross-entity state propagation chains.
+     ========================================================================= */
+  function createInitialLogicalState() {
+    const supports = {};
+    SUPPORT_BLUEPRINTS.forEach((bp) => {
+      supports[bp.id] = {
+        id: bp.id,
+        side: bp.side,
+        tier: bp.tier,
+        kind: bp.kind,
+        angle: bp.angle,
+        extracted: false,
+        canPull: true
+      };
+    });
+
+    return {
+      stage: 0, // 0: untouched initial, 1: 穴が開く, 2: クリームが垂れる, 3: 上の段が傾く, 4: ケーキが丸ごと滑り落ちる
+      terminalStateId: TERMINAL_STATES.PLAYING,
+      totalPulled: 0,
+      strawberryCount: 0,
+      chocoCount: 0,
+      holeCount: 0,
+      creamDripCount: 0,
+      pulledBySide: { left: 0, right: 0, front: 0 },
+      sideCream: { left: 0, right: 0, front: 0 },
+      sideTorque: { left: 0, right: 0, front: 0 },
+      netTorque: { left: 0, right: 0, front: 0 },
+      leadingSide: null,
+      supports,
+      // Entity logical statuses updated via multi-step propagation
+      entities: {
+        cake: {
+          posture: 'UPRIGHT',        // 'UPRIGHT' | 'SLIGHT_JIGGLE' | 'OOZING_CREAM' | 'LEANING_CRITICAL' | 'SLID_OFF'
+          location: 'CENTER_STAND',  // 'CENTER_STAND' | 'LEFT_GUEST_PLATE' | 'RIGHT_GUEST_PLATE' | 'SELF_PLATE_CRASHED'
+          tiltX: 0,
+          tiltZ: 0,
+          upperSlipOffset: 0
+        },
+        topper: {
+          state: 'HAPPY_COUPLE'      // 'HAPPY_COUPLE' | 'GENTLE_SWAY' | 'PANIC_LEG_FLAIL' | 'TUMBLED_IN_CREAM' | 'CHEERING_ON_PLATE'
+        },
+        selfPlate: {
+          stashStatus: 'COLLECTING', // 'COLLECTING' | 'SAFE_HARVESTED' | 'BURIED_LOCKED'
+          collectedIds: [],
+          canTapTreats: false,
+          hasBuriedCreamMound: false,
+          hasGoldenStashAura: false
+        },
+        leftGuest: {
+          pose: 'IDLE_CHAT',         // 'IDLE_CHAT' | 'CURIOUS_PEEK' | 'ANTICIPATE_FORK_READY' | 'NERVOUS_WAVE' | 'CELEBRATE_FEAST' | 'CLAP_FOR_OTHER' | 'SHOCKED_STARE_AT_PLAYER'
+          plateHasWholeCake: false,
+          hasConfettiBurst: false
+        },
+        rightGuest: {
+          pose: 'IDLE_CHAT',
+          plateHasWholeCake: false,
+          hasRoseStarBurst: false
+        },
+        patissier: {
+          pose: 'PROUD_SMILE'        // 'PROUD_SMILE' | 'CURIOUS_TILT' | 'HANDS_ON_CHEEKS_GASP' | 'HAPPY_APPLAUSE' | 'SHOCKED_STARE_AT_PLAYER'
+        },
+        cakeWagon: {
+          readyBeacon: false
+        }
+      },
+      nextExecutableActions: ['PULL_SUPPORT', 'ORBIT_CAMERA']
+    };
+  }
+
+  function computeNetTorques(sideTorque) {
+    return {
+      left:  +(sideTorque.left  - 0.55 * sideTorque.right - 0.35 * sideTorque.front).toFixed(4),
+      right: +(sideTorque.right - 0.55 * sideTorque.left  - 0.35 * sideTorque.front).toFixed(4),
+      front: +(sideTorque.front - 0.45 * (sideTorque.left + sideTorque.right)).toFixed(4)
+    };
+  }
+
+  /**
+   * Evaluates concrete pointer input variables:
+   * input = { supportId, dragPx, outwardDot, isTap }
+   * Propagates Entity A (Support/Hole) -> Entity B (Cake/Cream/Tilt) -> Entity C (Guests/Topper/Plates/Wagon).
+   */
+  function applyPullInputToLogicalState(state, input) {
+    if (!input || !input.supportId || !state.supports[input.supportId]) {
+      return { committed: false, reason: 'NO_TARGET', state };
+    }
+
+    const sup = state.supports[input.supportId];
+    if (!sup.canPull || sup.extracted || state.terminalStateId === TERMINAL_STATES.LANDED_LEFT_GUEST ||
+        state.terminalStateId === TERMINAL_STATES.LANDED_RIGHT_GUEST ||
+        state.terminalStateId === TERMINAL_STATES.BURIED_SELF_PLATE) {
+      return { committed: false, reason: 'LOCKED', state };
+    }
+
+    const dragPx = Number(input.dragPx || 0);
+    const outwardDot = Number(input.outwardDot !== undefined ? input.outwardDot : 1.0);
+    const isForgivingTap = Boolean(input.isTap) && dragPx < PULL_COMMIT_PX && outwardDot >= INWARD_CANCEL_DOT;
+    const isValidOutwardPull = dragPx >= PULL_COMMIT_PX && outwardDot >= INWARD_CANCEL_DOT;
+
+    // Branch 0: Un-autocorrected canceled / inward push input returns support to socket
+    if (!isForgivingTap && !isValidOutwardPull) {
+      state.terminalStateId = TERMINAL_STATES.PULL_CANCEL_RETURN;
+      return { committed: false, reason: 'PULL_CANCELED_RETURNED', state };
+    }
+
+    // === STEP 1 (Entity A): Support extraction & Self Plate accumulation + Hole opening ===
+    sup.extracted = true;
+    sup.canPull = false;
+    state.totalPulled += 1;
+    state.holeCount += 1;
+    state.pulledBySide[sup.side] += 1;
+    state.entities.selfPlate.collectedIds.push(sup.id);
+
+    if (sup.kind === 'strawberry') {
+      state.strawberryCount += 1;
+    } else {
+      state.chocoCount += 1;
+    }
+
+    // === STEP 2 (Entity B): Cake structural torque, cream ooze accumulation & stage evaluation ===
+    const maxSideMissing = Math.max(
+      state.pulledBySide.left,
+      state.pulledBySide.right,
+      state.pulledBySide.front
+    );
+
+    // Cream extrusion triggers from Stage 2 onward; strawberry holes ooze thicker cream streams
+    const willEnterAtLeastStage2 = (state.totalPulled >= 3 || maxSideMissing >= 2);
+    if (willEnterAtLeastStage2) {
+      const addedDrips = (sup.kind === 'strawberry') ? 2 : 1;
+      state.creamDripCount += addedDrips;
+      state.sideCream[sup.side] = +(state.sideCream[sup.side] + (sup.kind === 'strawberry' ? 1.0 : 0.38)).toFixed(4);
+    }
+
+    // Torque delta depends on BOTH kind (choco pillar vs strawberry cushion) AND tier order (bottom vs middle)
+    const kindFactor = (sup.kind === 'choco') ? 1.22 : 0.88;
+    const tierFactor = (sup.tier === 'bottom') ? 1.25 : 0.75;
+    const creamSlipMultiplier = 1 + 0.06 * state.sideCream[sup.side];
+    const deltaTorque = kindFactor * tierFactor * creamSlipMultiplier;
+    state.sideTorque[sup.side] = +(state.sideTorque[sup.side] + deltaTorque).toFixed(4);
+
+    state.netTorque = computeNetTorques(state.sideTorque);
+
+    // Determine leading side by highest Collapse Readiness score
+    let bestSide = sup.side;
+    let bestScore = -Infinity;
+    SIDE_KEYS.forEach((sk) => {
+      const score = (state.pulledBySide[sk] / 5.0) * 0.55 + (state.netTorque[sk] / SLIDE_TORQUE_LIMIT) * 0.55;
+      if (score > bestScore) {
+        bestScore = score;
+        bestSide = sk;
+      }
+    });
+    state.leadingSide = bestSide;
+
+    // Physical 3D tilt angles derived from netTorque
+    const rawTiltX = (state.netTorque.right - state.netTorque.left) * 0.075;
+    const rawTiltZ = Math.max(0, state.netTorque.front) * 0.082;
+    state.entities.cake.tiltX = +Math.max(-0.42, Math.min(0.42, rawTiltX)).toFixed(4);
+    state.entities.cake.tiltZ = +Math.max(-0.08, Math.min(0.42, rawTiltZ)).toFixed(4);
+
+    // Check Stage 4 collapse condition per 核の指示文:
+    // "いずれかの側の欠損が 5本以上に達するか、片側への傾き限界を超えた状態"
+    let collapsedSide = null;
+    const candidateOrder = [sup.side, ...SIDE_KEYS.filter((k) => k !== sup.side)];
+    for (const sk of candidateOrder) {
+      if (state.pulledBySide[sk] >= 5 || state.netTorque[sk] >= SLIDE_TORQUE_LIMIT) {
+        collapsedSide = sk;
+        break;
+      }
+    }
+
+    if (collapsedSide) {
+      state.stage = 4;
+      state.leadingSide = collapsedSide;
+    } else if (state.totalPulled >= 6 || maxSideMissing >= 3) {
+      state.stage = 3;
+      state.terminalStateId = TERMINAL_STATES.PLAYING;
+    } else if (state.totalPulled >= 3 || maxSideMissing >= 2) {
+      state.stage = 2;
+      state.terminalStateId = TERMINAL_STATES.PLAYING;
+    } else {
+      state.stage = 1;
+      state.terminalStateId = TERMINAL_STATES.PLAYING;
+    }
+
+    // === STEP 3 (Entity C): Cross-entity propagation to Cake, Topper, Guests, Plates & Wagon ===
+    if (state.stage === 1) {
+      state.entities.cake.posture = 'SLIGHT_JIGGLE';
+      state.entities.topper.state = 'HAPPY_COUPLE';
+      state.entities.leftGuest.pose = 'IDLE_CHAT';
+      state.entities.rightGuest.pose = 'IDLE_CHAT';
+      state.entities.patissier.pose = 'PROUD_SMILE';
+      state.nextExecutableActions = ['PULL_SUPPORT', 'ORBIT_CAMERA'];
+    } else if (state.stage === 2) {
+      state.entities.cake.posture = 'OOZING_CREAM';
+      state.entities.topper.state = 'GENTLE_SWAY';
+      state.entities.leftGuest.pose = 'CURIOUS_PEEK';
+      state.entities.rightGuest.pose = 'CURIOUS_PEEK';
+      state.entities.patissier.pose = 'CURIOUS_TILT';
+      state.nextExecutableActions = ['PULL_SUPPORT', 'ORBIT_CAMERA'];
+    } else if (state.stage === 3) {
+      state.entities.cake.posture = 'LEANING_CRITICAL';
+      state.entities.cake.upperSlipOffset = +(0.12 + 0.05 * maxSideMissing).toFixed(3);
+      state.entities.topper.state = 'PANIC_LEG_FLAIL';
+      state.entities.patissier.pose = 'HANDS_ON_CHEEKS_GASP';
+
+      if (state.leadingSide === 'left') {
+        state.entities.leftGuest.pose = 'ANTICIPATE_FORK_READY';
+        state.entities.rightGuest.pose = 'NERVOUS_WAVE';
+      } else if (state.leadingSide === 'right') {
+        state.entities.rightGuest.pose = 'ANTICIPATE_FORK_READY';
+        state.entities.leftGuest.pose = 'NERVOUS_WAVE';
+      } else {
+        state.entities.leftGuest.pose = 'NERVOUS_WAVE';
+        state.entities.rightGuest.pose = 'NERVOUS_WAVE';
+      }
+      state.nextExecutableActions = ['PULL_SUPPORT', 'ORBIT_CAMERA'];
+    } else if (state.stage === 4) {
+      // Lock all remaining supports on the cake
+      Object.values(state.supports).forEach((s) => {
+        s.canPull = false;
+      });
+      state.entities.cake.posture = 'SLID_OFF';
+      state.entities.cakeWagon.readyBeacon = true;
+
+      if (collapsedSide === 'left') {
+        // Terminal Goal State 1: Whole cake slides onto Left Guest's plate; player's stash stays safe!
+        state.terminalStateId = TERMINAL_STATES.LANDED_LEFT_GUEST;
+        state.entities.cake.location = 'LEFT_GUEST_PLATE';
+        state.entities.topper.state = 'CHEERING_ON_PLATE';
+        state.entities.leftGuest.plateHasWholeCake = true;
+        state.entities.leftGuest.hasConfettiBurst = true;
+        state.entities.leftGuest.pose = 'CELEBRATE_FEAST';
+        state.entities.rightGuest.pose = 'CLAP_FOR_OTHER';
+        state.entities.patissier.pose = 'HAPPY_APPLAUSE';
+        state.entities.selfPlate.stashStatus = 'SAFE_HARVESTED';
+        state.entities.selfPlate.canTapTreats = true;
+        state.entities.selfPlate.hasGoldenStashAura = true;
+        state.entities.selfPlate.hasBuriedCreamMound = false;
+        state.nextExecutableActions = ['TAP_HARVESTED_TREATS', 'TAP_CAKE_WAGON', 'ORBIT_CAMERA'];
+      } else if (collapsedSide === 'right') {
+        // Terminal Goal State 2: Whole cake slides onto Right Guest's plate; player's stash stays safe!
+        state.terminalStateId = TERMINAL_STATES.LANDED_RIGHT_GUEST;
+        state.entities.cake.location = 'RIGHT_GUEST_PLATE';
+        state.entities.topper.state = 'CHEERING_ON_PLATE';
+        state.entities.rightGuest.plateHasWholeCake = true;
+        state.entities.rightGuest.hasRoseStarBurst = true;
+        state.entities.rightGuest.pose = 'CELEBRATE_FEAST';
+        state.entities.leftGuest.pose = 'CLAP_FOR_OTHER';
+        state.entities.patissier.pose = 'HAPPY_APPLAUSE';
+        state.entities.selfPlate.stashStatus = 'SAFE_HARVESTED';
+        state.entities.selfPlate.canTapTreats = true;
+        state.entities.selfPlate.hasGoldenStashAura = true;
+        state.entities.selfPlate.hasBuriedCreamMound = false;
+        state.nextExecutableActions = ['TAP_HARVESTED_TREATS', 'TAP_CAKE_WAGON', 'ORBIT_CAMERA'];
+      } else {
+        // Un-autocorrected Non-Goal / Overload Failure Happening State:
+        // Pulling too many front supports crashes the giant cake onto YOUR plate, burying collected stash!
+        state.terminalStateId = TERMINAL_STATES.BURIED_SELF_PLATE;
+        state.entities.cake.location = 'SELF_PLATE_CRASHED';
+        state.entities.topper.state = 'TUMBLED_IN_CREAM';
+        state.entities.leftGuest.pose = 'SHOCKED_STARE_AT_PLAYER';
+        state.entities.rightGuest.pose = 'SHOCKED_STARE_AT_PLAYER';
+        state.entities.patissier.pose = 'SHOCKED_STARE_AT_PLAYER';
+        state.entities.selfPlate.stashStatus = 'BURIED_LOCKED';
+        state.entities.selfPlate.canTapTreats = false;
+        state.entities.selfPlate.hasGoldenStashAura = false;
+        state.entities.selfPlate.hasBuriedCreamMound = true;
+        state.nextExecutableActions = ['TAP_CAKE_WAGON', 'ORBIT_CAMERA'];
+      }
+    }
+
+    return { committed: true, collapsedSide, state };
+  }
+
+  /* =========================================================================
+     PROCEDURAL WEBAUDIO SYNTHESIZER (100% File-Free SFX + Light Festive Waltz)
+     ========================================================================= */
+  class WeddingSoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.master = null;
+      this.muted = false;
+      this.unlocked = false;
+      this.bgmTimer = null;
+      this.bgmStep = 0;
+    }
+
+    unlock() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = this.muted ? 0 : 0.72;
+        this.master.connect(this.ctx.destination);
+      }
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      if (!this.unlocked && this.ctx) {
+        this.unlocked = true;
+        try {
+          const buf = this.ctx.createBuffer(1, 1, 22050);
+          const src = this.ctx.createBufferSource();
+          src.buffer = buf;
+          src.connect(this.master);
+          src.start(0);
+        } catch (_) {}
+        this.startGentleWaltz();
+      }
+    }
+
+    setMuted(flag) {
+      this.muted = flag;
+      if (this.ctx && this.master) {
+        this.master.gain.setTargetAtTime(flag ? 0 : 0.72, this.ctx.currentTime, 0.04);
+      }
+    }
+
+    startGentleWaltz() {
+      if (this.bgmTimer) return;
+      // Soft music-box 3/4 wedding waltz (very gentle volume so SFX shine)
+      const chords = [
+        [261.63, 523.25, 659.25], // C
+        [293.66, 587.33, 698.46], // Dm/F
+        [392.00, 587.33, 783.99], // G
+        [261.63, 523.25, 659.25], // C
+        [349.23, 523.25, 698.46], // F
+        [261.63, 523.25, 659.25], // C
+        [392.00, 493.88, 739.99], // G
+        [261.63, 523.25, 783.99]  // C
+      ];
+      this.bgmTimer = setInterval(() => {
+        if (!this.ctx || this.muted || this.ctx.state !== 'running') return;
+        const beatInBar = this.bgmStep % 3;
+        const barIdx = Math.floor(this.bgmStep / 3) % chords.length;
+        const freq = chords[barIdx][beatInBar];
+        const now = this.ctx.currentTime;
+
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = beatInBar === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, now);
+
+        const amp = beatInBar === 0 ? 0.045 : 0.028;
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(amp, now + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(now);
+        osc.stop(now + 0.36);
+        this.bgmStep++;
+      }, 420);
+    }
+
+    playTugRustle(progress = 0.5) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      const base = 240 + progress * 220;
+      osc.frequency.setValueAtTime(base, now);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.18, now + 0.05);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.06, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.06);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.065);
+    }
+
+    playPopExtract(kind = 'strawberry', countIndex = 1) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+
+      // 1. Satisfying "Supo!" cork-pop extraction
+      const pop = this.ctx.createOscillator();
+      const pg = this.ctx.createGain();
+      pop.type = 'sine';
+      const startF = kind === 'strawberry' ? 210 : 280;
+      const endF = kind === 'strawberry' ? 760 : 940;
+      pop.frequency.setValueAtTime(startF, now);
+      pop.frequency.exponentialRampToValueAtTime(endF, now + 0.085);
+      pg.gain.setValueAtTime(0.001, now);
+      pg.gain.linearRampToValueAtTime(0.28, now + 0.014);
+      pg.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      pop.connect(pg);
+      pg.connect(this.master);
+      pop.start(now);
+      pop.stop(now + 0.12);
+
+      // 2. Porcelain plate landing sparkle chime (~0.28s later when arc lands)
+      const scale = [523.25, 587.33, 659.25, 698.46, 783.99, 880.0, 987.77, 1046.5];
+      const chimeF = scale[(countIndex - 1) % scale.length];
+      const tLand = now + 0.28;
+      const chime = this.ctx.createOscillator();
+      const cg = this.ctx.createGain();
+      chime.type = kind === 'strawberry' ? 'sine' : 'triangle';
+      chime.frequency.setValueAtTime(chimeF, tLand);
+      chime.frequency.exponentialRampToValueAtTime(chimeF * 1.5, tLand + 0.09);
+      cg.gain.setValueAtTime(0.001, tLand);
+      cg.gain.linearRampToValueAtTime(0.2, tLand + 0.01);
+      cg.gain.exponentialRampToValueAtTime(0.0008, tLand + 0.24);
+      chime.connect(cg);
+      cg.connect(this.master);
+      chime.start(tLand);
+      chime.stop(tLand + 0.25);
+    }
+
+    playCreamOoze() {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime + 0.08;
+      [380, 320, 270].forEach((f, i) => {
+        const t0 = now + i * 0.065;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f * 1.15, t0);
+        osc.frequency.exponentialRampToValueAtTime(f * 0.82, t0 + 0.08);
+        g.gain.setValueAtTime(0.001, t0);
+        g.gain.linearRampToValueAtTime(0.09, t0 + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.1);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(t0);
+        osc.stop(t0 + 0.11);
+      });
+    }
+
+    playCakeWobble(intensity = 0.5) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime + 0.06;
+      const osc = this.ctx.createOscillator();
+      const lfo = this.ctx.createOscillator();
+      const lfoG = this.ctx.createGain();
+      const g = this.ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(165 + intensity * 40, now);
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(11, now);
+      lfoG.gain.setValueAtTime(28, now);
+      lfo.connect(lfoG);
+      lfoG.connect(osc.frequency);
+
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.14, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      lfo.start(now);
+      osc.stop(now + 0.38);
+      lfo.stop(now + 0.38);
+    }
+
+    playSlideClimax(isGuestSuccess = true) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+
+      // 1. "Tsuruuuun!" slippery slide whistle
+      const slide = this.ctx.createOscillator();
+      const sg = this.ctx.createGain();
+      slide.type = 'sine';
+      slide.frequency.setValueAtTime(680, now);
+      slide.frequency.exponentialRampToValueAtTime(230, now + 0.42);
+      sg.gain.setValueAtTime(0.001, now);
+      sg.gain.linearRampToValueAtTime(0.24, now + 0.03);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+      slide.connect(sg);
+      sg.connect(this.master);
+      slide.start(now);
+      slide.stop(now + 0.45);
+
+      // 2. "Boyon!" pudding bounce landing at +0.42s
+      const thudT = now + 0.42;
+      const boing = this.ctx.createOscillator();
+      const bg = this.ctx.createGain();
+      boing.type = 'triangle';
+      boing.frequency.setValueAtTime(95, thudT);
+      boing.frequency.exponentialRampToValueAtTime(250, thudT + 0.14);
+      boing.frequency.exponentialRampToValueAtTime(135, thudT + 0.32);
+      bg.gain.setValueAtTime(0.001, thudT);
+      bg.gain.linearRampToValueAtTime(0.32, thudT + 0.02);
+      bg.gain.exponentialRampToValueAtTime(0.001, thudT + 0.35);
+      boing.connect(bg);
+      bg.connect(this.master);
+      boing.start(thudT);
+      boing.stop(thudT + 0.36);
+
+      // 3. Branching musical resolution: Wedding Fanfare vs Comical Tuba Cream Splat
+      if (isGuestSuccess) {
+        const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+        notes.forEach((f, idx) => {
+          const t0 = thudT + 0.15 + idx * 0.085;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f, t0);
+          g.gain.setValueAtTime(0.001, t0);
+          g.gain.linearRampToValueAtTime(0.2, t0 + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.38);
+          osc.connect(g);
+          g.connect(this.master);
+          osc.start(t0);
+          osc.stop(t0 + 0.4);
+        });
+      } else {
+        // Playful cartoon "Poyon-poyon-waaan♪" brass bounce (cheerful, never scary!)
+        const notes = [329.63, 311.13, 293.66, 246.94, 329.63];
+        notes.forEach((f, idx) => {
+          const t0 = thudT + 0.14 + idx * 0.12;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sawtooth';
+          const lp = this.ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(950, t0);
+          osc.frequency.setValueAtTime(f, t0);
+          if (idx === 4) {
+            osc.frequency.exponentialRampToValueAtTime(f * 1.25, t0 + 0.18);
+          }
+          g.gain.setValueAtTime(0.001, t0);
+          g.gain.linearRampToValueAtTime(0.16, t0 + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
+          osc.connect(lp);
+          lp.connect(g);
+          g.connect(this.master);
+          osc.start(t0);
+          osc.stop(t0 + 0.24);
+        });
+      }
+    }
+
+    playTreatBounce(idx = 0) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const notes = [587.33, 659.25, 783.99, 880.0, 1046.5];
+      const f = notes[idx % notes.length];
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.32, now + 0.11);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.2, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    }
+
+    playWagonBell() {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      [880, 1174.66, 1567.98].forEach((f, idx) => {
+        const t0 = now + idx * 0.07;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, t0);
+        g.gain.setValueAtTime(0.001, t0);
+        g.gain.linearRampToValueAtTime(0.18, t0 + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.35);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(t0);
+        osc.stop(t0 + 0.36);
+      });
+    }
+  }
+
+  const sound = new WeddingSoundEngine();
+
+  /* =========================================================================
+     THREE.JS TRUE-3D SCENE, PBR MATERIALS, ENVIRONMENT, SHADOWS & ACES
+     ========================================================================= */
+  const canvas = document.getElementById('webgl-canvas');
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    powerPreference: 'high-performance'
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.94;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xf2c6d7);
+  scene.fog = new THREE.Fog(0xf2c6d7, 19, 40);
+
+  const camera = new THREE.PerspectiveCamera(
+    43,
+    window.innerWidth / Math.max(1, window.innerHeight),
+    0.1,
+    100
+  );
+
+  // Build procedural studio/banquet environment reflection map via PMREMGenerator
+  function buildBanquetEnvMap() {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x523442);
+
+    const domeMat = new THREE.MeshBasicMaterial({ color: 0x5c3b4b, side: THREE.BackSide });
+    envScene.add(new THREE.Mesh(new THREE.SphereGeometry(20, 24, 16), domeMat));
+
+    // Focused softbox highlights for crisp PBR specular reflections without washing out diffuse colors
+    const warmLightMat = new THREE.MeshBasicMaterial({ color: 0xfff3d1 });
+    const coolWindowMat = new THREE.MeshBasicMaterial({ color: 0xdff2ff });
+    const pinkGlowMat = new THREE.MeshBasicMaterial({ color: 0xffb3d1 });
+
+    const topGlow = new THREE.Mesh(new THREE.SphereGeometry(2.1, 16, 12), warmLightMat);
+    topGlow.position.set(2, 12, 4);
+    envScene.add(topGlow);
+
+    const leftWin = new THREE.Mesh(new THREE.PlaneGeometry(5, 4.5), coolWindowMat);
+    leftWin.position.set(-12, 6, 5);
+    leftWin.lookAt(0, 0, 0);
+    envScene.add(leftWin);
+
+    const rightWin = new THREE.Mesh(new THREE.PlaneGeometry(5, 4.5), pinkGlowMat);
+    rightWin.position.set(12, 6, 5);
+    rightWin.lookAt(0, 0, 0);
+    envScene.add(rightWin);
+
+    const rt = pmrem.fromScene(envScene, 0.04);
+    pmrem.dispose();
+    return rt.texture;
+  }
+  scene.environment = buildBanquetEnvMap();
+
+  // Balanced 3-point PBR lighting for vivid colors & clear soft shadows
+  const hemiLight = new THREE.HemisphereLight(0xfff6fa, 0xb87c94, 0.62);
+  hemiLight.position.set(0, 14, 0);
+  scene.add(hemiLight);
+
+  const keyLight = new THREE.DirectionalLight(0xfff5e6, 0.96);
+  keyLight.position.set(5.2, 10.8, 6.4);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.width = 2048;
+  keyLight.shadow.mapSize.height = 2048;
+  keyLight.shadow.camera.near = 1.5;
+  keyLight.shadow.camera.far = 26;
+  const dCam = 7.2;
+  keyLight.shadow.camera.left = -dCam;
+  keyLight.shadow.camera.right = dCam;
+  keyLight.shadow.camera.top = dCam;
+  keyLight.shadow.camera.bottom = -dCam;
+  keyLight.shadow.bias = -0.0006;
+  scene.add(keyLight);
+
+  const rimLight = new THREE.DirectionalLight(0xffd6ea, 0.38);
+  rimLight.position.set(-6.0, 6.5, -5.0);
+  scene.add(rimLight);
+
+  const frontFill = new THREE.PointLight(0xfff2e2, 0.34, 16);
+  frontFill.position.set(0, 4.2, 6.2);
+  scene.add(frontFill);
+
+  /* =========================================================================
+     PROCEDURAL PBR TEXTURES (Zero external image files, zero text/numbers)
+     ========================================================================= */
+  function makeCheckeredFloorTexture() {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const g = c.getContext('2d');
+    const s = 128;
+    for (let y = 0; y < 2; y++) {
+      for (let x = 0; x < 2; x++) {
+        g.fillStyle = (x + y) % 2 === 0 ? '#f8e6ee' : '#e2b6c9';
+        g.fillRect(x * s, y * s, s, s);
+        g.strokeStyle = 'rgba(225, 180, 198, 0.35)';
+        g.lineWidth = 3;
+        g.strokeRect(x * s + 2, y * s + 2, s - 4, s - 4);
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(11, 11);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function makeChocoStripeTexture() {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const g = c.getContext('2d');
+    g.fillStyle = '#4e2718';
+    g.fillRect(0, 0, 128, 128);
+    g.strokeStyle = '#ff9ec2';
+    g.lineWidth = 16;
+    for (let i = -128; i < 256; i += 44) {
+      g.beginPath();
+      g.moveTo(i, 0);
+      g.lineTo(i + 96, 128);
+      g.stroke();
+    }
+    g.strokeStyle = '#fff5f8';
+    g.lineWidth = 5;
+    for (let i = -128; i < 256; i += 44) {
+      g.beginPath();
+      g.moveTo(i + 8, 0);
+      g.lineTo(i + 104, 128);
+      g.stroke();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 2);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  const floorTex = makeCheckeredFloorTexture();
+  const chocoTex = makeChocoStripeTexture();
+
+  // Shared PBR Materials
+  const MATS = {
+    cream: new THREE.MeshPhysicalMaterial({
+      color: 0xfff8ef,
+      roughness: 0.34,
+      metalness: 0.0,
+      clearcoat: 0.32,
+      clearcoatRoughness: 0.28,
+      envMapIntensity: 0.45
+    }),
+    drippingCream: new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.16,
+      metalness: 0.0,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.12
+    }),
+    pinkPiping: new THREE.MeshPhysicalMaterial({
+      color: 0xff9ebe,
+      roughness: 0.26,
+      metalness: 0.0,
+      clearcoat: 0.45
+    }),
+    goldTrim: new THREE.MeshStandardMaterial({
+      color: 0xf6c957,
+      roughness: 0.22,
+      metalness: 0.85
+    }),
+    silverStand: new THREE.MeshStandardMaterial({
+      color: 0xf2f4f8,
+      roughness: 0.18,
+      metalness: 0.88
+    }),
+    spongeHole: new THREE.MeshStandardMaterial({
+      color: 0xf4c46e,
+      roughness: 0.78,
+      metalness: 0.0
+    }),
+    spongeRim: new THREE.MeshStandardMaterial({
+      color: 0xffe4a8,
+      roughness: 0.65,
+      metalness: 0.0
+    }),
+    strawberryRed: new THREE.MeshPhysicalMaterial({
+      color: 0xd91438,
+      roughness: 0.20,
+      metalness: 0.02,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.10,
+      envMapIntensity: 0.85
+    }),
+    strawberrySeed: new THREE.MeshStandardMaterial({
+      color: 0xffe17d,
+      roughness: 0.4,
+      metalness: 0.1
+    }),
+    leafGreen: new THREE.MeshStandardMaterial({
+      color: 0x39b54a,
+      roughness: 0.38,
+      metalness: 0.02
+    }),
+    chocoStick: new THREE.MeshPhysicalMaterial({
+      map: chocoTex,
+      roughness: 0.22,
+      metalness: 0.04,
+      clearcoat: 0.68,
+      clearcoatRoughness: 0.18
+    }),
+    biscuitTip: new THREE.MeshStandardMaterial({
+      color: 0xe3ad6b,
+      roughness: 0.62,
+      metalness: 0.0
+    }),
+    porcelainWhite: new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.12,
+      metalness: 0.03,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.08
+    }),
+    selfPlateRose: new THREE.MeshPhysicalMaterial({
+      color: 0xfff5f8,
+      roughness: 0.12,
+      metalness: 0.04,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.08
+    }),
+    tableCloth: new THREE.MeshStandardMaterial({
+      color: 0xf2bfd1,
+      roughness: 0.65,
+      metalness: 0.02,
+      envMapIntensity: 0.35
+    }),
+    tableSkirtPink: new THREE.MeshStandardMaterial({
+      color: 0xd982a3,
+      roughness: 0.60,
+      metalness: 0.03,
+      envMapIntensity: 0.35
+    }),
+    skin: new THREE.MeshStandardMaterial({
+      color: 0xffdfc8,
+      roughness: 0.5,
+      metalness: 0.0
+    }),
+    cheekPink: new THREE.MeshBasicMaterial({
+      color: 0xff7fa8,
+      transparent: true,
+      opacity: 0.6
+    }),
+    eyeDark: new THREE.MeshStandardMaterial({
+      color: 0x261722,
+      roughness: 0.2
+    }),
+    tuxNavy: new THREE.MeshStandardMaterial({
+      color: 0x2f436e,
+      roughness: 0.45
+    }),
+    guestDressMint: new THREE.MeshStandardMaterial({
+      color: 0x76d7c4,
+      roughness: 0.42
+    }),
+    guestSuitLavender: new THREE.MeshStandardMaterial({
+      color: 0x8592e8,
+      roughness: 0.44
+    }),
+    sweatAqua: new THREE.MeshPhysicalMaterial({
+      color: 0x74dcff,
+      roughness: 0.08,
+      transparent: true,
+      opacity: 0.88,
+      clearcoat: 1.0
+    })
+  };
+
+  /* =========================================================================
+     BUILD REAL 3D WEDDING BANQUET HALL, TABLE, 3 PLATES, GUESTS & WAGON
+     ========================================================================= */
+  const worldRoot = new THREE.Group();
+  scene.add(worldRoot);
+
+  // 1. Real 3D Marble Banquet Floor
+  const TABLE_Y = 0;
+  const FLOOR_Y = -2.35;
+  const floorMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(46, 46),
+    new THREE.MeshStandardMaterial({
+      map: floorTex,
+      roughness: 0.34,
+      metalness: 0.05
+    })
+  );
+  floorMesh.rotation.x = -Math.PI / 2;
+  floorMesh.position.y = FLOOR_Y;
+  floorMesh.receiveShadow = true;
+  worldRoot.add(floorMesh);
+
+  // Red/Rose carpet runner leading to table
+  const carpetMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(5.6, 0.03, 24),
+    new THREE.MeshStandardMaterial({ color: 0xee7b9e, roughness: 0.72 })
+  );
+  carpetMesh.position.set(0, FLOOR_Y + 0.015, 0);
+  carpetMesh.receiveShadow = true;
+  worldRoot.add(carpetMesh);
+
+  // Festive Wedding Arch & Columns in Background (real 3D depth reference for parallax!)
+  const archGroup = new THREE.Group();
+  archGroup.position.set(0, FLOOR_Y, -7.6);
+  worldRoot.add(archGroup);
+
+  [-4.4, 4.4].forEach((px) => {
+    const col = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.38, 6.2, 20),
+      new THREE.MeshStandardMaterial({ color: 0xfff8fb, roughness: 0.38 })
+    );
+    col.position.set(px, 3.1, 0);
+    col.castShadow = true;
+    col.receiveShadow = true;
+    archGroup.add(col);
+
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.28, 0.95), MATS.goldTrim);
+    cap.position.set(px, 6.2, 0);
+    archGroup.add(cap);
+  });
+
+  const archTorus = new THREE.Mesh(
+    new THREE.TorusGeometry(4.4, 0.24, 16, 42, Math.PI),
+    MATS.pinkPiping
+  );
+  archTorus.position.set(0, 6.2, 0);
+  archGroup.add(archTorus);
+
+  // Floral garland spheres along the wedding arch
+  for (let i = 0; i <= 12; i++) {
+    const ang = (i / 12) * Math.PI;
+    const fl = new THREE.Mesh(
+      new THREE.SphereGeometry(0.34, 14, 12),
+      new THREE.MeshStandardMaterial({
+        color: i % 2 === 0 ? 0xff8bb3 : 0xfff0a8,
+        roughness: 0.45
+      })
+    );
+    fl.position.set(Math.cos(ang) * 4.4, 6.2 + Math.sin(ang) * 4.4 * 0.42, 0.2);
+    archGroup.add(fl);
+  }
+
+  // Floating 3D Party Balloons (continuous ambient life!)
+  const balloons = [];
+  const balloonSpecs = [
+    { x: -6.0, y: 2.7, z: -4.6, c: 0xff8cb6 },
+    { x: -5.1, y: 3.4, z: -3.8, c: 0xffe07d },
+    { x:  5.8, y: 2.9, z: -4.5, c: 0x8be0ff },
+    { x:  4.9, y: 3.6, z: -3.6, c: 0xff9fe0 },
+    { x: -6.4, y: 2.3, z:  0.8, c: 0xaef2c6 },
+    { x:  6.4, y: 2.5, z:  0.9, c: 0xffc47d }
+  ];
+  balloonSpecs.forEach((bs, idx) => {
+    const bg = new THREE.Group();
+    const bMat = new THREE.MeshPhysicalMaterial({
+      color: bs.c,
+      roughness: 0.16,
+      clearcoat: 0.9
+    });
+    const bMesh = new THREE.Mesh(new THREE.SphereGeometry(0.48, 20, 16), bMat);
+    bMesh.scale.set(1, 1.18, 1);
+    bMesh.castShadow = true;
+    bg.add(bMesh);
+
+    const knot = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.12, 10), bMat);
+    knot.position.y = -0.58;
+    bg.add(knot);
+
+    const str = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.012, 0.012, 1.8, 6),
+      new THREE.MeshBasicMaterial({ color: 0xe6c8d4 })
+    );
+    str.position.y = -1.48;
+    bg.add(str);
+
+    bg.position.set(bs.x, bs.y, bs.z);
+    worldRoot.add(bg);
+    balloons.push({ group: bg, baseY: bs.y, baseX: bs.x, phase: idx * 1.15 });
+  });
+
+  // 2. Round Wedding Banquet Table
+  const tableGroup = new THREE.Group();
+  worldRoot.add(tableGroup);
+
+  const tableTop = new THREE.Mesh(
+    new THREE.CylinderGeometry(4.75, 4.85, 0.24, 48),
+    MATS.tableCloth
+  );
+  tableTop.position.y = TABLE_Y - 0.12;
+  tableTop.receiveShadow = true;
+  tableTop.castShadow = true;
+  tableGroup.add(tableTop);
+
+  const tableSkirt = new THREE.Mesh(
+    new THREE.CylinderGeometry(4.86, 5.08, 2.15, 48, 1, true),
+    MATS.tableSkirtPink
+  );
+  tableSkirt.position.y = TABLE_Y - 1.24;
+  tableSkirt.receiveShadow = true;
+  tableGroup.add(tableSkirt);
+
+  const tableGoldBand = new THREE.Mesh(
+    new THREE.TorusGeometry(4.81, 0.055, 12, 56),
+    MATS.goldTrim
+  );
+  tableGoldBand.rotation.x = Math.PI / 2;
+  tableGoldBand.position.y = TABLE_Y - 0.03;
+  tableGroup.add(tableGoldBand);
+
+  // Center Silver Cake Pedestal Stand
+  const pedestalGroup = new THREE.Group();
+  tableGroup.add(pedestalGroup);
+
+  const pedBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.25, 1.5, 0.14, 32),
+    MATS.silverStand
+  );
+  pedBase.position.y = TABLE_Y + 0.07;
+  pedBase.receiveShadow = true;
+  pedestalGroup.add(pedBase);
+
+  const pedStem = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.45, 0.6, 0.24, 24),
+    MATS.silverStand
+  );
+  pedStem.position.y = TABLE_Y + 0.22;
+  pedestalGroup.add(pedStem);
+
+  const pedTop = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.86, 1.76, 0.12, 40),
+    MATS.silverStand
+  );
+  pedTop.position.y = TABLE_Y + 0.36;
+  pedTop.castShadow = true;
+  pedTop.receiveShadow = true;
+  pedestalGroup.add(pedTop);
+
+  const pedRimGold = new THREE.Mesh(
+    new THREE.TorusGeometry(1.84, 0.045, 12, 48),
+    MATS.goldTrim
+  );
+  pedRimGold.rotation.x = Math.PI / 2;
+  pedRimGold.position.y = TABLE_Y + 0.41;
+  pedestalGroup.add(pedRimGold);
+
+  const CAKE_BASE_Y = TABLE_Y + 0.42;
+
+  /* =========================================================================
+     3 PORCELAIN PLATES AROUND THE CAKE TABLE (Left Guest, Right Guest, Self)
+     ========================================================================= */
+  function createPorcelainPlate(radius, isSelf = false) {
+    const pg = new THREE.Group();
+    const mat = isSelf ? MATS.selfPlateRose : MATS.porcelainWhite;
+
+    const rim = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius, radius * 0.82, 0.11, 36),
+      mat
+    );
+    rim.castShadow = true;
+    rim.receiveShadow = true;
+    pg.add(rim);
+
+    const well = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius * 0.72, radius * 0.68, 0.04, 32),
+      new THREE.MeshStandardMaterial({
+        color: isSelf ? 0xffeef4 : 0xf7f8fc,
+        roughness: 0.2
+      })
+    );
+    well.position.y = 0.045;
+    well.receiveShadow = true;
+    pg.add(well);
+
+    const goldRing = new THREE.Mesh(
+      new THREE.TorusGeometry(radius * 0.96, 0.032, 10, 44),
+      MATS.goldTrim
+    );
+    goldRing.rotation.x = Math.PI / 2;
+    goldRing.position.y = 0.055;
+    pg.add(goldRing);
+
+    if (!isSelf) {
+      // Cute silver fork beside guest plates
+      const fork = new THREE.Group();
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.03, 0.75), MATS.silverStand);
+      fork.add(handle);
+      [-0.045, 0, 0.045].forEach((tx) => {
+        const tine = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.03, 0.26), MATS.silverStand);
+        tine.position.set(tx, 0, -0.46);
+        fork.add(tine);
+      });
+      fork.position.set(radius + 0.24, 0.02, 0.05);
+      pg.add(fork);
+    }
+
+    return pg;
+  }
+
+  const leftPlateMesh = createPorcelainPlate(1.12, false);
+  leftPlateMesh.position.set(PLATE_COORDS.left.x, PLATE_COORDS.left.y, PLATE_COORDS.left.z);
+  tableGroup.add(leftPlateMesh);
+
+  const rightPlateMesh = createPorcelainPlate(1.12, false);
+  rightPlateMesh.position.set(PLATE_COORDS.right.x, PLATE_COORDS.right.y, PLATE_COORDS.right.z);
+  tableGroup.add(rightPlateMesh);
+
+  const selfPlateMesh = createPorcelainPlate(1.26, true);
+  selfPlateMesh.position.set(PLATE_COORDS.front.x, PLATE_COORDS.front.y, PLATE_COORDS.front.z);
+  tableGroup.add(selfPlateMesh);
+
+  // Golden celebration halo under player's plate when stash is safely harvested
+  const selfStashAuraRing = new THREE.Mesh(
+    new THREE.TorusGeometry(1.36, 0.055, 14, 48),
+    new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0 })
+  );
+  selfStashAuraRing.rotation.x = Math.PI / 2;
+  selfStashAuraRing.position.set(PLATE_COORDS.front.x, PLATE_COORDS.front.y + 0.05, PLATE_COORDS.front.z);
+  tableGroup.add(selfStashAuraRing);
+
+  /* =========================================================================
+     EXPRESSIVE 3D GUEST CHARACTERS (Left Guest, Right Guest, Back Patissier)
+     ========================================================================= */
+  function createBanquetCharacter(outfitMat, hatType = 'crown', hairColor = 0x5c3824) {
+    const root = new THREE.Group();
+
+    const torso = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.56, 1.25, 20),
+      outfitMat
+    );
+    torso.position.y = 0.62;
+    torso.castShadow = true;
+    root.add(torso);
+
+    // Collar / bow detail
+    const bow = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), MATS.pinkPiping);
+    bow.scale.set(1.7, 0.9, 0.7);
+    bow.position.set(0, 1.15, 0.41);
+    root.add(bow);
+
+    // Head pivot for expressive head tilts, nods, and shocked turns
+    const headPivot = new THREE.Group();
+    headPivot.position.y = 1.62;
+    root.add(headPivot);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.46, 22, 18), MATS.skin);
+    head.castShadow = true;
+    headPivot.add(head);
+
+    // Hair cap positioned cleanly over crown & back of head so face is 100% open
+    const hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.475, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.54),
+      new THREE.MeshStandardMaterial({ color: hairColor, roughness: 0.65, envMapIntensity: 0.3 })
+    );
+    hair.rotation.x = -0.78;
+    hair.position.set(0, 0.03, -0.04);
+    headPivot.add(hair);
+
+    if (hatType === 'chef') {
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.22, 20), MATS.porcelainWhite);
+      band.position.y = 0.48;
+      headPivot.add(band);
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.46, 18, 14), MATS.porcelainWhite);
+      puff.scale.set(1.08, 0.85, 1.08);
+      puff.position.y = 0.76;
+      headPivot.add(puff);
+    } else if (hatType === 'flower') {
+      const tiara = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.045, 10, 24), MATS.goldTrim);
+      tiara.rotation.x = Math.PI / 2;
+      tiara.position.y = 0.45;
+      headPivot.add(tiara);
+      const gem = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), MATS.strawberryRed);
+      gem.position.set(0, 0.5, 0.29);
+      headPivot.add(gem);
+    } else {
+      const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.05, 20), MATS.tuxNavy);
+      hatBrim.position.y = 0.44;
+      headPivot.add(hatBrim);
+      const hatTop = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.34, 20), MATS.tuxNavy);
+      hatTop.position.y = 0.62;
+      headPivot.add(hatTop);
+    }
+
+    // Eyes & white highlights
+    const eyeL = new THREE.Group();
+    eyeL.position.set(-0.16, 0.05, 0.41);
+    const eyeBallL = new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 10), MATS.eyeDark);
+    const shineL = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 8), MATS.porcelainWhite);
+    shineL.position.set(-0.02, 0.025, 0.055);
+    eyeL.add(eyeBallL, shineL);
+    headPivot.add(eyeL);
+
+    const eyeR = eyeL.clone();
+    eyeR.position.set(0.16, 0.05, 0.41);
+    headPivot.add(eyeR);
+
+    // Rosy cheeks
+    [-0.26, 0.26].forEach((cx) => {
+      const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), MATS.cheekPink);
+      cheek.scale.set(1.2, 0.75, 0.5);
+      cheek.position.set(cx, -0.06, 0.4);
+      headPivot.add(cheek);
+    });
+
+    // Mouth (scales dynamically between gentle smile, 'O' gasp, and big happy grin)
+    const mouth = new THREE.Mesh(
+      new THREE.TorusGeometry(0.085, 0.026, 8, 16, Math.PI),
+      new THREE.MeshStandardMaterial({ color: 0xc94266, roughness: 0.4 })
+    );
+    mouth.rotation.z = Math.PI;
+    mouth.position.set(0, -0.11, 0.43);
+    headPivot.add(mouth);
+
+    const surpriseMouth = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0xb83358, roughness: 0.4 })
+    );
+    surpriseMouth.scale.set(0.85, 1.15, 0.4);
+    surpriseMouth.position.set(0, -0.14, 0.43);
+    surpriseMouth.visible = false;
+    headPivot.add(surpriseMouth);
+
+    // Comical 3D sweat drop (shown during Stage 3 & Self-Buried shock!)
+    const sweatDrop = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.22, 12), MATS.sweatAqua);
+    sweatDrop.position.set(0.48, 0.26, 0.24);
+    sweatDrop.rotation.z = -0.25;
+    sweatDrop.visible = false;
+    headPivot.add(sweatDrop);
+
+    // Articulated Left & Right Arms
+    const armLPivot = new THREE.Group();
+    armLPivot.position.set(-0.48, 1.04, 0.05);
+    const armLMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.09, 0.68, 12), outfitMat);
+    armLMesh.position.y = -0.28;
+    const handL = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), MATS.skin);
+    handL.position.y = -0.64;
+    armLPivot.add(armLMesh, handL);
+    root.add(armLPivot);
+
+    const armRPivot = new THREE.Group();
+    armRPivot.position.set(0.48, 1.04, 0.05);
+    const armRMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.09, 0.68, 12), outfitMat);
+    armRMesh.position.y = -0.28;
+    const handR = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), MATS.skin);
+    handR.position.y = -0.64;
+    // Mini dessert fork held in right hand when anticipating/celebrating!
+    const heldFork = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.46, 8), MATS.silverStand);
+    heldFork.position.set(0, -0.72, 0.16);
+    heldFork.rotation.x = Math.PI / 2.4;
+    heldFork.visible = false;
+    armRPivot.add(armRMesh, handR, heldFork);
+    root.add(armRPivot);
+
+    return {
+      root,
+      headPivot,
+      eyeL,
+      eyeR,
+      mouth,
+      surpriseMouth,
+      sweatDrop,
+      armLPivot,
+      armRPivot,
+      heldFork
+    };
+  }
+
+  const leftGuestChar = createBanquetCharacter(MATS.guestSuitLavender, 'tophat', 0x4a3121);
+  leftGuestChar.root.position.set(-5.35, TABLE_Y - 0.85, 0.38);
+  leftGuestChar.root.lookAt(0, TABLE_Y + 0.5, 0.38);
+  worldRoot.add(leftGuestChar.root);
+
+  const rightGuestChar = createBanquetCharacter(MATS.guestDressMint, 'flower', 0x7d4427);
+  rightGuestChar.root.position.set(5.35, TABLE_Y - 0.85, 0.38);
+  rightGuestChar.root.lookAt(0, TABLE_Y + 0.5, 0.38);
+  worldRoot.add(rightGuestChar.root);
+
+  const patissierChar = createBanquetCharacter(MATS.porcelainWhite, 'chef', 0x3b2820);
+  patissierChar.root.position.set(-2.55, TABLE_Y - 0.55, -4.65);
+  patissierChar.root.lookAt(0, TABLE_Y + 0.5, 0.5);
+  worldRoot.add(patissierChar.root);
+
+  /* =========================================================================
+     3D SILVER CAKE WAGON (Reset / Next Cake Cart - Wordless 3D Control)
+     ========================================================================= */
+  const wagonGroup = new THREE.Group();
+  wagonGroup.position.set(4.55, TABLE_Y - 0.85, -3.55);
+  wagonGroup.rotation.y = -0.55;
+  worldRoot.add(wagonGroup);
+
+  const wagonTrayTop = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.08, 1.05), MATS.silverStand);
+  wagonTrayTop.position.y = 1.15;
+  wagonTrayTop.castShadow = true;
+  wagonGroup.add(wagonTrayTop);
+
+  const wagonTrayBot = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.08, 0.98), MATS.silverStand);
+  wagonTrayBot.position.y = 0.45;
+  wagonGroup.add(wagonTrayBot);
+
+  [[-0.68, -0.44], [0.68, -0.44], [-0.68, 0.44], [0.68, 0.44]].forEach(([lx, lz]) => {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.15, 10), MATS.goldTrim);
+    leg.position.set(lx, 0.62, lz);
+    wagonGroup.add(leg);
+
+    const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.04, 10, 20), MATS.goldTrim);
+    wheel.position.set(lx, 0.08, lz);
+    wagonGroup.add(wheel);
+  });
+
+  // Mini standby wedding cake dome on the wagon so its purpose ("new cake!") is 100% self-evident
+  const miniCakeGroup = new THREE.Group();
+  miniCakeGroup.position.y = 1.2;
+  const miniT1 = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.22, 20), MATS.cream);
+  miniT1.position.y = 0.11;
+  const miniT2 = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.18, 20), MATS.pinkPiping);
+  miniT2.position.y = 0.31;
+  const miniBerry = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), MATS.strawberryRed);
+  miniBerry.position.y = 0.45;
+  miniCakeGroup.add(miniT1, miniT2, miniBerry);
+  wagonGroup.add(miniCakeGroup);
+
+  const wagonBeaconRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.88, 0.065, 12, 36),
+    new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.0 })
+  );
+  wagonBeaconRing.rotation.x = Math.PI / 2;
+  wagonBeaconRing.position.y = 1.22;
+  wagonGroup.add(wagonBeaconRing);
+
+  const wagonHitbox = new THREE.Mesh(
+    new THREE.SphereGeometry(1.35, 12, 10),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  wagonHitbox.position.y = 1.1;
+  wagonHitbox.userData = { interactKind: 'wagon' };
+  wagonGroup.add(wagonHitbox);
+
+  /* =========================================================================
+     GIANT 3-TIER WEDDING CAKE, 18 SUPPORTS, HOLES, OOZING CREAM & CELEBRATIONS
+     ========================================================================= */
+  const TIER_DIMS = {
+    bottom: { r: 1.56, h: 0.96, yBase: 0 },
+    middle: { r: 1.14, h: 0.84, yBase: 0.96 },
+    top:    { r: 0.76, h: 0.70, yBase: 1.80 }
+  };
+
+  const cakeSlideRig = new THREE.Group();
+  cakeSlideRig.position.set(0, CAKE_BASE_Y, 0);
+  worldRoot.add(cakeSlideRig);
+
+  const cakeTiltBasePivot = new THREE.Group();
+  cakeSlideRig.add(cakeTiltBasePivot);
+
+  function addPipedPearlBorder(parent, radius, yPos, count, mat) {
+    const geom = new THREE.SphereGeometry(0.072, 10, 8);
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      const pearl = new THREE.Mesh(geom, mat);
+      pearl.position.set(Math.sin(a) * radius, yPos, Math.cos(a) * radius);
+      parent.add(pearl);
+    }
+  }
+
+  // Tier 1 (Bottom)
+  const tier1Group = new THREE.Group();
+  cakeTiltBasePivot.add(tier1Group);
+  const t1Body = new THREE.Mesh(
+    new THREE.CylinderGeometry(TIER_DIMS.bottom.r, TIER_DIMS.bottom.r * 1.02, TIER_DIMS.bottom.h, 40),
+    MATS.cream
+  );
+  t1Body.position.y = TIER_DIMS.bottom.h / 2;
+  t1Body.castShadow = true;
+  t1Body.receiveShadow = true;
+  tier1Group.add(t1Body);
+
+  const t1Ribbon = new THREE.Mesh(
+    new THREE.CylinderGeometry(TIER_DIMS.bottom.r + 0.015, TIER_DIMS.bottom.r + 0.015, 0.13, 40),
+    MATS.pinkPiping
+  );
+  t1Ribbon.position.y = 0.15;
+  tier1Group.add(t1Ribbon);
+  addPipedPearlBorder(tier1Group, TIER_DIMS.bottom.r + 0.01, 0.06, 34, MATS.cream);
+  addPipedPearlBorder(tier1Group, TIER_DIMS.bottom.r - 0.02, TIER_DIMS.bottom.h - 0.03, 30, MATS.pinkPiping);
+
+  // Upper Tiers Pivot (Tilts extra dramatically in Stage 3: "上の段が傾く")
+  const upperTiersPivot = new THREE.Group();
+  upperTiersPivot.position.y = TIER_DIMS.bottom.h;
+  cakeTiltBasePivot.add(upperTiersPivot);
+
+  // Tier 2 (Middle)
+  const tier2Group = new THREE.Group();
+  upperTiersPivot.add(tier2Group);
+  const t2Body = new THREE.Mesh(
+    new THREE.CylinderGeometry(TIER_DIMS.middle.r, TIER_DIMS.middle.r * 1.02, TIER_DIMS.middle.h, 36),
+    MATS.cream
+  );
+  t2Body.position.y = TIER_DIMS.middle.h / 2;
+  t2Body.castShadow = true;
+  t2Body.receiveShadow = true;
+  tier2Group.add(t2Body);
+
+  const t2Ribbon = new THREE.Mesh(
+    new THREE.CylinderGeometry(TIER_DIMS.middle.r + 0.014, TIER_DIMS.middle.r + 0.014, 0.11, 36),
+    MATS.goldTrim
+  );
+  t2Ribbon.position.y = 0.14;
+  tier2Group.add(t2Ribbon);
+  addPipedPearlBorder(tier2Group, TIER_DIMS.middle.r + 0.01, 0.05, 26, MATS.pinkPiping);
+  addPipedPearlBorder(tier2Group, TIER_DIMS.middle.r - 0.02, TIER_DIMS.middle.h - 0.03, 24, MATS.cream);
+
+  // Tier 3 (Top) Pivot
+  const topTierPivot = new THREE.Group();
+  topTierPivot.position.y = TIER_DIMS.middle.h;
+  upperTiersPivot.add(topTierPivot);
+
+  const t3Body = new THREE.Mesh(
+    new THREE.CylinderGeometry(TIER_DIMS.top.r, TIER_DIMS.top.r * 1.02, TIER_DIMS.top.h, 32),
+    MATS.cream
+  );
+  t3Body.position.y = TIER_DIMS.top.h / 2;
+  t3Body.castShadow = true;
+  t3Body.receiveShadow = true;
+  topTierPivot.add(t3Body);
+  addPipedPearlBorder(topTierPivot, TIER_DIMS.top.r + 0.01, 0.05, 20, MATS.cream);
+  addPipedPearlBorder(topTierPivot, TIER_DIMS.top.r - 0.03, TIER_DIMS.top.h - 0.02, 18, MATS.pinkPiping);
+
+  // 3D Bride & Groom Marzipan Topper Dolls on top of Tier 3!
+  const topperGroup = new THREE.Group();
+  topperGroup.position.y = TIER_DIMS.top.h + 0.02;
+  topTierPivot.add(topperGroup);
+
+  function buildMiniTopperDoll(isBride) {
+    const dg = new THREE.Group();
+    const bodyMat = isBride ? MATS.porcelainWhite : MATS.tuxNavy;
+    const dress = new THREE.Mesh(
+      isBride
+        ? new THREE.ConeGeometry(0.22, 0.44, 16)
+        : new THREE.CylinderGeometry(0.13, 0.15, 0.42, 14),
+      bodyMat
+    );
+    dress.position.y = 0.22;
+    dress.castShadow = true;
+    dg.add(dress);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 12), MATS.skin);
+    head.position.y = 0.52;
+    dg.add(head);
+
+    if (isBride) {
+      const bouquet = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), MATS.pinkPiping);
+      bouquet.position.set(0.06, 0.3, 0.14);
+      dg.add(bouquet);
+      const crown = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.02, 8, 16), MATS.goldTrim);
+      crown.rotation.x = Math.PI / 2;
+      crown.position.y = 0.63;
+      dg.add(crown);
+    } else {
+      const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.14, 12), MATS.tuxNavy);
+      hat.position.y = 0.67;
+      dg.add(hat);
+    }
+
+    // Little kicking legs visible when balancing/tumbling!
+    const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.18, 8), MATS.tuxNavy);
+    legL.position.set(-0.06, 0.06, 0.04);
+    const legR = legL.clone();
+    legR.position.set(0.06, 0.06, 0.04);
+    dg.add(legL, legR);
+
+    return { group: dg, legL, legR };
+  }
+
+  const groomTopper = buildMiniTopperDoll(false);
+  groomTopper.group.position.set(-0.18, 0, 0.04);
+  const brideTopper = buildMiniTopperDoll(true);
+  brideTopper.group.position.set(0.18, 0, 0.04);
+  topperGroup.add(groomTopper.group, brideTopper.group);
+
+  // Cute heart arch behind topper couple
+  const heartArch = new THREE.Mesh(
+    new THREE.TorusGeometry(0.36, 0.032, 10, 28, Math.PI * 1.15),
+    MATS.goldTrim
+  );
+  heartArch.rotation.z = -0.22;
+  heartArch.position.set(0, 0.36, -0.08);
+  topperGroup.add(heartArch);
+
+  /* =========================================================================
+     BUILD 3D STRAWBERRY & CHOCO STICK MESH FACTORIES
+     ========================================================================= */
+  function createStrawberry3DMesh() {
+    const g = new THREE.Group();
+
+    // Tapered plump strawberry body along +Z (outward axis)
+    const lathePts = [];
+    const steps = 14;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps; // 0 = inner pointed tip, 1 = outer plump shoulder
+      const z = (t - 0.38) * 0.54;
+      const r = Math.sin(Math.pow(t, 0.72) * Math.PI) * 0.215 * (0.72 + 0.42 * t);
+      lathePts.push(new THREE.Vector2(Math.max(0.005, r), z));
+    }
+    const berryGeom = new THREE.LatheGeometry(lathePts, 18);
+    berryGeom.rotateX(Math.PI / 2);
+    const berry = new THREE.Mesh(berryGeom, MATS.strawberryRed);
+    berry.castShadow = true;
+    berry.receiveShadow = true;
+    g.add(berry);
+
+    // Golden seeds on the outer berry surface
+    const seedGeom = new THREE.SphereGeometry(0.017, 6, 6);
+    for (let ring = 0; ring < 3; ring++) {
+      const zPos = 0.02 + ring * 0.085;
+      const rad = 0.175 - ring * 0.018;
+      const cnt = 7;
+      for (let k = 0; k < cnt; k++) {
+        const a = (k / cnt) * Math.PI * 2 + ring * 0.45;
+        const seed = new THREE.Mesh(seedGeom, MATS.strawberrySeed);
+        seed.position.set(Math.cos(a) * rad, Math.sin(a) * rad, zPos);
+        g.add(seed);
+      }
+    }
+
+    // 5-leaf green calyx crown at outer end (+Z)
+    const calyx = new THREE.Group();
+    calyx.position.z = 0.28;
+    for (let lf = 0; lf < 5; lf++) {
+      const a = (lf / 5) * Math.PI * 2;
+      const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.17, 6), MATS.leafGreen);
+      leaf.rotation.z = -Math.PI / 2;
+      leaf.scale.set(0.45, 1, 1);
+      const piv = new THREE.Group();
+      piv.rotation.z = a;
+      leaf.position.x = 0.09;
+      leaf.rotation.y = -0.35;
+      piv.add(leaf);
+      calyx.add(piv);
+    }
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.016, 0.11, 8), MATS.leafGreen);
+    stem.rotation.x = Math.PI / 2;
+    stem.position.z = 0.05;
+    calyx.add(stem);
+    g.add(calyx);
+
+    return g;
+  }
+
+  function createChocoStick3DMesh() {
+    const g = new THREE.Group();
+
+    // Inner biscuit tip
+    const biscuit = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.068, 0.064, 0.22, 14),
+      MATS.biscuitTip
+    );
+    biscuit.rotation.x = Math.PI / 2;
+    biscuit.position.z = -0.22;
+    g.add(biscuit);
+
+    // Main chocolate-coated striped rod sticking out along +Z
+    const rod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.082, 0.078, 0.62, 16),
+      MATS.chocoStick
+    );
+    rod.rotation.x = Math.PI / 2;
+    rod.position.z = 0.12;
+    rod.castShadow = true;
+    rod.receiveShadow = true;
+    g.add(rod);
+
+    // Rounded glossy chocolate cap
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.082, 14, 12), MATS.chocoStick);
+    cap.position.z = 0.43;
+    g.add(cap);
+
+    return g;
+  }
+
+  /* =========================================================================
+     POPULATE 18 SUPPORTS, SOCKET HOLES, CREAM DRIPS & PUDDLES, CELEBRATIONS
+     ========================================================================= */
+  const supportVisuals = {};
+  const supportHitboxes = [];
+  const detachedItemsLayer = new THREE.Group();
+  worldRoot.add(detachedItemsLayer);
+
+  const creamPuddlesBySide = {};
+  SIDE_KEYS.forEach((sk) => {
+    const ang = sk === 'left' ? -Math.PI / 2 : (sk === 'right' ? Math.PI / 2 : 0);
+    const puddle = new THREE.Mesh(
+      new THREE.SphereGeometry(0.38, 18, 14),
+      MATS.drippingCream
+    );
+    puddle.scale.set(0.01, 0.01, 0.01);
+    puddle.position.set(
+      Math.sin(ang) * (TIER_DIMS.bottom.r + 0.06),
+      0.04,
+      Math.cos(ang) * (TIER_DIMS.bottom.r + 0.06)
+    );
+    tier1Group.add(puddle);
+    creamPuddlesBySide[sk] = puddle;
+  });
+
+  // First-move wordless shimmer ring around one front strawberry so a 5yo immediately gets it
+  const invitePulseRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.28, 0.032, 10, 28),
+    new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.9 })
+  );
+
+  function buildCakeSupportsAndSockets() {
+    // Clear previous dynamic children
+    Object.values(supportVisuals).forEach((sv) => {
+      if (sv.anchor && sv.anchor.parent) sv.anchor.parent.remove(sv.anchor);
+      if (sv.mesh && sv.mesh.parent) sv.mesh.parent.remove(sv.mesh);
+    });
+    for (const k of Object.keys(supportVisuals)) delete supportVisuals[k];
+    supportHitboxes.length = 0;
+    while (detachedItemsLayer.children.length > 0) {
+      detachedItemsLayer.remove(detachedItemsLayer.children[0]);
+    }
+
+    SIDE_KEYS.forEach((sk) => {
+      creamPuddlesBySide[sk].scale.set(0.01, 0.01, 0.01);
+      creamPuddlesBySide[sk].visible = false;
+    });
+
+    SUPPORT_BLUEPRINTS.forEach((bp, index) => {
+      const isBottom = bp.tier === 'bottom';
+      const parentTier = isBottom ? tier1Group : tier2Group;
+      const radius = isBottom ? TIER_DIMS.bottom.r : TIER_DIMS.middle.r;
+      // Positioned right along the load-bearing upper band supporting the tier above!
+      const localY = isBottom ? (TIER_DIMS.bottom.h - 0.23) : (TIER_DIMS.middle.h - 0.21);
+
+      const anchor = new THREE.Group();
+      anchor.position.set(
+        Math.sin(bp.angle) * radius,
+        localY,
+        Math.cos(bp.angle) * radius
+      );
+      anchor.rotation.y = bp.angle;
+      parentTier.add(anchor);
+
+      // 1. Socket Hole (Stage 1: "穴が開く" - warm golden sponge cake recess, visible once pulled)
+      const holeGroup = new THREE.Group();
+      holeGroup.visible = false;
+      const holeRadius = bp.kind === 'strawberry' ? 0.175 : 0.105;
+
+      const spongeDisk = new THREE.Mesh(
+        new THREE.CircleGeometry(holeRadius, 20),
+        MATS.spongeHole
+      );
+      spongeDisk.position.z = 0.012;
+      holeGroup.add(spongeDisk);
+
+      const fluffyRim = new THREE.Mesh(
+        new THREE.TorusGeometry(holeRadius, 0.032, 10, 22),
+        MATS.spongeRim
+      );
+      fluffyRim.position.z = 0.016;
+      holeGroup.add(fluffyRim);
+      anchor.add(holeGroup);
+
+      // 2. Oozing Whipped Cream Stream (Stage 2+: "クリームが垂れる")
+      const creamGroup = new THREE.Group();
+      creamGroup.visible = false;
+      const dripWidth = bp.kind === 'strawberry' ? 0.12 : 0.072;
+      const dripStem = new THREE.Mesh(
+        new THREE.CylinderGeometry(dripWidth * 0.72, dripWidth, 0.52, 14),
+        MATS.drippingCream
+      );
+      dripStem.position.set(0, -0.24, 0.045);
+      const dripDrop = new THREE.Mesh(
+        new THREE.SphereGeometry(dripWidth * 1.12, 14, 12),
+        MATS.drippingCream
+      );
+      dripDrop.position.set(0, -0.5, 0.05);
+      creamGroup.add(dripStem, dripDrop);
+
+      if (bp.kind === 'strawberry') {
+        // Extra luscious secondary cream bead for strawberry holes!
+        const sideDrop = new THREE.Mesh(
+          new THREE.SphereGeometry(0.085, 12, 10),
+          MATS.drippingCream
+        );
+        sideDrop.position.set(0.09, -0.34, 0.048);
+        creamGroup.add(sideDrop);
+      }
+      creamGroup.scale.set(1, 0.05, 1);
+      anchor.add(creamGroup);
+
+      // 3. Protruding Support 3D Mesh (Strawberry or Choco Stick)
+      const mesh = bp.kind === 'strawberry' ? createStrawberry3DMesh() : createChocoStick3DMesh();
+      const restZ = bp.kind === 'strawberry' ? 0.04 : 0.06;
+      mesh.position.z = restZ;
+      anchor.add(mesh);
+
+      // Attach gentle wordless shimmer ring to F_BOT_STRAW_0 before first pull
+      if (bp.id === 'F_BOT_STRAW_0') {
+        invitePulseRing.position.set(0, 0, 0.24);
+        invitePulseRing.visible = true;
+        anchor.add(invitePulseRing);
+      }
+
+      // Generous invisible 3D touch hitbox for forgiving 5yo fingers
+      const hitbox = new THREE.Mesh(
+        new THREE.SphereGeometry(0.42, 10, 8),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      hitbox.position.z = 0.22;
+      hitbox.userData = { interactKind: 'support', supportId: bp.id };
+      mesh.add(hitbox);
+      supportHitboxes.push(hitbox);
+
+      supportVisuals[bp.id] = {
+        blueprint: bp,
+        index,
+        anchor,
+        mesh,
+        hitbox,
+        holeGroup,
+        creamGroup,
+        restZ,
+        pullOffsetZ: 0,
+        targetCreamScaleY: 0.05,
+        flying: null,
+        landedSlotIndex: -1,
+        hopAnim: 0
+      };
+    });
+  }
+
+  // Celebration & Happening Exclusive 3D Groups (Condition 2 Structural Differences!)
+  // 1. Left Guest Celebration Group (Golden Confetti Arch + Heart Trophy Crown)
+  const leftCelebrationGroup = new THREE.Group();
+  leftCelebrationGroup.position.set(PLATE_COORDS.left.x, TABLE_Y + 0.1, PLATE_COORDS.left.z);
+  leftCelebrationGroup.visible = false;
+  worldRoot.add(leftCelebrationGroup);
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    const star = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.14, 0),
+      new THREE.MeshStandardMaterial({
+        color: i % 2 === 0 ? 0xffd54f : 0xff7eb3,
+        roughness: 0.25,
+        metalness: 0.5
+      })
+    );
+    star.position.set(Math.cos(a) * 1.45, 1.3 + (i % 3) * 0.45, Math.sin(a) * 1.45);
+    star.userData = { baseY: star.position.y, phase: i * 0.6 };
+    leftCelebrationGroup.add(star);
+  }
+
+  // 2. Right Guest Celebration Group (Pastel Rose-Petal Ribbon Ring & Floating Jewels)
+  const rightCelebrationGroup = new THREE.Group();
+  rightCelebrationGroup.position.set(PLATE_COORDS.right.x, TABLE_Y + 0.1, PLATE_COORDS.right.z);
+  rightCelebrationGroup.visible = false;
+  worldRoot.add(rightCelebrationGroup);
+  const rightRibbonHalo = new THREE.Mesh(
+    new THREE.TorusGeometry(1.52, 0.06, 12, 42),
+    MATS.pinkPiping
+  );
+  rightRibbonHalo.rotation.x = Math.PI / 2;
+  rightRibbonHalo.position.y = 0.32;
+  rightCelebrationGroup.add(rightRibbonHalo);
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    const petal = new THREE.Mesh(
+      new THREE.SphereGeometry(0.13, 12, 10),
+      new THREE.MeshStandardMaterial({
+        color: i % 2 === 0 ? 0x76e5cf : 0xff9ec7,
+        roughness: 0.3
+      })
+    );
+    petal.scale.set(1.3, 0.55, 0.9);
+    petal.position.set(Math.cos(a) * 1.48, 1.4 + (i % 4) * 0.38, Math.sin(a) * 1.48);
+    petal.userData = { baseY: petal.position.y, phase: i * 0.55 };
+    rightCelebrationGroup.add(petal);
+  }
+
+  // 3. Self Plate Buried Cream Mound Group (Un-autocorrected Front Overload Crash Happening!)
+  const selfBuriedCreamMoundGroup = new THREE.Group();
+  selfBuriedCreamMoundGroup.position.set(PLATE_COORDS.front.x, PLATE_COORDS.front.y + 0.12, PLATE_COORDS.front.z);
+  selfBuriedCreamMoundGroup.visible = false;
+  worldRoot.add(selfBuriedCreamMoundGroup);
+
+  const bigCreamBlanket = new THREE.Mesh(
+    new THREE.SphereGeometry(1.34, 26, 20, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    MATS.drippingCream
+  );
+  bigCreamBlanket.scale.set(1.08, 0.56, 1.08);
+  bigCreamBlanket.castShadow = true;
+  bigCreamBlanket.receiveShadow = true;
+  selfBuriedCreamMoundGroup.add(bigCreamBlanket);
+
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2;
+    const puff = new THREE.Mesh(
+      new THREE.SphereGeometry(0.34, 16, 12),
+      MATS.drippingCream
+    );
+    puff.position.set(Math.cos(a) * 1.12, 0.08, Math.sin(a) * 1.12);
+    selfBuriedCreamMoundGroup.add(puff);
+  }
+
+  // 3D Particle Burst Pool (sparkles & cream puffs)
+  const particles = [];
+  const particleGeom = new THREE.SphereGeometry(0.075, 8, 8);
+  function spawnBurstParticles(worldPos, colorHex, count = 14, speed = 2.6) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: colorHex,
+      roughness: 0.25,
+      emissive: colorHex,
+      emissiveIntensity: 0.22
+    });
+    for (let i = 0; i < count; i++) {
+      const p = new THREE.Mesh(particleGeom, mat);
+      p.position.copy(worldPos);
+      const theta = Math.random() * Math.PI * 2;
+      const up = 0.7 + Math.random() * 1.4;
+      const spd = (0.4 + Math.random() * 0.75) * speed;
+      worldRoot.add(p);
+      particles.push({
+        mesh: p,
+        vx: Math.cos(theta) * spd,
+        vy: up * speed * 0.85,
+        vz: Math.sin(theta) * spd,
+        life: 1.0
+      });
+    }
+  }
+
+  /* =========================================================================
+     CURATED 3D STACKING POSITIONS ON PLAYER'S SELF PLATE (Up to 18 treats!)
+     ========================================================================= */
+  function getSelfPlateSlotTransform(slotIdx) {
+    const base = PLATE_COORDS.front;
+    if (slotIdx < 7) {
+      // Bottom layer ring (7 items)
+      const a = (slotIdx / 7) * Math.PI * 2 + 0.2;
+      const r = slotIdx === 0 ? 0.0 : 0.56;
+      const ang = slotIdx === 0 ? 0.4 : a;
+      return {
+        pos: new THREE.Vector3(
+          base.x + (slotIdx === 0 ? 0 : Math.cos(ang) * r),
+          base.y + 0.20,
+          base.z + (slotIdx === 0 ? 0 : Math.sin(ang) * r)
+        ),
+        rot: new THREE.Euler(-0.25, ang + 0.6, 0.35 * ((slotIdx % 2) ? 1 : -1))
+      };
+    } else if (slotIdx < 13) {
+      // Second layer ring (6 items)
+      const k = slotIdx - 7;
+      const a = (k / 6) * Math.PI * 2 + 0.55;
+      const r = 0.40;
+      return {
+        pos: new THREE.Vector3(
+          base.x + Math.cos(a) * r,
+          base.y + 0.42,
+          base.z + Math.sin(a) * r
+        ),
+        rot: new THREE.Euler(-0.4, a + 1.1, 0.28)
+      };
+    } else {
+      // Crown pyramid layer (5 items)
+      const k = slotIdx - 13;
+      const a = (k / 4) * Math.PI * 2;
+      const isApex = k === 4;
+      const r = isApex ? 0.0 : 0.22;
+      return {
+        pos: new THREE.Vector3(
+          base.x + Math.cos(a) * r,
+          base.y + (isApex ? 0.78 : 0.62),
+          base.z + Math.sin(a) * r
+        ),
+        rot: new THREE.Euler(isApex ? -Math.PI / 2 : -0.5, a, 0.2)
+      };
+    }
+  }
+
+  /* =========================================================================
+     LIVE GAME STATE, CAMERA ORBIT/PARALLAX & SLIDE ANIMATION CONTROLLER
+     ========================================================================= */
+  let gameState = createInitialLogicalState();
+
+  const camControl = {
+    azimuth: 0.0,
+    targetAzimuth: 0.0,
+    polar: 0.56,
+    targetPolar: 0.56,
+    distance: 9.6,
+    targetDistance: 9.6,
+    lookAtPos: new THREE.Vector3(0, 1.15, 0.85),
+    targetLookAt: new THREE.Vector3(0, 1.15, 0.85),
+    pullParallaxOffset: new THREE.Vector3(0, 0, 0)
+  };
+
+  const cakeAnim = {
+    jiggleAmp: 0,
+    currentBaseTiltX: 0,
+    currentBaseTiltZ: 0,
+    currentUpperTiltX: 0,
+    currentUpperTiltZ: 0,
+    sliding: false,
+    slideProgress: 0,
+    slideStartPos: new THREE.Vector3(0, CAKE_BASE_Y, 0),
+    slideTargetPos: new THREE.Vector3(0, CAKE_BASE_Y, 0),
+    landedScaleY: 1.0,
+    wagonResetProgress: 1.0
+  };
+
+  function resetFullGame(playBell = false) {
+    if (playBell) sound.playWagonBell();
+    gameState = createInitialLogicalState();
+    buildCakeSupportsAndSockets();
+
+    cakeSlideRig.position.set(0, CAKE_BASE_Y, 0);
+    cakeSlideRig.scale.set(1, 1, 1);
+    cakeTiltBasePivot.rotation.set(0, 0, 0);
+    upperTiersPivot.position.set(0, TIER_DIMS.bottom.h, 0);
+    upperTiersPivot.rotation.set(0, 0, 0);
+    topTierPivot.position.set(0, TIER_DIMS.middle.h, 0);
+    topTierPivot.rotation.set(0, 0, 0);
+    topperGroup.position.set(0, TIER_DIMS.top.h + 0.02, 0);
+    topperGroup.rotation.set(0, 0, 0);
+
+    leftCelebrationGroup.visible = false;
+    rightCelebrationGroup.visible = false;
+    selfBuriedCreamMoundGroup.visible = false;
+    selfStashAuraRing.material.opacity = 0;
+    wagonBeaconRing.material.opacity = 0;
+
+    cakeAnim.jiggleAmp = 0.14;
+    cakeAnim.currentBaseTiltX = 0;
+    cakeAnim.currentBaseTiltZ = 0;
+    cakeAnim.currentUpperTiltX = 0;
+    cakeAnim.currentUpperTiltZ = 0;
+    cakeAnim.sliding = false;
+    cakeAnim.slideProgress = 0;
+    cakeAnim.landedScaleY = 1.0;
+    cakeAnim.wagonResetProgress = 0.0;
+
+    camControl.targetLookAt.set(0, 1.15, 0.85);
+    camControl.targetDistance = computeResponsiveBaseDistance();
+    camControl.targetPolar = 0.56;
+  }
+
+  function computeResponsiveBaseDistance() {
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    if (aspect < 0.78) return 13.4;
+    if (aspect < 1.08) return 11.4;
+    return 9.5;
+  }
+  camControl.distance = computeResponsiveBaseDistance();
+  camControl.targetDistance = camControl.distance;
+
+  buildCakeSupportsAndSockets();
+
+  /* =========================================================================
+     SYNC VISUAL 3D ENTITIES WITH LOGICAL STATE AFTER AN INPUT EVALUATION
+     ========================================================================= */
+  function triggerVisualExtractionAndPropagation(supportId) {
+    const sv = supportVisuals[supportId];
+    if (!sv) return;
+
+    invitePulseRing.visible = false;
+
+    // 1. Show 3D sponge hole immediately (Stage 1+: "穴が開く")
+    sv.holeGroup.visible = true;
+
+    // 2. Detach 3D Strawberry/Choco mesh into world coordinates & launch parabolic arc to Self Plate!
+    const startWorldPos = new THREE.Vector3();
+    const startWorldQuat = new THREE.Quaternion();
+    sv.mesh.getWorldPosition(startWorldPos);
+    sv.mesh.getWorldQuaternion(startWorldQuat);
+
+    sv.anchor.remove(sv.mesh);
+    detachedItemsLayer.add(sv.mesh);
+    sv.mesh.position.copy(startWorldPos);
+    sv.mesh.quaternion.copy(startWorldQuat);
+
+    const slotIdx = gameState.entities.selfPlate.collectedIds.length - 1;
+    sv.landedSlotIndex = slotIdx;
+    const dest = getSelfPlateSlotTransform(slotIdx);
+
+    // Re-tag hitbox so landed treats can be playfully tapped in Goal States 1 & 2!
+    sv.hitbox.userData = { interactKind: 'landedTreat', supportId };
+
+    const controlPos = startWorldPos.clone().lerp(dest.pos, 0.48);
+    controlPos.y = Math.max(startWorldPos.y, dest.pos.y) + 1.85;
+
+    sv.flying = {
+      t: 0,
+      startPos: startWorldPos,
+      controlPos,
+      endPos: dest.pos,
+      startQuat: startWorldQuat.clone(),
+      endQuat: new THREE.Quaternion().setFromEuler(dest.rot)
+    };
+
+    spawnBurstParticles(
+      startWorldPos,
+      sv.blueprint.kind === 'strawberry' ? 0xff4d79 : 0xf6c957,
+      10,
+      1.9
+    );
+    sound.playPopExtract(sv.blueprint.kind, gameState.totalPulled);
+    cakeAnim.jiggleAmp = 0.12 + gameState.stage * 0.05;
+
+    // 3. Stage 2+: Update oozing cream streams & rim puddles on extracted holes!
+    if (gameState.stage >= 2) {
+      let oozedAny = false;
+      Object.values(supportVisuals).forEach((item) => {
+        if (gameState.supports[item.blueprint.id].extracted) {
+          item.creamGroup.visible = true;
+          const targetLen = item.blueprint.kind === 'strawberry'
+            ? Math.min(1.55, 0.78 + 0.16 * gameState.pulledBySide[item.blueprint.side])
+            : Math.min(1.15, 0.52 + 0.12 * gameState.pulledBySide[item.blueprint.side]);
+          item.targetCreamScaleY = targetLen;
+          oozedAny = true;
+        }
+      });
+      SIDE_KEYS.forEach((sk) => {
+        const cAmt = gameState.sideCream[sk];
+        if (cAmt > 0.05) {
+          creamPuddlesBySide[sk].visible = true;
+        }
+      });
+      if (oozedAny && gameState.stage === 2) {
+        sound.playCreamOoze();
+      }
+    }
+
+    // 4. Stage 3: Dramatic leaning wobble sound & subtle camera framing shift
+    if (gameState.stage === 3) {
+      sound.playCakeWobble(0.75);
+      const lead = gameState.leadingSide;
+      if (lead === 'left') {
+        camControl.targetLookAt.set(-0.65, 1.15, 0.85);
+      } else if (lead === 'right') {
+        camControl.targetLookAt.set(0.65, 1.15, 0.85);
+      } else {
+        camControl.targetLookAt.set(0, 1.0, 1.35);
+      }
+    }
+
+    // 5. Stage 4: Full Giant Cake Slide onto Left Plate, Right Plate, or Self Plate!
+    if (gameState.stage === 4) {
+      cakeAnim.sliding = true;
+      cakeAnim.slideProgress = 0;
+      cakeAnim.slideStartPos.copy(cakeSlideRig.position);
+
+      const targetSide = gameState.leadingSide;
+      const targetPlate = PLATE_COORDS[targetSide];
+      cakeAnim.slideTargetPos.set(targetPlate.x, targetPlate.y + 0.08, targetPlate.z);
+
+      const isGuestSuccess = (
+        gameState.terminalStateId === TERMINAL_STATES.LANDED_LEFT_GUEST ||
+        gameState.terminalStateId === TERMINAL_STATES.LANDED_RIGHT_GUEST
+      );
+      sound.playSlideClimax(isGuestSuccess);
+
+      // Frame camera so both target landing plate and player's plate are clearly seen in 3D perspective
+      const baseDist = computeResponsiveBaseDistance();
+      if (targetSide === 'left') {
+        camControl.targetLookAt.set(-1.35, 1.05, 1.15);
+        camControl.targetDistance = baseDist + 1.35;
+      } else if (targetSide === 'right') {
+        camControl.targetLookAt.set(1.35, 1.05, 1.15);
+        camControl.targetDistance = baseDist + 1.35;
+      } else {
+        camControl.targetLookAt.set(0, 0.95, 1.95);
+        camControl.targetDistance = baseDist + 1.15;
+      }
+    }
+  }
+
+  function finalizeCakeSlideVisuals() {
+    const tId = gameState.terminalStateId;
+    const landPos = cakeSlideRig.position.clone().add(new THREE.Vector3(0, 0.8, 0));
+
+    if (tId === TERMINAL_STATES.LANDED_LEFT_GUEST) {
+      leftCelebrationGroup.visible = true;
+      cakeAnim.landedScaleY = 0.93;
+      spawnBurstParticles(landPos, 0xffd54f, 24, 3.4);
+      spawnBurstParticles(landPos, 0xff7eb3, 18, 2.9);
+    } else if (tId === TERMINAL_STATES.LANDED_RIGHT_GUEST) {
+      rightCelebrationGroup.visible = true;
+      cakeAnim.landedScaleY = 0.93;
+      spawnBurstParticles(landPos, 0x76e5cf, 24, 3.4);
+      spawnBurstParticles(landPos, 0xff9ec7, 18, 2.9);
+    } else if (tId === TERMINAL_STATES.BURIED_SELF_PLATE) {
+      // Un-autocorrected Front Overload Crash: bury player's collected treats under cream blanket!
+      selfBuriedCreamMoundGroup.visible = true;
+      cakeAnim.landedScaleY = 0.78;
+
+      // Visually flatten/tuck collected items under the giant cake & cream blanket
+      gameState.entities.selfPlate.collectedIds.forEach((cid, i) => {
+        const item = supportVisuals[cid];
+        if (!item) return;
+        item.flying = null;
+        const ringAng = (i / Math.max(1, gameState.entities.selfPlate.collectedIds.length)) * Math.PI * 2;
+        // Mostly buried beneath the cream blanket, with a couple comical tips peeking out at the rim
+        const peek = (i % 4 === 0) ? 1.18 : 0.45;
+        item.mesh.position.set(
+          PLATE_COORDS.front.x + Math.cos(ringAng) * peek,
+          PLATE_COORDS.front.y + 0.14,
+          PLATE_COORDS.front.z + Math.sin(ringAng) * peek
+        );
+        item.mesh.rotation.set(0.3, ringAng, 0.9);
+      });
+
+      // Topper couple comically tumbled upside-down legs-up in the cream!
+      topperGroup.rotation.set(2.35, 0.4, 0.35);
+      topperGroup.position.set(0.15, TIER_DIMS.top.h - 0.08, 0.25);
+
+      spawnBurstParticles(landPos, 0xffffff, 28, 3.2);
+    }
+  }
+
+  /* =========================================================================
+     TAP & DRAG INTERACTION CONTROLLER (Forgiving Hitboxes + 3D Orbit Parallax)
+     ========================================================================= */
+  const raycaster = new THREE.Raycaster();
+  const pointerNDC = new THREE.Vector2();
+
+  const gesture = {
+    active: false,
+    pointerId: null,
+    mode: 'none', // 'support' | 'orbit' | 'wagon' | 'treat'
+    supportId: null,
+    startX: 0,
+    startY: 0,
+    currX: 0,
+    currY: 0,
+    outwardScreenDir: new THREE.Vector2(0, 1),
+    lastRustleStep: 0
+  };
+
+  function updatePointerNDC(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    pointerNDC.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    pointerNDC.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+  }
+
+  function computeSupportOutwardScreenDir(sv) {
+    const p0 = new THREE.Vector3();
+    const p1 = new THREE.Vector3(0, 0, 0.6);
+    sv.anchor.getWorldPosition(p0);
+    sv.anchor.localToWorld(p1);
+    p0.project(camera);
+    p1.project(camera);
+    const dx = (p1.x - p0.x) * window.innerWidth * 0.5;
+    const dy = -(p1.y - p0.y) * window.innerHeight * 0.5;
+    const v = new THREE.Vector2(dx, dy);
+    if (v.lengthSq() < 1e-4) return new THREE.Vector2(0, 1);
+    return v.normalize();
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    sound.unlock();
+    if (gesture.active) return;
+
+    updatePointerNDC(e.clientX, e.clientY);
+    raycaster.setFromCamera(pointerNDC, camera);
+
+    // Collect interactive targets currently active
+    const targets = [wagonHitbox, ...supportHitboxes];
+    const hits = raycaster.intersectObjects(targets, false);
+
+    gesture.active = true;
+    gesture.pointerId = e.pointerId;
+    gesture.startX = e.clientX;
+    gesture.startY = e.clientY;
+    gesture.currX = e.clientX;
+    gesture.currY = e.clientY;
+    gesture.lastRustleStep = 0;
+
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch (_) {}
+
+    if (hits.length > 0) {
+      const uData = hits[0].object.userData || {};
+
+      if (uData.interactKind === 'wagon') {
+        gesture.mode = 'wagon';
+        return;
+      }
+
+      if (uData.interactKind === 'support') {
+        const sid = uData.supportId;
+        const supState = gameState.supports[sid];
+        if (supState && supState.canPull && !supState.extracted) {
+          gesture.mode = 'support';
+          gesture.supportId = sid;
+          gesture.outwardScreenDir = computeSupportOutwardScreenDir(supportVisuals[sid]);
+          canvas.classList.add('dragging-support');
+          sound.playTugRustle(0.2);
+          return;
+        }
+      }
+
+      if (uData.interactKind === 'landedTreat' && gameState.entities.selfPlate.canTapTreats) {
+        gesture.mode = 'treat';
+        gesture.supportId = uData.supportId;
+        return;
+      }
+    }
+
+    // Touching outside supports/wagon orbits the 3D perspective camera smoothly!
+    gesture.mode = 'orbit';
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!gesture.active || e.pointerId !== gesture.pointerId) return;
+
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+    const stepDx = e.clientX - gesture.currX;
+    const stepDy = e.clientY - gesture.currY;
+    gesture.currX = e.clientX;
+    gesture.currY = e.clientY;
+
+    if (gesture.mode === 'orbit') {
+      camControl.targetAzimuth = Math.max(
+        -1.22,
+        Math.min(1.22, camControl.targetAzimuth - stepDx * 0.0065)
+      );
+      camControl.targetPolar = Math.max(
+        0.38,
+        Math.min(0.96, camControl.targetPolar + stepDy * 0.0045)
+      );
+      return;
+    }
+
+    if (gesture.mode === 'support' && gesture.supportId) {
+      const sv = supportVisuals[gesture.supportId];
+      if (!sv) return;
+      const dragPx = Math.hypot(dx, dy);
+      const dragVec = dragPx > 0.001 ? new THREE.Vector2(dx / dragPx, dy / dragPx) : gesture.outwardScreenDir;
+      const outwardDot = dragVec.dot(gesture.outwardScreenDir);
+
+      // Slide support mesh outward in real time & lean camera parallax subtly toward the tug!
+      const pullRatio = Math.max(0, Math.min(1.15, (dragPx / 42) * Math.max(0.25, outwardDot + 0.55)));
+      sv.pullOffsetZ = pullRatio * 0.34;
+
+      const worldAnchor = new THREE.Vector3();
+      sv.anchor.getWorldPosition(worldAnchor);
+      camControl.pullParallaxOffset.set(
+        worldAnchor.x * 0.14 * pullRatio,
+        0.06 * pullRatio,
+        0.22 * pullRatio
+      );
+
+      const rustleBucket = Math.floor(pullRatio * 3);
+      if (rustleBucket > gesture.lastRustleStep) {
+        gesture.lastRustleStep = rustleBucket;
+        sound.playTugRustle(pullRatio);
+      }
+
+      // Auto-pop right during drag once comfortable pull threshold (46px) is reached!
+      if (dragPx >= 46 && outwardDot >= INWARD_CANCEL_DOT) {
+        const sid = gesture.supportId;
+        finishGestureCleanup(e.pointerId);
+        const res = applyPullInputToLogicalState(gameState, {
+          supportId: sid,
+          dragPx,
+          outwardDot,
+          isTap: false
+        });
+        if (res.committed) {
+          triggerVisualExtractionAndPropagation(sid);
+        }
+      }
+    }
+  });
+
+  function finishGestureCleanup(pointerId) {
+    if (gesture.supportId && supportVisuals[gesture.supportId]) {
+      supportVisuals[gesture.supportId].pullOffsetZ = 0;
+    }
+    camControl.pullParallaxOffset.set(0, 0, 0);
+    canvas.classList.remove('dragging-support');
+    gesture.active = false;
+    gesture.pointerId = null;
+    gesture.mode = 'none';
+    gesture.supportId = null;
+    try {
+      canvas.releasePointerCapture(pointerId);
+    } catch (_) {}
+  }
+
+  function handlePointerRelease(e) {
+    if (!gesture.active || e.pointerId !== gesture.pointerId) return;
+
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+    const dragPx = Math.hypot(dx, dy);
+    const mode = gesture.mode;
+    const sid = gesture.supportId;
+    const outDir = gesture.outwardScreenDir.clone();
+
+    finishGestureCleanup(e.pointerId);
+
+    if (mode === 'wagon' && dragPx < 36) {
+      if (gameState.totalPulled > 0 || gameState.stage === 4) {
+        resetFullGame(true);
+      } else {
+        sound.playWagonBell();
+        cakeAnim.wagonResetProgress = 0.35;
+      }
+      return;
+    }
+
+    if (mode === 'treat' && sid && gameState.entities.selfPlate.canTapTreats) {
+      const sv = supportVisuals[sid];
+      if (sv) {
+        sv.hopAnim = 1.0;
+        sound.playTreatBounce(sv.index);
+        spawnBurstParticles(sv.mesh.position.clone(), 0xffe066, 7, 1.5);
+      }
+      return;
+    }
+
+    if (mode === 'support' && sid) {
+      const dragVec = dragPx > 0.001 ? new THREE.Vector2(dx / dragPx, dy / dragPx) : outDir;
+      const outwardDot = dragPx < 5 ? 1.0 : dragVec.dot(outDir);
+      const isTap = dragPx < PULL_COMMIT_PX && outwardDot >= INWARD_CANCEL_DOT;
+
+      const res = applyPullInputToLogicalState(gameState, {
+        supportId: sid,
+        dragPx,
+        outwardDot,
+        isTap
+      });
+
+      if (res.committed) {
+        triggerVisualExtractionAndPropagation(sid);
+      }
+    }
+  }
+
+  canvas.addEventListener('pointerup', handlePointerRelease);
+  canvas.addEventListener('pointercancel', (e) => {
+    if (!gesture.active || e.pointerId !== gesture.pointerId) return;
+    finishGestureCleanup(e.pointerId);
+  });
+
+  // Sound Mute Toggle Button (SVG icon only, zero text)
+  const soundBtn = document.getElementById('sound-btn');
+  const iconOn = document.getElementById('icon-sound-on');
+  const iconOff = document.getElementById('icon-sound-off');
+  soundBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    sound.unlock();
+    const nextMuted = !sound.muted;
+    sound.setMuted(nextMuted);
+    soundBtn.classList.toggle('muted', nextMuted);
+    iconOn.style.display = nextMuted ? 'none' : 'block';
+    iconOff.style.display = nextMuted ? 'block' : 'none';
+  });
+
+  /* =========================================================================
+     CHARACTER & SCENE ANIMATION LOOP
+     ========================================================================= */
+  function animateGuestCharacter(charObj, pose, elapsed, sideSign = 1, lookTowardWorld = null) {
+    // Subtle breathing
+    charObj.root.scale.y = 1 + Math.sin(elapsed * 2.6 + sideSign) * 0.018;
+
+    // Periodic blinking
+    const blinkCycle = (elapsed + (sideSign > 0 ? 0.7 : 1.9)) % 3.8;
+    const eyeScaleY = blinkCycle < 0.12 ? 0.15 : 1.0;
+    charObj.eyeL.scale.set(1, eyeScaleY, 1);
+    charObj.eyeR.scale.set(1, eyeScaleY, 1);
+
+    charObj.sweatDrop.visible = false;
+    charObj.heldFork.visible = false;
+    charObj.mouth.visible = true;
+    charObj.surpriseMouth.visible = false;
+
+    if (lookTowardWorld) {
+      charObj.root.lookAt(lookTowardWorld.x, charObj.root.position.y + 1.2, lookTowardWorld.z);
+    }
+
+    if (pose === 'IDLE_CHAT' || pose === 'PROUD_SMILE') {
+      charObj.headPivot.rotation.set(0, Math.sin(elapsed * 1.4 + sideSign) * 0.12, Math.sin(elapsed * 1.1) * 0.05);
+      charObj.armLPivot.rotation.set(-0.25, 0, 0.18);
+      charObj.armRPivot.rotation.set(-0.25, 0, -0.18);
+    } else if (pose === 'CURIOUS_PEEK' || pose === 'CURIOUS_TILT') {
+      charObj.headPivot.rotation.set(0.08, Math.sin(elapsed * 2.2) * 0.14, 0.24 * sideSign);
+      charObj.armLPivot.rotation.set(-0.45, 0, 0.15);
+      charObj.armRPivot.rotation.set(-0.65, 0, -0.15);
+    } else if (pose === 'ANTICIPATE_FORK_READY') {
+      charObj.heldFork.visible = true;
+      charObj.surpriseMouth.visible = true;
+      charObj.mouth.visible = false;
+      charObj.eyeL.scale.set(1.28, 1.28 * eyeScaleY, 1.28);
+      charObj.eyeR.scale.set(1.28, 1.28 * eyeScaleY, 1.28);
+      charObj.headPivot.rotation.set(0.14, 0, Math.sin(elapsed * 7) * 0.08);
+      charObj.armLPivot.rotation.set(-1.1, 0, 0.22);
+      charObj.armRPivot.rotation.set(-1.35 + Math.sin(elapsed * 8) * 0.16, 0, -0.18);
+    } else if (pose === 'NERVOUS_WAVE' || pose === 'HANDS_ON_CHEEKS_GASP') {
+      charObj.sweatDrop.visible = true;
+      charObj.sweatDrop.position.y = 0.26 + Math.sin(elapsed * 9) * 0.05;
+      charObj.surpriseMouth.visible = true;
+      charObj.mouth.visible = false;
+      charObj.headPivot.rotation.set(0, Math.sin(elapsed * 9) * 0.12, Math.cos(elapsed * 8) * 0.1);
+      charObj.armLPivot.rotation.set(-2.2 + Math.sin(elapsed * 11) * 0.28, 0, 0.35);
+      charObj.armRPivot.rotation.set(-2.2 - Math.sin(elapsed * 11) * 0.28, 0, -0.35);
+    } else if (pose === 'CELEBRATE_FEAST') {
+      charObj.heldFork.visible = true;
+      charObj.mouth.scale.set(1.45, 1.45, 1);
+      charObj.headPivot.rotation.set(-0.12 + Math.sin(elapsed * 8) * 0.1, 0, Math.sin(elapsed * 6) * 0.12);
+      charObj.armLPivot.rotation.set(-2.55 + Math.sin(elapsed * 10) * 0.25, 0, 0.4);
+      charObj.armRPivot.rotation.set(-2.45 - Math.sin(elapsed * 10) * 0.25, 0, -0.4);
+    } else if (pose === 'CLAP_FOR_OTHER' || pose === 'HAPPY_APPLAUSE') {
+      charObj.mouth.scale.set(1.25, 1.25, 1);
+      const clap = Math.abs(Math.sin(elapsed * 9)) * 0.32;
+      charObj.armLPivot.rotation.set(-1.35, 0, -0.25 + clap);
+      charObj.armRPivot.rotation.set(-1.35, 0, 0.25 - clap);
+      charObj.headPivot.rotation.set(Math.sin(elapsed * 6) * 0.08, 0, 0);
+    } else if (pose === 'SHOCKED_STARE_AT_PLAYER') {
+      charObj.sweatDrop.visible = true;
+      charObj.sweatDrop.position.y = 0.24 + Math.sin(elapsed * 10) * 0.06;
+      charObj.surpriseMouth.visible = true;
+      charObj.mouth.visible = false;
+      charObj.eyeL.scale.set(1.38, 1.38, 1.38);
+      charObj.eyeR.scale.set(1.38, 1.38, 1.38);
+      charObj.headPivot.rotation.set(0.16, 0, Math.sin(elapsed * 10) * 0.06);
+      charObj.armLPivot.rotation.set(-1.85, 0, -0.3);
+      charObj.armRPivot.rotation.set(-1.85, 0, 0.3);
+    }
+  }
+
+  const clock = new THREE.Clock();
+
+  function tick() {
+    requestAnimationFrame(tick);
+
+    const dt = Math.min(0.05, clock.getDelta());
+    const elapsed = clock.getElapsedTime();
+
+    // 1. Ambient balloons & wordless invite shimmer ring
+    balloons.forEach((b) => {
+      b.group.position.y = b.baseY + Math.sin(elapsed * 1.3 + b.phase) * 0.16;
+      b.group.position.x = b.baseX + Math.cos(elapsed * 0.9 + b.phase) * 0.08;
+      b.group.rotation.z = Math.sin(elapsed * 1.1 + b.phase) * 0.06;
+    });
+
+    if (invitePulseRing.visible) {
+      const s = 1 + Math.sin(elapsed * 4.5) * 0.16;
+      invitePulseRing.scale.set(s, s, 1);
+      invitePulseRing.material.opacity = 0.55 + Math.sin(elapsed * 4.5) * 0.35;
+      const fStraw = supportVisuals['F_BOT_STRAW_0'];
+      if (fStraw && !gesture.active) {
+        fStraw.mesh.position.z = fStraw.restZ + Math.max(0, Math.sin(elapsed * 3.6)) * 0.075;
+      }
+    }
+
+    // 2. Smoothly update support tug offsets, flying Bezier arcs & oozing cream streams
+    Object.values(supportVisuals).forEach((sv) => {
+      const supLogic = gameState.supports[sv.blueprint.id];
+      if (!supLogic.extracted && sv.blueprint.id !== 'F_BOT_STRAW_0') {
+        sv.mesh.position.z += (sv.restZ + sv.pullOffsetZ - sv.mesh.position.z) * Math.min(1, dt * 16);
+      } else if (!supLogic.extracted && sv.blueprint.id === 'F_BOT_STRAW_0' && !invitePulseRing.visible) {
+        sv.mesh.position.z += (sv.restZ + sv.pullOffsetZ - sv.mesh.position.z) * Math.min(1, dt * 16);
+      }
+
+      if (sv.creamGroup.visible) {
+        const curY = sv.creamGroup.scale.y;
+        const nextY = curY + (sv.targetCreamScaleY - curY) * Math.min(1, dt * 4.2);
+        const pulse = 1 + Math.sin(elapsed * 3.2 + sv.index) * 0.03;
+        sv.creamGroup.scale.set(pulse, nextY, pulse);
+      }
+
+      if (sv.flying) {
+        sv.flying.t = Math.min(1, sv.flying.t + dt * 3.1);
+        const u = sv.flying.t;
+        const inv = 1 - u;
+        // Quadratic Bezier arc to player's foreground plate
+        sv.mesh.position.set(
+          inv * inv * sv.flying.startPos.x + 2 * inv * u * sv.flying.controlPos.x + u * u * sv.flying.endPos.x,
+          inv * inv * sv.flying.startPos.y + 2 * inv * u * sv.flying.controlPos.y + u * u * sv.flying.endPos.y,
+          inv * inv * sv.flying.startPos.z + 2 * inv * u * sv.flying.controlPos.z + u * u * sv.flying.endPos.z
+        );
+        sv.mesh.quaternion.copy(sv.flying.startQuat).slerp(sv.flying.endQuat, u);
+        if (u >= 1) {
+          sv.flying = null;
+          sv.hopAnim = 0.65;
+        }
+      } else if (sv.hopAnim > 0.001 && gameState.terminalStateId !== TERMINAL_STATES.BURIED_SELF_PLATE) {
+        sv.hopAnim = Math.max(0, sv.hopAnim - dt * 2.8);
+        const dest = getSelfPlateSlotTransform(sv.landedSlotIndex);
+        sv.mesh.position.y = dest.pos.y + Math.sin(sv.hopAnim * Math.PI) * 0.36;
+      }
+    });
+
+    // Rim cream puddles grow smoothly with sideCream accumulation
+    SIDE_KEYS.forEach((sk) => {
+      const puddle = creamPuddlesBySide[sk];
+      if (puddle.visible) {
+        const targetS = Math.min(1.85, 0.35 + gameState.sideCream[sk] * 0.32);
+        puddle.scale.x += (targetS * 1.35 - puddle.scale.x) * Math.min(1, dt * 4);
+        puddle.scale.y += (targetS * 0.36 - puddle.scale.y) * Math.min(1, dt * 4);
+        puddle.scale.z += (targetS - puddle.scale.z) * Math.min(1, dt * 4);
+      }
+    });
+
+    // 3. Cake Jiggle, Stage-3 Upper Tier Tilt, and Stage-4 Whole-Cake Slide
+    cakeAnim.jiggleAmp = Math.max(0, cakeAnim.jiggleAmp - dt * 0.24);
+    const jiggleWave = Math.sin(elapsed * 22) * cakeAnim.jiggleAmp;
+
+    if (gameState.stage < 4) {
+      const targetBX = gameState.entities.cake.tiltX * 0.48;
+      const targetBZ = gameState.entities.cake.tiltZ * 0.48;
+      const stage3Boost = gameState.stage === 3 ? 1.45 : 0.75;
+      const targetUX = gameState.entities.cake.tiltX * stage3Boost;
+      const targetUZ = gameState.entities.cake.tiltZ * stage3Boost;
+
+      cakeAnim.currentBaseTiltX += (targetBX - cakeAnim.currentBaseTiltX) * Math.min(1, dt * 5.5);
+      cakeAnim.currentBaseTiltZ += (targetBZ - cakeAnim.currentBaseTiltZ) * Math.min(1, dt * 5.5);
+      cakeAnim.currentUpperTiltX += (targetUX - cakeAnim.currentUpperTiltX) * Math.min(1, dt * 5.5);
+      cakeAnim.currentUpperTiltZ += (targetUZ - cakeAnim.currentUpperTiltZ) * Math.min(1, dt * 5.5);
+
+      const wobble = gameState.stage === 3 ? Math.sin(elapsed * 6.5) * 0.032 : 0;
+      // Note: rotation.z tilts along -X/+X (positive rot.z leans left -X; negative rot.z leans right +X)
+      cakeTiltBasePivot.rotation.z = -cakeAnim.currentBaseTiltX + jiggleWave * 0.5 + wobble;
+      cakeTiltBasePivot.rotation.x = cakeAnim.currentBaseTiltZ + jiggleWave * 0.35;
+
+      upperTiersPivot.rotation.z = -cakeAnim.currentUpperTiltX + wobble * 1.3;
+      upperTiersPivot.rotation.x = cakeAnim.currentUpperTiltZ + Math.abs(wobble) * 0.5;
+      upperTiersPivot.position.x = cakeAnim.currentUpperTiltX * 0.42;
+      upperTiersPivot.position.z = cakeAnim.currentUpperTiltZ * 0.42;
+
+      topTierPivot.rotation.z = -cakeAnim.currentUpperTiltX * 0.45;
+      topTierPivot.rotation.x = cakeAnim.currentUpperTiltZ * 0.45;
+    } else if (cakeAnim.sliding) {
+      cakeAnim.slideProgress = Math.min(1, cakeAnim.slideProgress + dt * 1.85);
+      const t = cakeAnim.slideProgress;
+      // Smooth slippery ease-in-out with gentle hop onto target plate
+      const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      cakeSlideRig.position.lerpVectors(cakeAnim.slideStartPos, cakeAnim.slideTargetPos, ease);
+      cakeSlideRig.position.y += Math.sin(t * Math.PI) * 0.55;
+
+      // Elastic pudding squash upon landing
+      if (t > 0.78) {
+        const landPhase = (t - 0.78) / 0.22;
+        const squash = 1 - Math.sin(landPhase * Math.PI) * 0.22;
+        cakeSlideRig.scale.set(1 / Math.sqrt(squash), squash, 1 / Math.sqrt(squash));
+      }
+
+      if (t >= 1) {
+        cakeAnim.sliding = false;
+        finalizeCakeSlideVisuals();
+      }
+    } else {
+      // Settled elastic breathing on the target plate
+      const targetSY = cakeAnim.landedScaleY;
+      const curSY = cakeSlideRig.scale.y + (targetSY - cakeSlideRig.scale.y) * Math.min(1, dt * 7);
+      const invXZ = 1 / Math.sqrt(Math.max(0.6, curSY));
+      cakeSlideRig.scale.set(invXZ, curSY, invXZ);
+    }
+
+    // 4. Topper Couple Animation (Happy sway vs Stage-3 comical leg-kicking balance!)
+    const topState = gameState.entities.topper.state;
+    if (topState === 'PANIC_LEG_FLAIL') {
+      topperGroup.rotation.z = -upperTiersPivot.rotation.z * 0.7 + Math.sin(elapsed * 16) * 0.14;
+      groomTopper.legL.rotation.x = Math.sin(elapsed * 22) * 0.7;
+      groomTopper.legR.rotation.x = -Math.sin(elapsed * 22) * 0.7;
+      brideTopper.legL.rotation.x = -Math.sin(elapsed * 22) * 0.7;
+      brideTopper.legR.rotation.x = Math.sin(elapsed * 22) * 0.7;
+    } else if (topState !== 'TUMBLED_IN_CREAM') {
+      topperGroup.rotation.z = Math.sin(elapsed * 2.2) * 0.05;
+      groomTopper.legL.rotation.x = 0;
+      groomTopper.legR.rotation.x = 0;
+      brideTopper.legL.rotation.x = 0;
+      brideTopper.legR.rotation.x = 0;
+    }
+
+    // 5. Animate Celebrations, Stash Halo & Cake Wagon Roll-In / Reset Beacon
+    if (leftCelebrationGroup.visible) {
+      leftCelebrationGroup.rotation.y = elapsed * 0.9;
+      leftCelebrationGroup.children.forEach((ch) => {
+        if (ch.userData && ch.userData.baseY !== undefined) {
+          ch.position.y = ch.userData.baseY + Math.sin(elapsed * 4 + ch.userData.phase) * 0.18;
+        }
+      });
+    }
+    if (rightCelebrationGroup.visible) {
+      rightCelebrationGroup.rotation.y = -elapsed * 0.85;
+      rightCelebrationGroup.children.forEach((ch) => {
+        if (ch.userData && ch.userData.baseY !== undefined) {
+          ch.position.y = ch.userData.baseY + Math.sin(elapsed * 4 + ch.userData.phase) * 0.18;
+        }
+      });
+    }
+
+    if (gameState.entities.selfPlate.hasGoldenStashAura) {
+      selfStashAuraRing.material.opacity = 0.55 + Math.sin(elapsed * 4.5) * 0.3;
+      const hs = 1 + Math.sin(elapsed * 4.5) * 0.05;
+      selfStashAuraRing.scale.set(hs, hs, 1);
+    }
+
+    if (gameState.entities.cakeWagon.readyBeacon) {
+      wagonBeaconRing.material.opacity = 0.62 + Math.sin(elapsed * 5.2) * 0.34;
+      const ws = 1 + Math.sin(elapsed * 5.2) * 0.12;
+      wagonBeaconRing.scale.set(ws, ws, 1);
+      miniCakeGroup.position.y = 1.2 + Math.abs(Math.sin(elapsed * 4.5)) * 0.16;
+    } else {
+      miniCakeGroup.position.y = 1.2;
+    }
+
+    if (cakeAnim.wagonResetProgress < 1.0) {
+      cakeAnim.wagonResetProgress = Math.min(1.0, cakeAnim.wagonResetProgress + dt * 2.4);
+      const wEase = Math.sin(cakeAnim.wagonResetProgress * Math.PI);
+      wagonGroup.position.x = 4.55 - wEase * 0.85;
+    }
+
+    // 6. Animate Guests & Patissier
+    const stareTarget = gameState.terminalStateId === TERMINAL_STATES.BURIED_SELF_PLATE
+      ? new THREE.Vector3(PLATE_COORDS.front.x, TABLE_Y + 0.5, PLATE_COORDS.front.z)
+      : new THREE.Vector3(cakeSlideRig.position.x, TABLE_Y + 0.6, cakeSlideRig.position.z);
+
+    animateGuestCharacter(leftGuestChar, gameState.entities.leftGuest.pose, elapsed, -1, stareTarget);
+    animateGuestCharacter(rightGuestChar, gameState.entities.rightGuest.pose, elapsed, 1, stareTarget);
+    animateGuestCharacter(patissierChar, gameState.entities.patissier.pose, elapsed, 0.5, stareTarget);
+
+    // 7. Update 3D Sparkle & Cream Burst Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt * 1.45;
+      if (p.life <= 0) {
+        worldRoot.remove(p.mesh);
+        particles.splice(i, 1);
+        continue;
+      }
+      p.vy -= 5.8 * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      const sc = Math.max(0.01, p.life);
+      p.mesh.scale.set(sc, sc, sc);
+    }
+
+    // 8. True-3D Perspective Camera Orbit & Active Pull Parallax Update
+    camControl.azimuth += (camControl.targetAzimuth - camControl.azimuth) * Math.min(1, dt * 7.5);
+    camControl.polar += (camControl.targetPolar - camControl.polar) * Math.min(1, dt * 7.5);
+    camControl.distance += (camControl.targetDistance - camControl.distance) * Math.min(1, dt * 5.0);
+    camControl.lookAtPos.lerp(camControl.targetLookAt, Math.min(1, dt * 5.5));
+
+    const sinP = Math.sin(camControl.polar);
+    const cosP = Math.cos(camControl.polar);
+    const camX = camControl.lookAtPos.x + Math.sin(camControl.azimuth) * cosP * camControl.distance + camControl.pullParallaxOffset.x;
+    const camY = camControl.lookAtPos.y + sinP * camControl.distance + camControl.pullParallaxOffset.y;
+    const camZ = camControl.lookAtPos.z + Math.cos(camControl.azimuth) * cosP * camControl.distance - camControl.pullParallaxOffset.z;
+
+    camera.position.set(camX, Math.max(0.85, camY), camZ);
+    camera.lookAt(camControl.lookAtPos);
+
+    renderer.render(scene, camera);
+  }
+
+  window.addEventListener('resize', () => {
+    const w = window.innerWidth;
+    const h = Math.max(1, window.innerHeight);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+    if (gameState.stage < 4) {
+      camControl.targetDistance = computeResponsiveBaseDistance();
+    }
+  });
+
+  /* =========================================================================
+     DETERMINISTIC INTERACTIVE COMPLETION VERIFIER
+     Verifies Conditions 1, 2, 3, and 4 on 3 concrete inputs across the UI
+     input domain leading to 3 mutually exclusive terminal state IDs:
+     1) STATE_LANDED_LEFT_GUEST   (目標成立状態①: 左ゲスト皿へ着地・収集物無傷)
+     2) STATE_LANDED_RIGHT_GUEST  (目標成立状態②: 右ゲスト皿へ着地・収集物無傷)
+     3) STATE_BURIED_SELF_PLATE   (自動補正なし目標不成立状態: 自分のお皿直撃・収集物埋没ロック)
+     ========================================================================= */
+  function buildCriticalBalancedSnapshot() {
+    // Reach critical Stage-3 balanced board via 12 alternating pulls (4 Left, 4 Right, 4 Front)
+    const st = createInitialLogicalState();
+    const balancedSequence = [
+      'L_MID_STRAW_0', 'R_MID_STRAW_0', 'F_MID_STRAW_0',
+      'L_MID_CHOCO_0', 'R_MID_CHOCO_0', 'F_MID_CHOCO_0',
+      'L_BOT_STRAW_0', 'R_BOT_STRAW_0', 'F_BOT_STRAW_0',
+      'L_BOT_STRAW_1', 'R_BOT_STRAW_1', 'F_BOT_STRAW_1'
+    ];
+    balancedSequence.forEach((sid) => {
+      applyPullInputToLogicalState(st, {
+        supportId: sid,
+        dragPx: 48,
+        outwardDot: 0.96,
+        isTap: false
+      });
+    });
+    return st;
+  }
+
+  window.__verifyInteractiveStates = function verifyInteractiveStates() {
+    // Case 1: Leftward support drag input -> STATE_LANDED_LEFT_GUEST
+    const sLeft = buildCriticalBalancedSnapshot();
+    const inputLeft = { supportId: 'L_BOT_CHOCO_0', dragPx: 52, outwardDot: 0.95, isTap: false };
+    applyPullInputToLogicalState(sLeft, inputLeft);
+
+    // Case 2: Rightward support drag input -> STATE_LANDED_RIGHT_GUEST
+    const sRight = buildCriticalBalancedSnapshot();
+    const inputRight = { supportId: 'R_BOT_CHOCO_0', dragPx: 52, outwardDot: 0.95, isTap: false };
+    applyPullInputToLogicalState(sRight, inputRight);
+
+    // Case 3: Front/Self greedy support drag input -> STATE_BURIED_SELF_PLATE (un-autocorrected failure!)
+    const sFront = buildCriticalBalancedSnapshot();
+    const inputFront = { supportId: 'F_BOT_CHOCO_0', dragPx: 52, outwardDot: 0.95, isTap: false };
+    applyPullInputToLogicalState(sFront, inputFront);
+
+    const cases = [
+      {
+        caseName: '目標成立状態①（左のゲストのお皿へホールごと着地・収集成功）',
+        concreteInput: inputLeft,
+        firingCondition: "dragPx >= 14 && outwardDot >= -0.22 && collapsedSide === 'left' && (pulledBySide.left >= 5 || netTorque.left >= 4.55)",
+        measuredValues: {
+          pulledBySide: { ...sLeft.pulledBySide },
+          netTorque: { ...sLeft.netTorque },
+          totalCollectedOnSelfPlate: sLeft.entities.selfPlate.collectedIds.length
+        },
+        reachedStateId: sLeft.terminalStateId,
+        structuralChanges: {
+          cakeLocation: sLeft.entities.cake.location,
+          leftCelebrationVisible: sLeft.entities.leftGuest.hasConfettiBurst,
+          rightCelebrationVisible: sLeft.entities.rightGuest.hasRoseStarBurst,
+          selfStashStatus: sLeft.entities.selfPlate.stashStatus,
+          selfBuriedCreamMound: sLeft.entities.selfPlate.hasBuriedCreamMound,
+          nextExecutableActions: [...sLeft.nextExecutableActions]
+        }
+      },
+      {
+        caseName: '目標成立状態②（右のゲストのお皿へホールごと着地・収集成功）',
+        concreteInput: inputRight,
+        firingCondition: "dragPx >= 14 && outwardDot >= -0.22 && collapsedSide === 'right' && (pulledBySide.right >= 5 || netTorque.right >= 4.55)",
+        measuredValues: {
+          pulledBySide: { ...sRight.pulledBySide },
+          netTorque: { ...sRight.netTorque },
+          totalCollectedOnSelfPlate: sRight.entities.selfPlate.collectedIds.length
+        },
+        reachedStateId: sRight.terminalStateId,
+        structuralChanges: {
+          cakeLocation: sRight.entities.cake.location,
+          leftCelebrationVisible: sRight.entities.leftGuest.hasConfettiBurst,
+          rightCelebrationVisible: sRight.entities.rightGuest.hasRoseStarBurst,
+          selfStashStatus: sRight.entities.selfPlate.stashStatus,
+          selfBuriedCreamMound: sRight.entities.selfPlate.hasBuriedCreamMound,
+          nextExecutableActions: [...sRight.nextExecutableActions]
+        }
+      },
+      {
+        caseName: '目標不成立状態（自動補正なし・手前抜きすぎによる自分のお皿直撃・収集物埋没ハプニング）',
+        concreteInput: inputFront,
+        firingCondition: "dragPx >= 14 && outwardDot >= -0.22 && collapsedSide === 'front' && (pulledBySide.front >= 5 || netTorque.front >= 4.55)",
+        measuredValues: {
+          pulledBySide: { ...sFront.pulledBySide },
+          netTorque: { ...sFront.netTorque },
+          totalCollectedOnSelfPlate: sFront.entities.selfPlate.collectedIds.length
+        },
+        reachedStateId: sFront.terminalStateId,
+        structuralChanges: {
+          cakeLocation: sFront.entities.cake.location,
+          leftCelebrationVisible: sFront.entities.leftGuest.hasConfettiBurst,
+          rightCelebrationVisible: sFront.entities.rightGuest.hasRoseStarBurst,
+          selfStashStatus: sFront.entities.selfPlate.stashStatus,
+          selfBuriedCreamMound: sFront.entities.selfPlate.hasBuriedCreamMound,
+          nextExecutableActions: [...sFront.nextExecutableActions]
+        }
+      }
+    ];
+
+    const passed = (
+      sLeft.terminalStateId === TERMINAL_STATES.LANDED_LEFT_GUEST &&
+      sRight.terminalStateId === TERMINAL_STATES.LANDED_RIGHT_GUEST &&
+      sFront.terminalStateId === TERMINAL_STATES.BURIED_SELF_PLATE &&
+      sLeft.entities.selfPlate.canTapTreats === true &&
+      sFront.entities.selfPlate.canTapTreats === false &&
+      sFront.entities.selfPlate.hasBuriedCreamMound === true
+    );
+
+    if (!passed) {
+      throw new Error('Interactive state verification failed');
+    }
+    return { passed, cases };
+  };
+
+  window.addEventListener('load', () => {
+    window.__verifyInteractiveStates();
+    tick();
+  });
+})();
+
+/*
+===============================================================================
+【入力値分岐の3件の検証対応関係（window.__verifyInteractiveStates() 検証済み）】
+基準スナップショット（第3段階・傾き拮抗状態）：
+  左右・手前から交互に4本ずつ計12本を引き抜き済み（pulledBySide = { left: 4, right: 4, front: 4 }, stage = 3）
+
+1. 目標成立状態①（左のゲストのお皿へホールごと着地・収集成功）
+   - 具体的入力値：{ supportId: 'L_BOT_CHOCO_0', dragPx: 52, outwardDot: 0.95, isTap: false }
+   - 発火条件式：dragPx >= 14 && outwardDot >= -0.22 && collapsedSide === 'left' && (pulledBySide.left >= 5 || netTorque.left >= 4.55)
+   - 到達状態ID：STATE_LANDED_LEFT_GUEST
+   - 発生する構造変化：3段ケーキ全体が左ゲスト皿（x = -3.25, z = 0.38）へ滑り落ちて着地し、左皿上に3D黄金スター紙吹雪群（leftCelebrationGroup）が出現、左ゲストがフォークを掲げる歓喜姿勢（CELEBRATE_FEAST）へ遷移。手前の自分のお皿の13個のイチゴ・チョコ棒は無傷で黄金オーラが点灯し（stashStatus = 'SAFE_HARVESTED'）、次に実行可能な操作が ['TAP_HARVESTED_TREATS', 'TAP_CAKE_WAGON', 'ORBIT_CAMERA'] に切り替わる。
+
+2. 目標成立状態②（右のゲストのお皿へホールごと着地・収集成功）
+   - 具体的入力値：{ supportId: 'R_BOT_CHOCO_0', dragPx: 52, outwardDot: 0.95, isTap: false }
+   - 発火条件式：dragPx >= 14 && outwardDot >= -0.22 && collapsedSide === 'right' && (pulledBySide.right >= 5 || netTorque.right >= 4.55)
+   - 到達状態ID：STATE_LANDED_RIGHT_GUEST
+   - 発生する構造変化：3段ケーキ全体が右ゲスト皿（x = +3.25, z = 0.38）へ滑り落ちて着地し、右皿上に3Dローズリボン＆花びら噴水群（rightCelebrationGroup）が出現、右ゲストが歓喜姿勢（CELEBRATE_FEAST）・左ゲストが祝福拍手姿勢（CLAP_FOR_OTHER）へ遷移。自分のお皿の収集物13個は無傷（stashStatus = 'SAFE_HARVESTED'）で、次に実行可能な操作が ['TAP_HARVESTED_TREATS', 'TAP_CAKE_WAGON', 'ORBIT_CAMERA'] に切り替わる。
+
+3. 目標不成立状態（自動補正なし・手前抜きすぎ過負荷による自分のお皿直撃・収集物埋没ハプニング）
+   - 具体的入力値：{ supportId: 'F_BOT_CHOCO_0', dragPx: 52, outwardDot: 0.95, isTap: false }
+   - 発火条件式：dragPx >= 14 && outwardDot >= -0.22 && collapsedSide === 'front' && (pulledBySide.front >= 5 || netTorque.front >= 4.55)
+   - 到達状態ID：STATE_BURIED_SELF_PLATE
+   - 発生する構造変化：ゲスト皿への自動振り替え補正を行わず、3段ケーキが手前の自分のお皿（x = 0, z = 3.18）へ直撃落下して3D特大生クリーム雪崩メッシュ群（selfBuriedCreamMoundGroup）が生成され、集めた13個のイチゴ・チョコ棒がクリームの下に物理埋没・ロック（stashStatus = 'BURIED_LOCKED', canTapTreats = false）され、飾り人形が逆さまに埋まり、全ゲスト・パティシエがプレイヤーを凝視する仰天状態（SHOCKED_STARE_AT_PLAYER）へ遷移。お菓子タップ操作が無効化され、次に実行可能な操作が ['TAP_CAKE_WAGON', 'ORBIT_CAMERA'] のみに制限される。
+===============================================================================
+*/
+</script>
+</body>
+</html>
