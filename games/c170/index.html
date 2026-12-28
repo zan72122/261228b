@@ -1,0 +1,2473 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>🔌🔋✨</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fff2df;
+    touch-action: none;
+  }
+  #canvas-container {
+    width: 100%;
+    height: 100%;
+    position: fixed;
+    inset: 0;
+    touch-action: none;
+    cursor: grab;
+  }
+  #canvas-container.dragging {
+    cursor: grabbing;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="canvas-container"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+/* ============================================================================
+ * 数値仕様・定数定義（核の指示文「1台目」〜段階進行・物理・蓄積物量）
+ * ============================================================================ */
+const SPEC = Object.freeze({
+  FIRST_DEVICE_INDEX: 1,          // 核の指示文「1台目の充電が完了すると〜」
+  STAGE_TIERS: [
+    // 第1段階（1台目）：スマホ
+    { id: 0, nodes: 12, segLen: 0.21, gripHeight: 2.55, tipMass: 1.9, damping: 0.988, radius: 0.068, color: 0xff6b8b, bodyColor: 0x3b82f6 },
+    // 第2段階（2台目）：タブレット
+    { id: 1, nodes: 16, segLen: 0.22, gripHeight: 3.45, tipMass: 2.7, damping: 0.991, radius: 0.075, color: 0x38bdf8, bodyColor: 0x10b981 },
+    // 第3段階（3台目）：大型・特殊機器A（レトロラジカセ型ガジェット）
+    { id: 2, nodes: 20, segLen: 0.23, gripHeight: 4.35, tipMass: 3.6, damping: 0.993, radius: 0.084, color: 0xfbbf24, bodyColor: 0xf97316 },
+    // 第4段階（4台目以降）：大型・特殊機器B（キューブモニターロボ）
+    { id: 3, nodes: 24, segLen: 0.23, gripHeight: 5.10, tipMass: 4.5, damping: 0.994, radius: 0.090, color: 0xa855f7, bodyColor: 0xec4899 }
+  ],
+  SNAP_RADIUS: 1.75,              // 寛容な吸着有効半径（3Dワールド単位）
+  TURBO_SPEED_MIN: 3.20,          // 虹色急速充電の下限スイング速度（単位/秒）
+  OVERLOAD_SPEED_MIN: 13.50,      // 過負荷バンパー弾かれ閾値速度（単位/秒）
+  LIFT_DRAG_REQUIRED: 0.60,       // 空振り落下後、プラグを持ち上げるのに必要なドラッグ距離
+  GENTLE_CHARGE_RATE: 0.55,       // 穏やか接続時の充電速度（/秒）
+  RAINBOW_CHARGE_RATE: 1.35,      // 虹色接続時の急速充電速度（/秒）
+  TAP_BOOST_CHARGE_ADD: 0.14,     // 虹色充電中の追撃タップ加算量
+  MAX_TAP_BOOSTS: 5,              // 1台あたりの追撃タップ上限回数
+  GENTLE_STAR_REWARD: 2,          // 穏やか充電完了時のスター粒獲得数
+  RAINBOW_STAR_REWARD: 5,         // 虹色急速充電完了時の基本スター粒獲得数
+  MAX_RACK_DEVICES: 12,           // 机上コレクションラックに実体並列する最大台数
+  MAX_JAR_STARS: 80,              // ガラス瓶内に物理堆積する3Dスター粒の上限メッシュ数
+  JAR_TIER_THRESHOLDS: [10, 25, 45] // 瓶の蓄積による机上イルミネーション進化閾値
+});
+
+/* ============================================================================
+ * 入力値に基づく排他的状態遷移判定関数（完了条件1, 2, 4の中核ロジック）
+ * ============================================================================ */
+function evaluatePlugTransition({ distToPort, tipSpeed, plugMode }) {
+  // 既に落下接地ロック中、または充電ロック中のタップは新規接続に遷移しない
+  if (plugMode === 'GROUNDED_LOCKED') {
+    return {
+      stateId: 'STATE_GROUNDED_BLOCKED',
+      canConnect: false,
+      canTapBoost: false
+    };
+  }
+  if (plugMode === 'LOCKED_RAINBOW_SURGE') {
+    return {
+      stateId: 'STATE_RAINBOW_TAP_BOOST',
+      canConnect: false,
+      canTapBoost: true
+    };
+  }
+  if (plugMode === 'LOCKED_GENTLE') {
+    return {
+      stateId: 'STATE_GENTLE_CHARGING_HOLD',
+      canConnect: false,
+      canTapBoost: false
+    };
+  }
+
+  // 1. 吸着範囲外でのタップ -> 自動補正なしの目標不成立（空振り・机上落下）
+  if (distToPort > SPEC.SNAP_RADIUS) {
+    return {
+      stateId: 'STATE_MISS_DROP',
+      canConnect: false,
+      canTapBoost: false
+    };
+  }
+
+  // 2. 吸着範囲内だが暴走スイング速度でのタップ -> 自動補正なしの目標不成立（過負荷弾かれ）
+  if (tipSpeed > SPEC.OVERLOAD_SPEED_MIN) {
+    return {
+      stateId: 'STATE_OVERLOAD_BOUNCE',
+      canConnect: false,
+      canTapBoost: false
+    };
+  }
+
+  // 3. 吸着範囲内かつ中速ジャストスイングでのタップ -> 目標成立B（虹色急速充電＆連鎖共鳴）
+  if (tipSpeed > SPEC.TURBO_SPEED_MIN && tipSpeed <= SPEC.OVERLOAD_SPEED_MIN) {
+    return {
+      stateId: 'STATE_CONNECT_RAINBOW_SURGE',
+      canConnect: true,
+      canTapBoost: true
+    };
+  }
+
+  // 4. 吸着範囲内かつ低速・静止スイングでのタップ -> 目標成立A（穏やか吸着・通常充電）
+  return {
+    stateId: 'STATE_CONNECT_GENTLE',
+    canConnect: true,
+    canTapBoost: false
+  };
+}
+
+/* ============================================================================
+ * 完了条件4：有効入力範囲内の具体的入力値による到達状態ID検証アサーション
+ * ============================================================================ */
+function verifyInteractiveStateTransitions() {
+  const case1 = evaluatePlugTransition({ distToPort: 3.40, tipSpeed: 2.10, plugMode: 'IDLE_SWING' });
+  const case2 = evaluatePlugTransition({ distToPort: 0.85, tipSpeed: 1.50, plugMode: 'IDLE_SWING' });
+  const case3 = evaluatePlugTransition({ distToPort: 0.90, tipSpeed: 7.50, plugMode: 'IDLE_SWING' });
+  const case4 = evaluatePlugTransition({ distToPort: 1.10, tipSpeed: 16.80, plugMode: 'IDLE_SWING' });
+
+  console.assert(case1.stateId === 'STATE_MISS_DROP', 'Verification failed for Case 1');
+  console.assert(case2.stateId === 'STATE_CONNECT_GENTLE', 'Verification failed for Case 2');
+  console.assert(case3.stateId === 'STATE_CONNECT_RAINBOW_SURGE', 'Verification failed for Case 3');
+  console.assert(case4.stateId === 'STATE_OVERLOAD_BOUNCE', 'Verification failed for Case 4');
+
+  window.__VERIFICATION_REPORT__ = [
+    {
+      input: { distToPort: 3.40, tipSpeed: 2.10, plugMode: 'IDLE_SWING' },
+      condition: 'distToPort > 1.75',
+      arrivalStateId: case1.stateId,
+      structuralChange: 'プラグが机面(y=0.11)へ落下しGROUNDED_LOCKEDへ遷移、土煙リング生成、タップ接続無効化（0.60以上のドラッグ持ち上げ必須）'
+    },
+    {
+      input: { distToPort: 0.85, tipSpeed: 1.50, plugMode: 'IDLE_SWING' },
+      condition: 'distToPort <= 1.75 && tipSpeed <= 3.20',
+      arrivalStateId: case2.stateId,
+      structuralChange: 'ソケットへ吸着固定(LOCKED_GENTLE)、緑ハロー生成、通常速度(0.55/s)で充電、完了時スター2個蓄積（追撃タップ・連鎖なし）'
+    },
+    {
+      input: { distToPort: 0.90, tipSpeed: 7.50, plugMode: 'IDLE_SWING' },
+      condition: 'distToPort <= 1.75 && 3.20 < tipSpeed <= 13.50',
+      arrivalStateId: case3.stateId,
+      structuralChange: '虹色プリズム爆発と共に吸着固定(LOCKED_RAINBOW_SURGE)、急速充電(1.35/s)、追撃タップ解放、接続済み機器列への連鎖共鳴ウェーブ発火＆大量スター蓄積'
+    },
+    {
+      input: { distToPort: 1.10, tipSpeed: 16.80, plugMode: 'IDLE_SWING' },
+      condition: 'distToPort <= 1.75 && tipSpeed > 13.50',
+      arrivalStateId: case4.stateId,
+      structuralChange: '接続拒絶・逆方向3D反発インパルス付与(RECOIL_BOUNCE)、機器傾き揺れ＆頭上に3Dめまい星クラウン出現、再減衰まで接続不成立'
+    }
+  ];
+}
+verifyInteractiveStateTransitions();
+
+/* ============================================================================
+ * Web Audio プロシージャル効果音シンセサイザー（完全ノンバーバル音響フィードバック）
+ * ============================================================================ */
+class SoundSynth {
+  constructor() {
+    this.ctx = null;
+    this.lastMagnetTick = 0;
+  }
+  unlock() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  playTone(freqStart, freqEnd, duration, type = 'sine', gainVal = 0.14, delay = 0) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(30, freqStart), now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, freqEnd), now + duration);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(gainVal, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+  playSnapGentle() {
+    this.playTone(320, 640, 0.11, 'triangle', 0.18, 0);
+    this.playTone(640, 960, 0.16, 'sine', 0.15, 0.06);
+  }
+  playSnapRainbow() {
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    notes.forEach((n, i) => {
+      this.playTone(n, n * 1.06, 0.22, 'triangle', 0.14, i * 0.045);
+    });
+  }
+  playMissDrop() {
+    this.playTone(240, 88, 0.22, 'sine', 0.20, 0);
+    this.playTone(130, 72, 0.16, 'triangle', 0.14, 0.12);
+  }
+  playOverloadBounce() {
+    this.playTone(220, 620, 0.12, 'sawtooth', 0.11, 0);
+    this.playTone(580, 190, 0.26, 'sawtooth', 0.11, 0.09);
+  }
+  playLiftPop() {
+    this.playTone(280, 520, 0.10, 'sine', 0.12, 0);
+  }
+  playStarClink(pitchIndex = 0) {
+    const base = 880 * Math.pow(1.06, pitchIndex % 12);
+    this.playTone(base, base * 1.25, 0.14, 'sine', 0.09, 0);
+  }
+  playDeviceComplete(isRainbow) {
+    const chord = isRainbow ? [523.25, 659.25, 783.99, 1046.5, 1567.98] : [440, 554.37, 659.25, 880];
+    chord.forEach((f, idx) => {
+      this.playTone(f, f * 1.02, 0.30, 'triangle', 0.13, idx * 0.06);
+    });
+  }
+  playMagnetPulse(speedMode, time) {
+    if (!this.ctx || time - this.lastMagnetTick < 0.24) return;
+    this.lastMagnetTick = time;
+    if (speedMode === 'OVERLOAD') {
+      this.playTone(740, 660, 0.07, 'square', 0.05, 0);
+    } else if (speedMode === 'RAINBOW') {
+      this.playTone(660, 880, 0.08, 'sine', 0.06, 0);
+    } else {
+      this.playTone(440, 520, 0.08, 'sine', 0.05, 0);
+    }
+  }
+}
+const sfx = new SoundSynth();
+
+/* ============================================================================
+ * プロシージャルPBRテクスチャ生成（文字ゼロ・完全図形のみ）
+ * ============================================================================ */
+function createWoodTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#d9a066';
+  ctx.fillRect(0, 0, 512, 512);
+
+  for (let i = 0; i < 80; i++) {
+    const y = (i / 80) * 512;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(168, 108, 52, 0.14)' : 'rgba(255, 224, 182, 0.12)';
+    ctx.fillRect(0, y, 512, 5 + (i % 4) * 2);
+  }
+  ctx.strokeStyle = 'rgba(120, 72, 30, 0.16)';
+  ctx.lineWidth = 2;
+  for (let p = 1; p < 6; p++) {
+    const py = p * (512 / 6);
+    ctx.beginPath();
+    ctx.moveTo(0, py);
+    ctx.lineTo(512, py);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createDeskMatTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#88e0d0';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // 優しいドット模様
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  for (let x = 24; x < 512; x += 32) {
+    for (let y = 24; y < 512; y += 32) {
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // ステッチ枠線（文字なし）
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+  ctx.lineWidth = 4;
+  ctx.setLineDash([12, 10]);
+  ctx.strokeRect(18, 18, 476, 476);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function drawStarPolygon(ctx, cx, cy, spikes, outerR, innerR, rot = 0) {
+  ctx.beginPath();
+  for (let i = 0; i < spikes * 2; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const a = rot + (i * Math.PI) / spikes - Math.PI / 2;
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function drawLightningPolygon(ctx, cx, cy, scale) {
+  ctx.beginPath();
+  ctx.moveTo(cx + 4 * scale, cy - 18 * scale);
+  ctx.lineTo(cx - 10 * scale, cy + 2 * scale);
+  ctx.lineTo(cx - 1 * scale, cy + 2 * scale);
+  ctx.lineTo(cx - 5 * scale, cy + 18 * scale);
+  ctx.lineTo(cx + 11 * scale, cy - 2 * scale);
+  ctx.lineTo(cx + 1 * scale, cy - 2 * scale);
+  ctx.closePath();
+}
+
+/* ============================================================================
+ * 機器画面のプロシージャル描画クラス（完全ノンバーバル：表情と電池アイコンのみ）
+ * ============================================================================ */
+class ScreenDisplay {
+  constructor() {
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = 256;
+    this.canvas.height = 256;
+    this.ctx = this.canvas.getContext('2d');
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+  }
+
+  render(mode, charge, time, accentHue = 200) {
+    const ctx = this.ctx;
+    const w = 256, h = 256;
+    ctx.clearRect(0, 0, w, h);
+
+    // 背景
+    if (mode === 'CHARGING_RAINBOW' || mode === 'RESONANCE_WAVE') {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      for (let s = 0; s <= 4; s++) {
+        const hue = ((time * 220) + s * 72) % 360;
+        grad.addColorStop(s / 4, `hsl(${hue}, 90%, 60%)`);
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    } else if (mode === 'CHARGING_GENTLE') {
+      const grad = ctx.createLinearGradient(0, h, 0, 0);
+      grad.addColorStop(0, '#10b981');
+      grad.addColorStop(1, '#064e3b');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    } else if (mode === 'ARCHIVED_GLOW') {
+      const grad = ctx.createRadialGradient(w / 2, h / 2, 16, w / 2, h / 2, 150);
+      grad.addColorStop(0, `hsl(${accentHue}, 92%, 72%)`);
+      grad.addColorStop(1, `hsl(${(accentHue + 35) % 360}, 82%, 48%)`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    } else if (mode === 'OVERLOADED') {
+      ctx.fillStyle = Math.sin(time * 24) > 0 ? '#450a0a' : '#2e1065';
+      ctx.fillRect(0, 0, w, h);
+    } else if (mode === 'MISSED') {
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      // HUNGRY (待機中)
+      ctx.fillStyle = '#172033';
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // コミカルな顔の表情（上部）
+    const faceY = 78;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (mode === 'HUNGRY') {
+      // 眠そうな目 ( -  - )
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(68, faceY);
+      ctx.quadraticCurveTo(86, faceY + 10, 104, faceY);
+      ctx.moveTo(152, faceY);
+      ctx.quadraticCurveTo(170, faceY + 10, 188, faceY);
+      ctx.stroke();
+      // への字口
+      ctx.beginPath();
+      ctx.arc(128, faceY + 38, 14, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+    } else if (mode === 'MISSED') {
+      // びっくり丸目 + 汗しずく
+      ctx.strokeStyle = '#fcd34d';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(86, faceY, 14, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(170, faceY, 14, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(128, faceY + 30, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      // 汗マーク（しずく図形）
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(212, 42);
+      ctx.quadraticCurveTo(226, 64, 212, 74);
+      ctx.quadraticCurveTo(198, 64, 212, 42);
+      ctx.fill();
+    } else if (mode === 'OVERLOADED') {
+      // ぐるぐる渦巻き目
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 6;
+      [84, 172].forEach((cx, idx) => {
+        const dir = idx === 0 ? 1 : -1;
+        ctx.beginPath();
+        for (let a = 0; a < Math.PI * 3.6; a += 0.25) {
+          const r = 2 + a * 2.2;
+          const ang = a * dir + time * 10 * dir;
+          const px = cx + Math.cos(ang) * r;
+          const py = faceY + Math.sin(ang) * r;
+          if (a === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      });
+      // 波線口
+      ctx.beginPath();
+      for (let x = 100; x <= 156; x += 7) {
+        const y = faceY + 32 + Math.sin(x * 0.35 + time * 20) * 5;
+        if (x === 100) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    } else if (mode === 'CHARGING_RAINBOW' || mode === 'RESONANCE_WAVE') {
+      // キラキラ星目 ★ ★
+      ctx.fillStyle = '#ffffff';
+      drawStarPolygon(ctx, 84, faceY, 5, 22, 10, time * 3);
+      ctx.fill();
+      drawStarPolygon(ctx, 172, faceY, 5, 22, 10, -time * 3);
+      ctx.fill();
+      // 満面の笑顔
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(128, faceY + 22, 22, 0, Math.PI);
+      ctx.fill();
+    } else {
+      // にっこり目 ^ ^
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.arc(84, faceY + 6, 16, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(172, faceY + 6, 16, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(128, faceY + 18, 18, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    }
+
+    // バッテリーアイコン枠（下部）
+    const bx = 48, by = 142, bw = 152, bh = 74;
+    ctx.strokeStyle = mode === 'HUNGRY' ? '#64748b' : '#ffffff';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 14);
+    ctx.stroke();
+    // バッテリー突起端子
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.beginPath();
+    ctx.roundRect(bx + bw + 4, by + 20, 12, 34, 5);
+    ctx.fill();
+
+    // バッテリー5段階セルバー
+    const cells = 5;
+    const pad = 10;
+    const gap = 6;
+    const cellW = (bw - pad * 2 - gap * (cells - 1)) / cells;
+    const cellH = bh - pad * 2;
+
+    if (mode === 'HUNGRY' || mode === 'MISSED') {
+      // 赤点滅の残り1セル
+      if (Math.sin(time * 7) > -0.2) {
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.roundRect(bx + pad, by + pad, cellW, cellH, 6);
+        ctx.fill();
+      }
+    } else {
+      const filledFloat = Math.max(0, Math.min(1, charge)) * cells;
+      for (let i = 0; i < cells; i++) {
+        const ratio = Math.max(0, Math.min(1, filledFloat - i));
+        if (ratio <= 0.01) continue;
+        if (mode === 'CHARGING_RAINBOW' || mode === 'RESONANCE_WAVE') {
+          ctx.fillStyle = '#ffffff';
+        } else if (mode === 'ARCHIVED_GLOW') {
+          ctx.fillStyle = '#fef08a';
+        } else {
+          ctx.fillStyle = '#6ee7b7';
+        }
+        const cx = bx + pad + i * (cellW + gap);
+        ctx.beginPath();
+        ctx.roundRect(cx, by + pad + cellH * (1 - ratio), cellW, cellH * ratio, 5);
+        ctx.fill();
+      }
+    }
+
+    // 満充電・急速充電時のカミナリ図形マーク
+    if (mode === 'ARCHIVED_GLOW' || mode === 'CHARGING_RAINBOW' || mode === 'RESONANCE_WAVE') {
+      ctx.fillStyle = mode === 'ARCHIVED_GLOW' ? '#f97316' : '#facc15';
+      drawLightningPolygon(ctx, bx + bw / 2, by + bh / 2, 1.35 + Math.sin(time * 12) * 0.12);
+      ctx.fill();
+    }
+
+    this.texture.needsUpdate = true;
+  }
+}
+
+/* ============================================================================
+ * 3D星メッシュジオメトリ生成ヘルパー
+ * ============================================================================ */
+function createStar3DGeometry(outerR = 0.20, innerR = 0.09, depth = 0.09) {
+  const shape = new THREE.Shape();
+  const spikes = 5;
+  for (let i = 0; i < spikes * 2; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const a = (i * Math.PI) / spikes - Math.PI / 2;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) shape.moveTo(x, y);
+    else shape.lineTo(x, y);
+  }
+  shape.closePath();
+  const geom = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: 0.025,
+    bevelSize: 0.02,
+    bevelSegments: 2
+  });
+  geom.center();
+  return geom;
+}
+const SHARED_STAR_GEOM = createStar3DGeometry();
+
+/* ============================================================================
+ * GCゼロの高速チューブメッシュ頂点更新（Parallel Transport Frame）
+ * ============================================================================ */
+function createDynamicTubeGeometry(tubularSegments, radialSegments) {
+  const vertexCount = (tubularSegments + 1) * (radialSegments + 1);
+  const positions = new Float32Array(vertexCount * 3);
+  const normals = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+  const indices = [];
+
+  for (let j = 0; j <= tubularSegments; j++) {
+    for (let i = 0; i <= radialSegments; i++) {
+      const idx = (j * (radialSegments + 1) + i) * 2;
+      uvs[idx] = i / radialSegments;
+      uvs[idx + 1] = j / tubularSegments;
+    }
+  }
+  for (let j = 1; j <= tubularSegments; j++) {
+    for (let i = 1; i <= radialSegments; i++) {
+      const a = (radialSegments + 1) * (j - 1) + (i - 1);
+      const b = (radialSegments + 1) * j + (i - 1);
+      const c = (radialSegments + 1) * j + i;
+      const d = (radialSegments + 1) * (j - 1) + i;
+      indices.push(a, b, d, b, c, d);
+    }
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setIndex(indices);
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.userData = { tubularSegments, radialSegments };
+  return geom;
+}
+
+const _ptTangents = [];
+const _ptNormals = [];
+const _ptBinormals = [];
+const _tmpVec = new THREE.Vector3();
+const _tmpAxis = new THREE.Vector3();
+const _tmpMat = new THREE.Matrix4();
+
+function updateDynamicTubeGeometry(geom, points, radius) {
+  const { tubularSegments, radialSegments } = geom.userData;
+  const curve = new THREE.CatmullRomCurve3(points);
+  const sampled = curve.getPoints(tubularSegments);
+
+  for (let i = 0; i <= tubularSegments; i++) {
+    if (!_ptTangents[i]) {
+      _ptTangents[i] = new THREE.Vector3();
+      _ptNormals[i] = new THREE.Vector3();
+      _ptBinormals[i] = new THREE.Vector3();
+    }
+    curve.getTangent(i / tubularSegments, _ptTangents[i]).normalize();
+  }
+
+  // 初期法線ベクトル
+  const t0 = _ptTangents[0];
+  _tmpVec.set(0, 0, 1);
+  if (Math.abs(t0.dot(_tmpVec)) > 0.9) _tmpVec.set(1, 0, 0);
+  _ptNormals[0].crossVectors(t0, _tmpVec).normalize();
+  _ptBinormals[0].crossVectors(t0, _ptNormals[0]).normalize();
+
+  for (let i = 1; i <= tubularSegments; i++) {
+    _ptNormals[i].copy(_ptNormals[i - 1]);
+    _ptBinormals[i].copy(_ptBinormals[i - 1]);
+    _tmpAxis.crossVectors(_ptTangents[i - 1], _ptTangents[i]);
+    if (_tmpAxis.lengthSq() > 1e-8) {
+      _tmpAxis.normalize();
+      const dot = THREE.MathUtils.clamp(_ptTangents[i - 1].dot(_ptTangents[i]), -1, 1);
+      const theta = Math.acos(dot);
+      _tmpMat.makeRotationAxis(_tmpAxis, theta);
+      _ptNormals[i].applyMatrix4(_tmpMat).normalize();
+    }
+    _ptBinormals[i].crossVectors(_ptTangents[i], _ptNormals[i]).normalize();
+  }
+
+  const posArr = geom.attributes.position.array;
+  const normArr = geom.attributes.normal.array;
+  let ptr = 0;
+
+  for (let j = 0; j <= tubularSegments; j++) {
+    const P = sampled[j];
+    const N = _ptNormals[j];
+    const B = _ptBinormals[j];
+    for (let i = 0; i <= radialSegments; i++) {
+      const v = (i / radialSegments) * Math.PI * 2;
+      const sin = Math.sin(v);
+      const cos = -Math.cos(v);
+      const nx = cos * N.x + sin * B.x;
+      const ny = cos * N.y + sin * B.y;
+      const nz = cos * N.z + sin * B.z;
+
+      normArr[ptr] = nx;
+      normArr[ptr + 1] = ny;
+      normArr[ptr + 2] = nz;
+
+      posArr[ptr] = P.x + radius * nx;
+      posArr[ptr + 1] = P.y + radius * ny;
+      posArr[ptr + 2] = P.z + radius * nz;
+      ptr += 3;
+    }
+  }
+  geom.attributes.position.needsUpdate = true;
+  geom.attributes.normal.needsUpdate = true;
+  geom.computeBoundingSphere();
+}
+
+/* ============================================================================
+ * Three.js シーン構築（本物の3Dメッシュ・透視投影・PBR・影・ACES）
+ * ============================================================================ */
+const container = document.getElementById('canvas-container');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xfff1dc);
+scene.fog = new THREE.FogExp2(0xfff1dc, 0.018);
+
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = pmremGenerator.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 80);
+camera.position.set(0, 7.2, 8.8);
+const cameraLookTarget = new THREE.Vector3(0, 0.6, -0.3);
+camera.lookAt(cameraLookTarget);
+
+// ライティング
+const hemiLight = new THREE.HemisphereLight(0xfff8ee, 0xd4a373, 0.85);
+scene.add(hemiLight);
+
+const dirLight = new THREE.DirectionalLight(0xfff5e4, 1.55);
+dirLight.position.set(-5.5, 11.5, 6.5);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(2048, 2048);
+dirLight.shadow.camera.near = 1.0;
+dirLight.shadow.camera.far = 28;
+dirLight.shadow.camera.left = -9.5;
+dirLight.shadow.camera.right = 9.5;
+dirLight.shadow.camera.top = 9.5;
+dirLight.shadow.camera.bottom = -9.5;
+dirLight.shadow.bias = -0.0005;
+scene.add(dirLight);
+
+const lampLight = new THREE.SpotLight(0xffd699, 18, 16, Math.PI * 0.34, 0.5, 1.2);
+lampLight.position.set(5.6, 4.4, 1.2);
+lampLight.target.position.set(1.2, 0, 0.5);
+lampLight.castShadow = true;
+scene.add(lampLight);
+scene.add(lampLight.target);
+
+const portGlowLight = new THREE.PointLight(0x34d399, 0, 4.5);
+scene.add(portGlowLight);
+
+/* ============================================================================
+ * 机・文房具・電源ハブ・蓄積用スタージャー（3D実体メッシュ群）
+ * ============================================================================ */
+const deskGroup = new THREE.Group();
+scene.add(deskGroup);
+
+// 木製机天板
+const woodTex = createWoodTexture();
+const deskTopMat = new THREE.MeshStandardMaterial({
+  map: woodTex,
+  roughness: 0.58,
+  metalness: 0.04
+});
+const deskTop = new THREE.Mesh(new RoundedBoxGeometry(19.0, 0.7, 12.5, 5, 0.18), deskTopMat);
+deskTop.position.set(0, -0.35, -0.4);
+deskTop.receiveShadow = true;
+deskGroup.add(deskTop);
+
+// 机の脚（4本：カメラの遠近変化で立体的に見える）
+const legMat = new THREE.MeshStandardMaterial({ color: 0x8c5a32, roughness: 0.65 });
+[[-8.2, -5.2], [8.2, -5.2], [-8.2, 4.4], [8.2, 4.4]].forEach(([lx, lz]) => {
+  const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.24, 6.5, 16), legMat);
+  leg.position.set(lx, -3.7, lz);
+  deskGroup.add(leg);
+});
+
+// カラフルなデスクマット
+const matMesh = new THREE.Mesh(
+  new RoundedBoxGeometry(12.2, 0.05, 7.6, 4, 0.02),
+  new THREE.MeshStandardMaterial({ map: createDeskMatTexture(), roughness: 0.78, metalness: 0.02 })
+);
+matMesh.position.set(-0.3, 0.02, 0.3);
+matMesh.receiveShadow = true;
+deskGroup.add(matMesh);
+
+// 奥の充電済み機器コレクションラック台座
+const rackBar = new THREE.Mesh(
+  new RoundedBoxGeometry(10.8, 0.18, 1.55, 4, 0.06),
+  new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.45, metalness: 0.08 })
+);
+rackBar.position.set(-1.2, 0.09, -3.65);
+rackBar.receiveShadow = true;
+rackBar.castShadow = true;
+deskGroup.add(rackBar);
+
+// マルチポートUSB電源ハブ（ケーブルの供給元＆デイジーチェーン起点）
+const powerHubGroup = new THREE.Group();
+powerHubGroup.position.set(-7.3, 0, -3.55);
+deskGroup.add(powerHubGroup);
+
+const hubBody = new THREE.Mesh(
+  new RoundedBoxGeometry(1.45, 0.72, 1.55, 5, 0.16),
+  new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25, metalness: 0.1 })
+);
+hubBody.position.y = 0.36;
+hubBody.castShadow = true;
+hubBody.receiveShadow = true;
+powerHubGroup.add(hubBody);
+
+const hubAccent = new THREE.Mesh(
+  new RoundedBoxGeometry(1.25, 0.14, 1.35, 4, 0.05),
+  new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.3 })
+);
+hubAccent.position.y = 0.73;
+powerHubGroup.add(hubAccent);
+
+const hubLed = new THREE.Mesh(
+  new THREE.SphereGeometry(0.11, 16, 16),
+  new THREE.MeshStandardMaterial({ color: 0x34d399, emissive: 0x10b981, emissiveIntensity: 1.8 })
+);
+hubLed.position.set(0, 0.82, 0.35);
+powerHubGroup.add(hubLed);
+
+// 蓄積要素2：透明ガラスの「エネルギースター瓶（Star Energy Jar）」
+const starJarGroup = new THREE.Group();
+starJarGroup.position.set(5.45, 0.02, -2.35);
+deskGroup.add(starJarGroup);
+
+const jarCoaster = new THREE.Mesh(
+  new THREE.CylinderGeometry(1.28, 1.36, 0.18, 32),
+  new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.35, metalness: 0.2 })
+);
+jarCoaster.position.y = 0.09;
+jarCoaster.receiveShadow = true;
+jarCoaster.castShadow = true;
+starJarGroup.add(jarCoaster);
+
+// コースター周囲の3段階進化リング
+const jarTierRings = [];
+for (let t = 0; t < 3; t++) {
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(1.38 + t * 0.13, 0.035, 12, 48),
+    new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
+      roughness: 0.3
+    })
+  );
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 0.06;
+  starJarGroup.add(ring);
+  jarTierRings.push(ring);
+}
+
+const jarGlassMat = new THREE.MeshPhysicalMaterial({
+  color: 0xe0f2fe,
+  roughness: 0.08,
+  metalness: 0.05,
+  transmission: 0.78,
+  transparent: true,
+  opacity: 0.55,
+  thickness: 0.35,
+  clearcoat: 1.0,
+  side: THREE.DoubleSide
+});
+const jarWall = new THREE.Mesh(new THREE.CylinderGeometry(1.08, 0.98, 2.35, 32, 1, true), jarGlassMat);
+jarWall.position.y = 1.32;
+starJarGroup.add(jarWall);
+
+const jarRim = new THREE.Mesh(new THREE.TorusGeometry(1.08, 0.07, 16, 36), jarGlassMat);
+jarRim.rotation.x = Math.PI / 2;
+jarRim.position.y = 2.49;
+starJarGroup.add(jarRim);
+
+// 瓶の蓄積で点灯する机奥の3Dフェアリーライト電球列
+const fairyBulbs = [];
+const fairyCurvePoints = [];
+for (let i = 0; i <= 10; i++) {
+  const fx = -7.2 + i * 1.45;
+  const fy = 1.65 - Math.sin((i / 10) * Math.PI) * 0.45;
+  fairyCurvePoints.push(new THREE.Vector3(fx, fy, -4.85));
+}
+const fairyWire = new THREE.Mesh(
+  new THREE.TubeGeometry(new THREE.CatmullRomCurve3(fairyCurvePoints), 40, 0.025, 8, false),
+  new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.6 })
+);
+deskGroup.add(fairyWire);
+
+for (let i = 1; i < 10; i++) {
+  const pt = fairyCurvePoints[i];
+  const hueColor = new THREE.Color().setHSL((i / 9) * 0.85, 0.85, 0.6);
+  const bulbMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: hueColor,
+    emissiveIntensity: 0.08,
+    roughness: 0.2
+  });
+  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 16), bulbMat);
+  bulb.position.copy(pt).add(new THREE.Vector3(0, -0.14, 0));
+  deskGroup.add(bulb);
+  fairyBulbs.push({ mesh: bulb, baseColor: hueColor, tierReq: Math.floor((i - 1) / 3) + 1 });
+}
+
+// カラフルな文房具プロップ（マグカップ、ペン立て、デスクランプ、消しゴム）
+function buildStationeryProps() {
+  // マグカップ
+  const mugGroup = new THREE.Group();
+  mugGroup.position.set(-6.9, 0, 1.9);
+  const mugMat = new THREE.MeshStandardMaterial({ color: 0xff8fab, roughness: 0.28, metalness: 0.05 });
+  const mugBody = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.50, 1.25, 24), mugMat);
+  mugBody.position.y = 0.63;
+  mugBody.castShadow = true;
+  mugGroup.add(mugBody);
+  const mugHandle = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.08, 12, 24), mugMat);
+  mugHandle.position.set(-0.56, 0.63, 0);
+  mugGroup.add(mugHandle);
+  const coffee = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.50, 0.50, 0.06, 20),
+    new THREE.MeshStandardMaterial({ color: 0x4a2c18, roughness: 0.2 })
+  );
+  coffee.position.y = 1.18;
+  mugGroup.add(coffee);
+  deskGroup.add(mugGroup);
+
+  // ペン立て＋色鉛筆3本
+  const cupGroup = new THREE.Group();
+  cupGroup.position.set(-7.1, 0, -0.5);
+  const cup = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.52, 0.46, 1.35, 20),
+    new THREE.MeshStandardMaterial({ color: 0xfde047, roughness: 0.4 })
+  );
+  cup.position.y = 0.68;
+  cup.castShadow = true;
+  cupGroup.add(cup);
+
+  const pencilColors = [0xef4444, 0x3b82f6, 0x22c55e];
+  pencilColors.forEach((col, i) => {
+    const pGroup = new THREE.Group();
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.07, 0.07, 1.8, 8),
+      new THREE.MeshStandardMaterial({ color: col, roughness: 0.45 })
+    );
+    const cone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.07, 0.24, 8),
+      new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.6 })
+    );
+    cone.position.y = 1.02;
+    pGroup.add(shaft, cone);
+    pGroup.position.set((i - 1) * 0.16, 1.15, (i % 2) * 0.12 - 0.05);
+    pGroup.rotation.z = (i - 1) * 0.16;
+    pGroup.rotation.x = 0.1 * (i - 1);
+    cupGroup.add(pGroup);
+  });
+  deskGroup.add(cupGroup);
+
+  // デスクランプ
+  const lampGroup = new THREE.Group();
+  lampGroup.position.set(6.9, 0, 1.6);
+  const lampMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.3, metalness: 0.35 });
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.95, 0.22, 24), lampMat);
+  base.position.y = 0.11;
+  base.castShadow = true;
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 3.6, 12), lampMat);
+  stem.position.set(0.2, 1.8, 0);
+  stem.rotation.z = 0.22;
+  const shade = new THREE.Mesh(new THREE.ConeGeometry(0.82, 1.1, 24, 1, true), lampMat);
+  shade.position.set(-0.75, 3.45, -0.15);
+  shade.rotation.z = 0.85;
+  const bulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.26, 16, 16),
+    new THREE.MeshStandardMaterial({ color: 0xfffbeb, emissive: 0xfde68a, emissiveIntensity: 2.2 })
+  );
+  bulb.position.set(-0.85, 3.25, -0.15);
+  lampGroup.add(base, stem, shade, bulb);
+  deskGroup.add(lampGroup);
+
+  // パステル消しゴム
+  const eraser = new THREE.Mesh(
+    new RoundedBoxGeometry(0.85, 0.28, 0.48, 3, 0.06),
+    new THREE.MeshStandardMaterial({ color: 0x93c5fd, roughness: 0.5 })
+  );
+  eraser.position.set(4.5, 0.16, 2.7);
+  eraser.rotation.y = -0.35;
+  eraser.castShadow = true;
+  deskGroup.add(eraser);
+}
+buildStationeryProps();
+
+/* ============================================================================
+ * 4種類の段階別3Dガジェット生成（スマホ→タブレット→大型ラジカセ→キューブモニター）
+ * ============================================================================ */
+const PALETTE_CYCLE = [0x3b82f6, 0x10b981, 0xf97316, 0xec4899, 0x8b5cf6, 0x06b6d4, 0xeab308];
+
+function createDeviceEntity(deviceNumber) {
+  // deviceNumber: 1台目=1, 2台目=2, 3台目=3, 4台目=4...
+  const tierIndex = deviceNumber <= 4 ? (deviceNumber - 1) : ((deviceNumber - 1) % 3) + 1;
+  const tierSpec = SPEC.STAGE_TIERS[Math.min(deviceNumber - 1, SPEC.STAGE_TIERS.length - 1)];
+  const bodyColor = PALETTE_CYCLE[(deviceNumber - 1) % PALETTE_CYCLE.length];
+  const accentHue = ((deviceNumber - 1) * 58 + 190) % 360;
+
+  const root = new THREE.Group();
+  const tiltPivot = new THREE.Group();
+  root.add(tiltPivot);
+
+  const screenDisplay = new ScreenDisplay();
+  const screenMat = new THREE.MeshStandardMaterial({
+    map: screenDisplay.texture,
+    emissiveMap: screenDisplay.texture,
+    emissive: new THREE.Color(0xffffff),
+    emissiveIntensity: 0.85,
+    roughness: 0.18,
+    metalness: 0.05
+  });
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: bodyColor,
+    roughness: 0.28,
+    metalness: 0.12
+  });
+
+  const speakerCones = [];
+  const antennas = [];
+  let portLocalPos = new THREE.Vector3(0, 0.42, 1.38);
+  let portTiltAngleX = 0.72; // 斜め上向きで視認しやすく差し込みやすいソケット角度
+  let collisionRadius = 1.25;
+
+  if (tierIndex === 0) {
+    // 第1段階（1台目）：スマホ
+    const chassis = new THREE.Mesh(new RoundedBoxGeometry(1.72, 0.30, 2.75, 5, 0.12), bodyMat);
+    chassis.position.y = 0.17;
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    tiltPivot.add(chassis);
+
+    const bezel = new THREE.Mesh(
+      new RoundedBoxGeometry(1.52, 0.04, 2.32, 3, 0.02),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2 })
+    );
+    bezel.position.set(0, 0.32, -0.04);
+    tiltPivot.add(bezel);
+
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.38, 2.05), screenMat);
+    screen.rotation.x = -Math.PI / 2;
+    screen.position.set(0, 0.345, -0.04);
+    tiltPivot.add(screen);
+
+    portLocalPos.set(0, 0.32, 1.48);
+    portTiltAngleX = 0.82;
+    collisionRadius = 1.15;
+  } else if (tierIndex === 1) {
+    // 第2段階（2台目）：スタンド付きタブレット
+    const stand = new THREE.Mesh(
+      new RoundedBoxGeometry(2.1, 0.85, 1.35, 4, 0.14),
+      new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.4 })
+    );
+    stand.position.set(0, 0.42, -0.25);
+    stand.castShadow = true;
+    tiltPivot.add(stand);
+
+    const tabGroup = new THREE.Group();
+    tabGroup.position.set(0, 0.88, 0.08);
+    tabGroup.rotation.x = -0.62;
+    tiltPivot.add(tabGroup);
+
+    const chassis = new THREE.Mesh(new RoundedBoxGeometry(2.75, 0.24, 2.05, 5, 0.10), bodyMat);
+    chassis.castShadow = true;
+    tabGroup.add(chassis);
+
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(2.42, 1.72), screenMat);
+    screen.rotation.x = -Math.PI / 2;
+    screen.position.y = 0.126;
+    tabGroup.add(screen);
+
+    // タッチペン装飾
+    const stylus = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, 1.65, 12),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 })
+    );
+    stylus.rotation.x = Math.PI / 2;
+    stylus.position.set(1.44, 0.02, 0);
+    tabGroup.add(stylus);
+
+    portLocalPos.set(0, 0.44, 1.15);
+    portTiltAngleX = 0.78;
+    collisionRadius = 1.45;
+  } else if (tierIndex === 2) {
+    // 第3段階（3台目）：大型・特殊機器A（レトロラジカセ＆ゲームコンソール型）
+    const chassis = new THREE.Mesh(new RoundedBoxGeometry(3.25, 1.75, 1.45, 5, 0.20), bodyMat);
+    chassis.position.y = 0.88;
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    tiltPivot.add(chassis);
+
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.32, 1.22), screenMat);
+    screen.position.set(0, 0.92, 0.735);
+    screen.rotation.x = -0.06;
+    tiltPivot.add(screen);
+
+    // 左右の立体スピーカーコーン（充電中にリズムよく鼓動する）
+    [-1.08, 1.08].forEach((sx) => {
+      const spkGroup = new THREE.Group();
+      spkGroup.position.set(sx, 0.88, 0.72);
+      const rim = new THREE.Mesh(
+        new THREE.TorusGeometry(0.42, 0.06, 12, 24),
+        new THREE.MeshStandardMaterial({ color: 0xfef08a, metalness: 0.5, roughness: 0.25 })
+      );
+      const cone = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.20, 0.40, 0.14, 20),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 })
+      );
+      cone.rotation.x = Math.PI / 2;
+      spkGroup.add(rim, cone);
+      tiltPivot.add(spkGroup);
+      speakerCones.push(spkGroup);
+    });
+
+    // 上部キャリーハンドル＆アンテナ
+    const handleArch = new THREE.Mesh(
+      new THREE.TorusGeometry(0.75, 0.09, 12, 24, Math.PI),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 })
+    );
+    handleArch.position.set(0, 1.72, 0);
+    tiltPivot.add(handleArch);
+
+    const antGroup = new THREE.Group();
+    antGroup.position.set(1.25, 1.72, -0.35);
+    const rod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.03, 0.045, 1.25, 10),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.15 })
+    );
+    rod.position.y = 0.62;
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(0.12, 16, 16),
+      new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 0.4 })
+    );
+    ball.position.y = 1.26;
+    antGroup.add(rod, ball);
+    antGroup.rotation.z = -0.25;
+    tiltPivot.add(antGroup);
+    antennas.push(antGroup);
+
+    portLocalPos.set(0, 0.46, 0.92);
+    portTiltAngleX = 0.88;
+    collisionRadius = 1.65;
+  } else {
+    // 第4段階（4台目以降）：大型・特殊機器B（キューブモニターロボ）
+    const feetMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 });
+    [[-0.7, -0.55], [0.7, -0.55], [-0.7, 0.55], [0.7, 0.55]].forEach(([fx, fz]) => {
+      const foot = new THREE.Mesh(new RoundedBoxGeometry(0.45, 0.28, 0.58, 3, 0.08), feetMat);
+      foot.position.set(fx, 0.14, fz);
+      tiltPivot.add(foot);
+    });
+
+    const cube = new THREE.Mesh(new RoundedBoxGeometry(2.35, 2.05, 1.95, 6, 0.28), bodyMat);
+    cube.position.y = 1.22;
+    cube.castShadow = true;
+    cube.receiveShadow = true;
+    tiltPivot.add(cube);
+
+    const visor = new THREE.Mesh(
+      new RoundedBoxGeometry(1.92, 1.52, 0.12, 4, 0.10),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2 })
+    );
+    visor.position.set(0, 1.26, 0.95);
+    tiltPivot.add(visor);
+
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.70, 1.32), screenMat);
+    screen.position.set(0, 1.26, 1.02);
+    tiltPivot.add(screen);
+
+    // 2本の揺れるツインアンテナ耳
+    [-0.55, 0.55].forEach((ax, idx) => {
+      const ear = new THREE.Group();
+      ear.position.set(ax, 2.22, 0);
+      const spring = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.04, 0.05, 0.78, 10),
+        new THREE.MeshStandardMaterial({ color: 0xfef08a, metalness: 0.6, roughness: 0.2 })
+      );
+      spring.position.y = 0.39;
+      const orb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.16, 16, 16),
+        new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 0.7 })
+      );
+      orb.position.y = 0.82;
+      ear.add(spring, orb);
+      ear.rotation.z = idx === 0 ? 0.28 : -0.28;
+      tiltPivot.add(ear);
+      antennas.push(ear);
+    });
+
+    portLocalPos.set(0, 0.48, 1.18);
+    portTiltAngleX = 0.85;
+    collisionRadius = 1.60;
+  }
+
+  // 大きく描かれた吸着差し込み口（漏斗状ガイドリング＋発光オーラ）
+  const portGroup = new THREE.Group();
+  portGroup.position.copy(portLocalPos);
+  portGroup.rotation.x = portTiltAngleX;
+  tiltPivot.add(portGroup);
+
+  const funnelRimMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.35,
+    roughness: 0.22,
+    metalness: 0.15
+  });
+  const funnelCylinder = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.50, 0.34, 0.34, 24, 1, true),
+    funnelRimMat
+  );
+  funnelCylinder.position.y = 0.14;
+  portGroup.add(funnelCylinder);
+
+  const funnelLip = new THREE.Mesh(
+    new THREE.TorusGeometry(0.50, 0.085, 16, 32),
+    funnelRimMat
+  );
+  funnelLip.rotation.x = Math.PI / 2;
+  funnelLip.position.y = 0.30;
+  portGroup.add(funnelLip);
+
+  const socketInner = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28, 0.28, 0.24, 20),
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 })
+  );
+  socketInner.position.y = 0.08;
+  portGroup.add(socketInner);
+
+  const contactPin = new THREE.Mesh(
+    new RoundedBoxGeometry(0.24, 0.20, 0.06, 2, 0.02),
+    new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.9, roughness: 0.15 })
+  );
+  contactPin.position.y = 0.15;
+  portGroup.add(contactPin);
+
+  // 吸着範囲とタイミングを示す3Dオーラリング
+  const auraMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.55,
+    side: THREE.DoubleSide
+  });
+  const auraRing = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.80, 40), auraMat);
+  auraRing.rotation.x = -Math.PI / 2;
+  auraRing.position.y = 0.33;
+  portGroup.add(auraRing);
+
+  const pulseMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.0,
+    side: THREE.DoubleSide
+  });
+  const pulseRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.95, 40), pulseMat);
+  pulseRing.rotation.x = -Math.PI / 2;
+  pulseRing.position.y = 0.34;
+  portGroup.add(pulseRing);
+
+  // 過負荷弾かれ時に頭上で回る「3Dめまい星クラウン」
+  const dizzyCrown = new THREE.Group();
+  dizzyCrown.position.set(0, tierIndex >= 2 ? 2.55 : 1.55, 0);
+  dizzyCrown.visible = false;
+  for (let s = 0; s < 3; s++) {
+    const st = new THREE.Mesh(
+      SHARED_STAR_GEOM,
+      new THREE.MeshStandardMaterial({
+        color: 0xfde047,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.9,
+        roughness: 0.2
+      })
+    );
+    const ang = (s / 3) * Math.PI * 2;
+    st.position.set(Math.cos(ang) * 0.65, 0, Math.sin(ang) * 0.65);
+    st.scale.setScalar(0.85);
+    dizzyCrown.add(st);
+  }
+  tiltPivot.add(dizzyCrown);
+
+  scene.add(root);
+
+  return {
+    deviceNumber,
+    tierIndex,
+    tierSpec,
+    accentHue,
+    root,
+    tiltPivot,
+    portGroup,
+    funnelRimMat,
+    auraRing,
+    auraMat,
+    pulseRing,
+    pulseMat,
+    dizzyCrown,
+    speakerCones,
+    antennas,
+    screenDisplay,
+    screenMat,
+    collisionRadius,
+    chargeLevel: 0,
+    screenMode: 'HUNGRY',
+    isRainbowCharge: false,
+    tiltVelX: 0,
+    tiltVelZ: 0,
+    tiltX: 0,
+    tiltZ: 0,
+    dizzyTimer: 0,
+    missedTimer: 0,
+    spawnScale: 0.01,
+    resonanceEnergy: 0
+  };
+}
+
+/* ============================================================================
+ * ぐにゃぐにゃ多関節ケーブル物理システム（Verlet＋曲げ剛性＋磁気吸着）
+ * ============================================================================ */
+const cableMat = new THREE.MeshStandardMaterial({
+  color: 0xff6b8b,
+  roughness: 0.28,
+  metalness: 0.06
+});
+const supplyMat = new THREE.MeshStandardMaterial({
+  color: 0xff6b8b,
+  roughness: 0.34,
+  metalness: 0.05
+});
+
+const cableTubeGeom = createDynamicTubeGeometry(36, 10);
+const cableMesh = new THREE.Mesh(cableTubeGeom, cableMat);
+cableMesh.castShadow = true;
+cableMesh.frustumCulled = false;
+scene.add(cableMesh);
+
+const supplyTubeGeom = createDynamicTubeGeometry(20, 8);
+const supplyMesh = new THREE.Mesh(supplyTubeGeom, supplyMat);
+supplyMesh.castShadow = true;
+supplyMesh.frustumCulled = false;
+scene.add(supplyMesh);
+
+// ドラッグする持ち手グリップリング
+const gripGroup = new THREE.Group();
+scene.add(gripGroup);
+
+const gripBody = new THREE.Mesh(
+  new THREE.TorusGeometry(0.36, 0.13, 16, 32),
+  new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.1 })
+);
+gripBody.rotation.x = Math.PI / 2;
+gripBody.castShadow = true;
+gripGroup.add(gripBody);
+
+const gripCore = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.24, 0.20, 0.32, 20),
+  new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25 })
+);
+gripCore.castShadow = true;
+gripGroup.add(gripCore);
+
+const gripHalo = new THREE.Mesh(
+  new THREE.RingGeometry(0.46, 0.58, 32),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65, side: THREE.DoubleSide })
+);
+gripHalo.rotation.x = -Math.PI / 2;
+gripGroup.add(gripHalo);
+
+// ケーブル先端の3Dプラグヘッド
+const plugGroup = new THREE.Group();
+scene.add(plugGroup);
+
+const plugShellMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.1 });
+const plugHousing = new THREE.Mesh(new RoundedBoxGeometry(0.36, 0.44, 0.26, 4, 0.08), plugShellMat);
+plugHousing.castShadow = true;
+plugGroup.add(plugHousing);
+
+const plugCollar = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.12, 0.15, 0.22, 16),
+  new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 })
+);
+plugCollar.position.y = 0.28;
+plugGroup.add(plugCollar);
+
+const plugProng = new THREE.Mesh(
+  new RoundedBoxGeometry(0.20, 0.26, 0.08, 2, 0.02),
+  new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.95, roughness: 0.12 })
+);
+plugProng.position.y = -0.30;
+plugProng.castShadow = true;
+plugGroup.add(plugProng);
+
+const plugLedMat = new THREE.MeshStandardMaterial({
+  color: 0x38bdf8,
+  emissive: 0x38bdf8,
+  emissiveIntensity: 1.5,
+  roughness: 0.2
+});
+const plugLed = new THREE.Mesh(new THREE.SphereGeometry(0.065, 12, 12), plugLedMat);
+plugLed.position.set(0, 0, 0.14);
+plugGroup.add(plugLed);
+
+// 先端位置が直感的に分かる机上投影シャドウリング＆落下復帰ゲージリング
+const tipShadowMat = new THREE.MeshBasicMaterial({
+  color: 0x0f172a,
+  transparent: true,
+  opacity: 0.25,
+  side: THREE.DoubleSide
+});
+const tipShadowRing = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.34, 32), tipShadowMat);
+tipShadowRing.rotation.x = -Math.PI / 2;
+tipShadowRing.position.y = 0.05;
+scene.add(tipShadowRing);
+
+// 吸着範囲に入った際の磁気引き寄せビーム
+const magnetBeamMat = new THREE.MeshBasicMaterial({
+  color: 0x34d399,
+  transparent: true,
+  opacity: 0.0
+});
+const magnetBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.08, 1.0, 12), magnetBeamMat);
+scene.add(magnetBeam);
+
+/* ============================================================================
+ * ノンバーバル初回ガイド：3Dトイグローブ指アイコン（文字一切なし）
+ * ============================================================================ */
+const guideHandGroup = new THREE.Group();
+scene.add(guideHandGroup);
+{
+  const gloveMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xfffbeb,
+    emissiveIntensity: 0.25,
+    roughness: 0.25
+  });
+  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 16), gloveMat);
+  palm.scale.set(1.0, 0.75, 1.1);
+  const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.34, 8, 12), gloveMat);
+  finger.position.set(0, -0.22, 0.12);
+  finger.rotation.x = 0.35;
+  const cuff = new THREE.Mesh(
+    new THREE.TorusGeometry(0.18, 0.055, 10, 20),
+    new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.3 })
+  );
+  cuff.rotation.x = Math.PI / 2;
+  cuff.position.y = 0.18;
+  guideHandGroup.add(palm, finger, cuff);
+}
+
+/* ============================================================================
+ * ゲーム進行・状態管理・パーティクル・蓄積配列
+ * ============================================================================ */
+const state = {
+  currentDeviceCount: SPEC.FIRST_DEVICE_INDEX, // 1台目から開始
+  activeDevice: null,
+  archivedDevices: [],     // 蓄積1：充電完了して並ぶ機器列
+  daisyCables: [],         // 連結機器同士をつなぐ発光ケーブル列
+  jarStars: [],            // 蓄積2：瓶の中に溜まる実体3Dスター粒
+  flyingStars: [],         // 瓶へ向かって飛ぶ途中の3Dスター粒
+  totalStarsEarned: 0,
+  jarTier: 0,
+  effects: [],             // 火花・土煙リング・プリズム波などの3Dエフェクト
+
+  // ケーブル・プラグ物理状態
+  ropeNodes: [],
+  gripPos: new THREE.Vector3(-2.6, 2.55, 1.2),
+  gripTarget: new THREE.Vector3(-2.6, 2.55, 1.2),
+  plugMode: 'IDLE_SWING',  // 'IDLE_SWING' | 'GROUNDED_LOCKED' | 'RECOIL_BOUNCE' | 'LOCKED_GENTLE' | 'LOCKED_RAINBOW_SURGE'
+  groundedSpot: new THREE.Vector3(),
+  liftDragAccum: 0,
+  recoilCooldown: 0,
+  tapBoostCount: 0,
+  tipVelocity: new THREE.Vector3(),
+  tipSpeed: 0,
+  distToPort: 99,
+  portWorldPos: new THREE.Vector3(),
+  portWorldDir: new THREE.Vector3(0, 1, 0),
+  tutorialCompleted: false,
+  archivingTransition: 0,
+  lastArrivalStateId: 'NONE'
+};
+
+function initCableForTier(tierSpec) {
+  cableMat.color.setHex(tierSpec.color);
+  supplyMat.color.setHex(tierSpec.color);
+  state.gripTarget.y = tierSpec.gripHeight;
+  state.gripPos.y = tierSpec.gripHeight;
+
+  const oldNodes = state.ropeNodes;
+  const newNodes = [];
+  for (let i = 0; i < tierSpec.nodes; i++) {
+    let p;
+    if (oldNodes.length > 0) {
+      const srcIdx = Math.min(oldNodes.length - 1, Math.floor((i / tierSpec.nodes) * oldNodes.length));
+      p = oldNodes[srcIdx].pos.clone();
+      p.y = state.gripPos.y - i * tierSpec.segLen;
+    } else {
+      p = new THREE.Vector3(
+        state.gripPos.x + Math.sin(i * 0.3) * 0.15,
+        Math.max(0.15, state.gripPos.y - i * tierSpec.segLen),
+        state.gripPos.z
+      );
+    }
+    const isTip = i === tierSpec.nodes - 1;
+    const isNearTip = i === tierSpec.nodes - 2;
+    const mass = i === 0 ? 0 : (isTip ? tierSpec.tipMass : (isNearTip ? tierSpec.tipMass * 0.55 : 1.0));
+    newNodes.push({
+      pos: p.clone(),
+      prev: p.clone(),
+      mass,
+      invMass: mass === 0 ? 0 : 1 / mass
+    });
+  }
+  state.ropeNodes = newNodes;
+}
+
+const DEVICE_DESK_SPOTS = [
+  new THREE.Vector3(1.15, 0, 0.85),
+  new THREE.Vector3(-1.75, 0, 1.05),
+  new THREE.Vector3(1.45, 0, 0.55),
+  new THREE.Vector3(-1.35, 0, 0.70),
+  new THREE.Vector3(0.25, 0, 1.20)
+];
+
+function spawnNextDevice() {
+  const dev = createDeviceEntity(state.currentDeviceCount);
+  const spot = DEVICE_DESK_SPOTS[(state.currentDeviceCount - 1) % DEVICE_DESK_SPOTS.length];
+  dev.root.position.copy(spot);
+  dev.root.scale.setScalar(0.01);
+  state.activeDevice = dev;
+  state.plugMode = 'IDLE_SWING';
+  state.tapBoostCount = 0;
+  state.liftDragAccum = 0;
+  initCableForTier(dev.tierSpec);
+}
+spawnNextDevice();
+
+/* ============================================================================
+ * 3Dパーティクル＆エフェクト生成（火花・虹プリズム・空振り土煙リング）
+ * ============================================================================ */
+function spawnBurstParticles(origin, mode) {
+  const count = mode === 'RAINBOW' ? 22 : (mode === 'OVERLOAD' ? 14 : 10);
+  for (let i = 0; i < count; i++) {
+    const isStar = mode === 'RAINBOW' || (mode === 'GENTLE' && i % 2 === 0);
+    const hue = mode === 'RAINBOW' ? (i / count) : (mode === 'OVERLOAD' ? 0.06 : 0.42);
+    const col = new THREE.Color().setHSL(hue, 0.92, 0.62);
+    const mesh = new THREE.Mesh(
+      isStar ? SHARED_STAR_GEOM : new THREE.SphereGeometry(0.08, 10, 10),
+      new THREE.MeshStandardMaterial({
+        color: col,
+        emissive: col,
+        emissiveIntensity: 1.2,
+        roughness: 0.2
+      })
+    );
+    mesh.position.copy(origin);
+    mesh.scale.setScalar(isStar ? 0.65 : 1.0);
+    const ang = (i / count) * Math.PI * 2 + Math.random() * 0.3;
+    const spd = (mode === 'RAINBOW' ? 4.2 : 2.6) + Math.random() * 2.2;
+    const vel = new THREE.Vector3(
+      Math.cos(ang) * spd,
+      2.4 + Math.random() * 3.0,
+      Math.sin(ang) * spd
+    );
+    scene.add(mesh);
+    state.effects.push({ type: 'PARTICLE', mesh, vel, life: 0, maxLife: 0.75 + Math.random() * 0.25 });
+  }
+
+  // 衝撃波リング
+  const ringCol = mode === 'RAINBOW' ? 0xfacc15 : (mode === 'OVERLOAD' ? 0xef4444 : 0x34d399);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: ringCol,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide
+  });
+  const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.42, 36), ringMat);
+  ringMesh.position.copy(origin);
+  ringMesh.rotation.x = -Math.PI / 2;
+  scene.add(ringMesh);
+  state.effects.push({
+    type: 'RING',
+    mesh: ringMesh,
+    mat: ringMat,
+    life: 0,
+    maxLife: 0.55,
+    expandRate: mode === 'RAINBOW' ? 5.2 : 3.2
+  });
+}
+
+function spawnDustPuff(groundPos) {
+  for (let i = 0; i < 8; i++) {
+    const ang = (i / 8) * Math.PI * 2;
+    const puffMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      transparent: true,
+      opacity: 0.75,
+      roughness: 0.9
+    });
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 10), puffMat);
+    puff.position.set(groundPos.x, 0.12, groundPos.z);
+    const vel = new THREE.Vector3(Math.cos(ang) * 1.8, 0.7 + Math.random() * 0.6, Math.sin(ang) * 1.8);
+    scene.add(puff);
+    state.effects.push({ type: 'DUST', mesh: puff, mat: puffMat, vel, life: 0, maxLife: 0.5 });
+  }
+
+  const dropRingMat = new THREE.MeshBasicMaterial({
+    color: 0x94a3b8,
+    transparent: true,
+    opacity: 0.7,
+    side: THREE.DoubleSide
+  });
+  const dropRing = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.30, 28), dropRingMat);
+  dropRing.position.set(groundPos.x, 0.04, groundPos.z);
+  dropRing.rotation.x = -Math.PI / 2;
+  scene.add(dropRing);
+  state.effects.push({ type: 'RING', mesh: dropRing, mat: dropRingMat, life: 0, maxLife: 0.45, expandRate: 2.5 });
+}
+
+/* ============================================================================
+ * 蓄積要素2：エネルギースター粒の瓶への飛翔＆物理堆積＋イルミネーション進化
+ * ============================================================================ */
+function emitStarOrbToJar(fromWorldPos, isRainbow, delay = 0) {
+  const hue = isRainbow ? Math.random() : 0.13;
+  const col = new THREE.Color().setHSL(hue, 0.92, 0.60);
+  const starMesh = new THREE.Mesh(
+    SHARED_STAR_GEOM,
+    new THREE.MeshStandardMaterial({
+      color: col,
+      emissive: col,
+      emissiveIntensity: 0.75,
+      roughness: 0.2,
+      metalness: 0.25
+    })
+  );
+  starMesh.position.copy(fromWorldPos);
+  starMesh.castShadow = true;
+  scene.add(starMesh);
+
+  const jarTop = starJarGroup.position.clone().add(new THREE.Vector3(
+    (Math.random() - 0.5) * 0.85,
+    2.55,
+    (Math.random() - 0.5) * 0.85
+  ));
+
+  state.flyingStars.push({
+    mesh: starMesh,
+    start: fromWorldPos.clone(),
+    targetTop: jarTop,
+    delay,
+    t: 0,
+    duration: 0.62 + Math.random() * 0.18,
+    isRainbow
+  });
+}
+
+function depositStarIntoJar(starMesh) {
+  state.totalStarsEarned++;
+  sfx.playStarClink(state.totalStarsEarned);
+
+  if (state.jarStars.length < SPEC.MAX_JAR_STARS) {
+    const idx = state.jarStars.length;
+    const layer = Math.floor(idx / 7);
+    const angle = (idx * 2.39996) % (Math.PI * 2); // 黄金角で瓶内に美しく充填堆積
+    const rad = Math.min(0.72, 0.22 + (idx % 7) * 0.085);
+    const targetLocal = new THREE.Vector3(
+      Math.cos(angle) * rad,
+      Math.min(2.22, 0.28 + layer * 0.175),
+      Math.sin(angle) * rad
+    );
+    starJarGroup.add(starMesh);
+    starMesh.position.set(targetLocal.x, 2.45, targetLocal.z);
+    starMesh.scale.setScalar(0.82);
+    state.jarStars.push({
+      mesh: starMesh,
+      targetY: targetLocal.y,
+      vy: 0
+    });
+  } else {
+    scene.remove(starMesh);
+  }
+
+  // 状態伝播（要素C：瓶の蓄積閾値到達による机上イルミネーション進化）
+  let nextTier = 0;
+  SPEC.JAR_TIER_THRESHOLDS.forEach((th, i) => {
+    if (state.totalStarsEarned >= th) nextTier = i + 1;
+  });
+  if (nextTier > state.jarTier) {
+    state.jarTier = nextTier;
+    for (let t = 0; t < jarTierRings.length; t++) {
+      if (t < state.jarTier) {
+        const c = new THREE.Color().setHSL(0.12 + t * 0.28, 0.9, 0.55);
+        jarTierRings[t].material.color.copy(c);
+        jarTierRings[t].material.emissive.copy(c);
+        jarTierRings[t].material.emissiveIntensity = 1.4;
+      }
+    }
+    fairyBulbs.forEach((b) => {
+      if (b.tierReq <= state.jarTier) {
+        b.mesh.material.emissiveIntensity = 1.8;
+      }
+    });
+  }
+}
+
+/* ============================================================================
+ * 状態伝播＆蓄積要素1：充電完了機器のラック整列・デイジーチェーン配線・連鎖共鳴
+ * ============================================================================ */
+function archiveCompletedDevice(dev) {
+  sfx.playDeviceComplete(dev.isRainbowCharge);
+  state.tutorialCompleted = true;
+
+  // 1. 完了報酬スター粒の生成
+  const devPos = dev.root.position.clone().add(new THREE.Vector3(0, 1.0, 0));
+  const baseStars = dev.isRainbowCharge ? SPEC.RAINBOW_STAR_REWARD : SPEC.GENTLE_STAR_REWARD;
+  for (let i = 0; i < baseStars; i++) {
+    emitStarOrbToJar(devPos, dev.isRainbowCharge, i * 0.06);
+  }
+
+  // 2. 虹色急速充電だった場合、既に並んでいる全接続機器へ連鎖共鳴パルスを伝播！
+  // （要素A: 虹色接続 → 要素B: 現役機器満充電＆パルス送出 → 要素C: 接続済み機器列が順番に共鳴ジャンプ＆追加スター放出）
+  if (dev.isRainbowCharge && state.archivedDevices.length > 0) {
+    state.archivedDevices.forEach((archDev, idx) => {
+      archDev.pendingResonanceDelay = 0.08 + idx * 0.11;
+    });
+  }
+
+  // 3. 現役機器を机奥のコレクションラックへスライド配置し、デイジーチェーンケーブルで物理接続
+  dev.screenMode = 'ARCHIVED_GLOW';
+  dev.chargeLevel = 1.0;
+  dev.auraRing.visible = false;
+  dev.pulseRing.visible = false;
+  dev.dizzyCrown.visible = false;
+
+  const slotIdx = state.archivedDevices.length;
+  if (slotIdx < SPEC.MAX_RACK_DEVICES) {
+    const slotX = -5.6 + slotIdx * 0.86;
+    const slotZ = -3.62 + (slotIdx % 2) * 0.16;
+    dev.archiveTargetPos = new THREE.Vector3(slotX, 0.18, slotZ);
+    dev.archiveTargetScale = dev.tierIndex >= 2 ? 0.36 : 0.44;
+
+    // 前の機器（または1台目は電源ハブ）からこの機器へ伸びる発光連結ケーブルを生成
+    const prevAnchor = slotIdx === 0
+      ? new THREE.Vector3(-6.6, 0.45, -3.55)
+      : state.archivedDevices[slotIdx - 1].archiveTargetPos.clone().add(new THREE.Vector3(0.2, 0.18, 0.1));
+    const nextAnchor = dev.archiveTargetPos.clone().add(new THREE.Vector3(-0.15, 0.18, 0.1));
+    const midAnchor = prevAnchor.clone().lerp(nextAnchor, 0.5).add(new THREE.Vector3(0, 0.38, 0.25));
+
+    const cordMat = new THREE.MeshStandardMaterial({
+      color: dev.tierSpec.color,
+      emissive: new THREE.Color(dev.tierSpec.color),
+      emissiveIntensity: 0.45,
+      roughness: 0.3
+    });
+    const cordMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3([prevAnchor, midAnchor, nextAnchor]), 16, 0.035, 8, false),
+      cordMat
+    );
+    cordMesh.castShadow = true;
+    deskGroup.add(cordMesh);
+
+    dev.daisyCordMat = cordMat;
+    dev.pendingResonanceDelay = -1;
+    state.archivedDevices.push(dev);
+    state.daisyCables.push(cordMesh);
+  } else {
+    // 12台を超えた分も画面奥へ縮小整列しつつ連鎖カウントを維持
+    scene.remove(dev.root);
+  }
+
+  // 次の段階の機器を登場させる
+  state.archivingTransition = 0.65;
+  state.currentDeviceCount++;
+  spawnNextDevice();
+}
+
+/* ============================================================================
+ * ユーザー操作処理（ドラッグで持ち手移動、タップで状態分岐判定）
+ * ============================================================================ */
+const raycaster = new THREE.Raycaster();
+const pointerNDC = new THREE.Vector2();
+const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -2.55);
+const intersectPt = new THREE.Vector3();
+
+const pointerRecords = new Map();
+let primaryDragId = null;
+const prevGripDragPos = new THREE.Vector3();
+
+function updateRayFromEvent(e) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointerNDC, camera);
+}
+
+function handleTapAction() {
+  const dev = state.activeDevice;
+  if (!dev) return;
+
+  // ライブ物理変数（先端距離・先端速度・現在プラグ状態）をそのまま条件分岐式で評価
+  const decision = evaluatePlugTransition({
+    distToPort: state.distToPort,
+    tipSpeed: state.tipSpeed,
+    plugMode: state.plugMode
+  });
+  state.lastArrivalStateId = decision.stateId;
+
+  const tipNode = state.ropeNodes[state.ropeNodes.length - 1];
+
+  if (decision.stateId === 'STATE_RAINBOW_TAP_BOOST') {
+    // 虹色急速充電中のみ有効な「追撃タップブースト操作」
+    if (state.tapBoostCount < SPEC.MAX_TAP_BOOSTS) {
+      state.tapBoostCount++;
+      dev.chargeLevel = Math.min(1.0, dev.chargeLevel + SPEC.TAP_BOOST_CHARGE_ADD);
+      emitStarOrbToJar(state.portWorldPos, true, 0);
+      spawnBurstParticles(state.portWorldPos, 'RAINBOW');
+      sfx.playStarClink(state.tapBoostCount * 2);
+    }
+    return;
+  }
+
+  if (decision.stateId === 'STATE_GROUNDED_BLOCKED' || decision.stateId === 'STATE_GENTLE_CHARGING_HOLD') {
+    // 落下ロック中（ドラッグ必須）または通常充電中はタップ接続不可
+    if (decision.stateId === 'STATE_GROUNDED_BLOCKED') {
+      sfx.playMissDrop();
+      spawnDustPuff(state.groundedSpot);
+    }
+    return;
+  }
+
+  if (decision.stateId === 'STATE_MISS_DROP') {
+    // 到達状態1（目標不成立）：空振り・机上バウンド落下（自動補正なし、ドラッグ復帰必須）
+    state.plugMode = 'GROUNDED_LOCKED';
+    state.liftDragAccum = 0;
+    state.groundedSpot.set(
+      THREE.MathUtils.clamp(tipNode.pos.x, -5.6, 5.2),
+      0.11,
+      THREE.MathUtils.clamp(tipNode.pos.z, -2.5, 3.8)
+    );
+    tipNode.pos.copy(state.groundedSpot);
+    tipNode.prev.copy(state.groundedSpot);
+    dev.screenMode = 'MISSED';
+    dev.missedTimer = 1.4;
+    dev.tiltVelZ += (Math.random() > 0.5 ? 1 : -1) * 2.2;
+    spawnDustPuff(state.groundedSpot);
+    sfx.playMissDrop();
+    return;
+  }
+
+  if (decision.stateId === 'STATE_OVERLOAD_BOUNCE') {
+    // 到達状態2（目標不成立）：暴走スイング過負荷バンパー弾かれ
+    state.plugMode = 'RECOIL_BOUNCE';
+    state.recoilCooldown = 0.65;
+    const awayDir = tipNode.pos.clone().sub(state.portWorldPos).normalize();
+    if (awayDir.lengthSq() < 0.01) awayDir.set(0, 1, 1).normalize();
+    awayDir.y = Math.max(0.55, awayDir.y);
+    awayDir.normalize();
+    // 逆方向へ強い物理反発インパルスを与える
+    tipNode.prev.copy(tipNode.pos).sub(awayDir.multiplyScalar(0.38));
+
+    dev.screenMode = 'OVERLOADED';
+    dev.dizzyTimer = 1.8;
+    dev.dizzyCrown.visible = true;
+    dev.tiltVelX = -6.5;
+    dev.tiltVelZ = (Math.random() - 0.5) * 7.0;
+    spawnBurstParticles(state.portWorldPos, 'OVERLOAD');
+    sfx.playOverloadBounce();
+    return;
+  }
+
+  if (decision.stateId === 'STATE_CONNECT_GENTLE') {
+    // 到達状態3（目標成立A）：穏やか吸着・通常充電
+    state.plugMode = 'LOCKED_GENTLE';
+    dev.isRainbowCharge = false;
+    dev.screenMode = 'CHARGING_GENTLE';
+    dev.dizzyCrown.visible = false;
+    dev.tiltVelX = -2.2;
+    spawnBurstParticles(state.portWorldPos, 'GENTLE');
+    sfx.playSnapGentle();
+    return;
+  }
+
+  if (decision.stateId === 'STATE_CONNECT_RAINBOW_SURGE') {
+    // 到達状態4（目標成立B）：ジャストスイング吸着・虹色急速充電＆連鎖共鳴トリガー
+    state.plugMode = 'LOCKED_RAINBOW_SURGE';
+    dev.isRainbowCharge = true;
+    dev.screenMode = 'CHARGING_RAINBOW';
+    dev.dizzyCrown.visible = false;
+    dev.tiltVelX = -4.5;
+    spawnBurstParticles(state.portWorldPos, 'RAINBOW');
+    sfx.playSnapRainbow();
+
+    // 差し込んだ瞬間にも接続済み機器列へ予備きらめき共鳴を送る
+    state.archivedDevices.forEach((archDev, idx) => {
+      archDev.pendingResonanceDelay = 0.04 + idx * 0.07;
+    });
+  }
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  sfx.unlock();
+  renderer.domElement.setPointerCapture(e.pointerId);
+
+  pointerRecords.set(e.pointerId, {
+    startX: e.clientX,
+    startY: e.clientY,
+    movedPx: 0,
+    downTime: performance.now(),
+    isDragging: false
+  });
+
+  if (primaryDragId === null) {
+    primaryDragId = e.pointerId;
+    prevGripDragPos.copy(state.gripTarget);
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  const rec = pointerRecords.get(e.pointerId);
+  if (!rec) return;
+
+  const dx = e.clientX - rec.startX;
+  const dy = e.clientY - rec.startY;
+  rec.movedPx = Math.max(rec.movedPx, Math.hypot(dx, dy));
+
+  if (rec.movedPx > 14) {
+    rec.isDragging = true;
+    container.classList.add('dragging');
+  }
+
+  // プライマリポインタのドラッグでケーブルの持ち手を3D空間移動
+  if (e.pointerId === primaryDragId && rec.isDragging && state.activeDevice) {
+    dragPlane.constant = -state.activeDevice.tierSpec.gripHeight;
+    updateRayFromEvent(e);
+    if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+      const clampedX = THREE.MathUtils.clamp(intersectPt.x, -5.4, 4.6);
+      const clampedZ = THREE.MathUtils.clamp(intersectPt.z, -2.0, 3.8);
+
+      // 空振り落下ロック中の場合、ドラッグ距離を蓄積して持ち上げ復帰判定を行う
+      if (state.plugMode === 'GROUNDED_LOCKED') {
+        const stepDist = Math.hypot(clampedX - state.gripTarget.x, clampedZ - state.gripTarget.z);
+        state.liftDragAccum += stepDist;
+        if (state.liftDragAccum >= SPEC.LIFT_DRAG_REQUIRED) {
+          state.plugMode = 'IDLE_SWING';
+          state.liftDragAccum = 0;
+          const tipNode = state.ropeNodes[state.ropeNodes.length - 1];
+          tipNode.pos.y = 0.48;
+          tipNode.prev.y = 0.25;
+          sfx.playLiftPop();
+        }
+      }
+
+      state.gripTarget.x = clampedX;
+      state.gripTarget.z = clampedZ;
+    }
+  }
+});
+
+function onPointerEnd(e) {
+  const rec = pointerRecords.get(e.pointerId);
+  if (!rec) return;
+
+  const elapsed = performance.now() - rec.downTime;
+  // 移動量が小さい素早い操作は「タップ」として接続・状態遷移を判定
+  if (!rec.isDragging && rec.movedPx <= 14 && elapsed < 700) {
+    handleTapAction();
+  }
+
+  pointerRecords.delete(e.pointerId);
+  if (e.pointerId === primaryDragId) {
+    primaryDragId = null;
+    container.classList.remove('dragging');
+    for (const [otherId, otherRec] of pointerRecords.entries()) {
+      if (otherRec.isDragging) {
+        primaryDragId = otherId;
+        container.classList.add('dragging');
+        break;
+      }
+    }
+  }
+}
+
+renderer.domElement.addEventListener('pointerup', onPointerEnd);
+renderer.domElement.addEventListener('pointercancel', onPointerEnd);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+/* ============================================================================
+ * 物理シミュレーション＆メインループ更新
+ * ============================================================================ */
+const _quat = new THREE.Quaternion();
+const _upVec = new THREE.Vector3(0, 1, 0);
+const _plugDir = new THREE.Vector3();
+const _portQuat = new THREE.Quaternion();
+
+function stepCablePhysics(dt, time) {
+  const dev = state.activeDevice;
+  if (!dev || state.ropeNodes.length < 2) return;
+
+  const tier = dev.tierSpec;
+  // 持ち手の滑らかな追従
+  const gripLerp = 1 - Math.exp(-20 * dt);
+  state.gripPos.lerp(state.gripTarget, gripLerp);
+
+  // 差し込み口のワールド座標と法線向きを更新
+  dev.portGroup.updateWorldMatrix(true, false);
+  dev.portGroup.getWorldPosition(state.portWorldPos);
+  dev.portGroup.getWorldQuaternion(_portQuat);
+  state.portWorldDir.set(0, 1, 0).applyQuaternion(_portQuat).normalize();
+
+  const portEntryPos = state.portWorldPos.clone().addScaledVector(state.portWorldDir, 0.24);
+
+  const nodes = state.ropeNodes;
+  const N = nodes.length;
+  const substeps = 4;
+  const subDt = dt / substeps;
+  const gravityY = -20.0;
+
+  if (state.recoilCooldown > 0) {
+    state.recoilCooldown -= dt;
+    if (state.recoilCooldown <= 0 && state.plugMode === 'RECOIL_BOUNCE') {
+      state.plugMode = 'IDLE_SWING';
+    }
+  }
+
+  const prevTipBeforeFrame = nodes[N - 1].pos.clone();
+
+  for (let s = 0; s < substeps; s++) {
+    nodes[0].pos.copy(state.gripPos);
+    nodes[0].prev.copy(state.gripPos);
+
+    for (let i = 1; i < N; i++) {
+      const nd = nodes[i];
+      if (i === N - 1 && (state.plugMode === 'GROUNDED_LOCKED' || state.plugMode === 'LOCKED_GENTLE' || state.plugMode === 'LOCKED_RAINBOW_SURGE')) {
+        continue;
+      }
+
+      const vx = (nd.pos.x - nd.prev.x) * tier.damping;
+      const vy = (nd.pos.y - nd.prev.y) * tier.damping;
+      const vz = (nd.pos.z - nd.prev.z) * tier.damping;
+
+      nd.prev.copy(nd.pos);
+      nd.pos.x += vx;
+      nd.pos.y += vy + gravityY * subDt * subDt;
+      nd.pos.z += vz;
+
+      // 要素A→要素B→要素Aの磁気引き寄せ物理（吸着範囲内で先端をソケットへ優しく引き寄せる）
+      if (i === N - 1 && state.plugMode === 'IDLE_SWING') {
+        const d = nd.pos.distanceTo(portEntryPos);
+        if (d <= SPEC.SNAP_RADIUS) {
+          const pullStrength = (1 - d / SPEC.SNAP_RADIUS) * 26.0 * subDt * subDt;
+          nd.pos.x += (portEntryPos.x - nd.pos.x) * pullStrength;
+          nd.pos.y += (portEntryPos.y - nd.pos.y) * pullStrength;
+          nd.pos.z += (portEntryPos.z - nd.pos.z) * pullStrength;
+        }
+      }
+    }
+
+    // 拘束解決（伸縮＋曲げ弾性＋机面・機器衝突）
+    const iterations = 10;
+    for (let it = 0; it < iterations; it++) {
+      nodes[0].pos.copy(state.gripPos);
+
+      if (state.plugMode === 'GROUNDED_LOCKED') {
+        nodes[N - 1].pos.copy(state.groundedSpot);
+      } else if (state.plugMode === 'LOCKED_GENTLE' || state.plugMode === 'LOCKED_RAINBOW_SURGE') {
+        nodes[N - 1].pos.copy(portEntryPos);
+        nodes[N - 2].pos.lerp(portEntryPos.clone().addScaledVector(state.portWorldDir, tier.segLen), 0.65);
+      }
+
+      // 隣接ノード長拘束
+      for (let i = 0; i < N - 1; i++) {
+        const a = nodes[i];
+        const b = nodes[i + 1];
+        const dx = b.pos.x - a.pos.x;
+        const dy = b.pos.y - a.pos.y;
+        const dz = b.pos.z - a.pos.z;
+        const dist = Math.hypot(dx, dy, dz) || 1e-6;
+        const diff = (dist - tier.segLen) / dist;
+
+        let wA = a.invMass;
+        let wB = b.invMass;
+        if (i + 1 === N - 1 && state.plugMode !== 'IDLE_SWING' && state.plugMode !== 'RECOIL_BOUNCE') {
+          wB = 0;
+        }
+        const wSum = wA + wB;
+        if (wSum <= 0) continue;
+
+        a.pos.x += dx * diff * (wA / wSum);
+        a.pos.y += dy * diff * (wA / wSum);
+        a.pos.z += dz * diff * (wA / wSum);
+        b.pos.x -= dx * diff * (wB / wSum);
+        b.pos.y -= dy * diff * (wB / wSum);
+        b.pos.z -= dz * diff * (wB / wSum);
+      }
+
+      // 曲げ剛性（ぐにゃぐにゃゴム感を生む2節スパン拘束）
+      const minBendSpan = tier.segLen * 1.62;
+      for (let i = 0; i < N - 2; i++) {
+        const a = nodes[i];
+        const c = nodes[i + 2];
+        const dx = c.pos.x - a.pos.x;
+        const dy = c.pos.y - a.pos.y;
+        const dz = c.pos.z - a.pos.z;
+        const dist = Math.hypot(dx, dy, dz) || 1e-6;
+        if (dist < minBendSpan) {
+          const diff = ((dist - minBendSpan) / dist) * 0.25;
+          const wA = a.invMass;
+          const wC = (i + 2 === N - 1 && state.plugMode !== 'IDLE_SWING' && state.plugMode !== 'RECOIL_BOUNCE') ? 0 : c.invMass;
+          const wSum = wA + wC;
+          if (wSum > 0) {
+            a.pos.x += dx * diff * (wA / wSum);
+            a.pos.y += dy * diff * (wA / wSum);
+            a.pos.z += dz * diff * (wA / wSum);
+            c.pos.x -= dx * diff * (wC / wSum);
+            c.pos.y -= dy * diff * (wC / wSum);
+            c.pos.z -= dz * diff * (wC / wSum);
+          }
+        }
+      }
+
+      // 机表面との衝突判定
+      for (let i = 1; i < N; i++) {
+        if (nodes[i].pos.y < 0.11) {
+          nodes[i].pos.y = 0.11;
+        }
+      }
+    }
+  }
+
+  // フレーム間の先端速度と差し込み口までの距離を算出
+  const tipPos = nodes[N - 1].pos;
+  state.tipVelocity.copy(tipPos).sub(prevTipBeforeFrame).divideScalar(Math.max(dt, 0.001));
+  const rawSpeed = state.tipVelocity.length();
+  state.tipSpeed = THREE.MathUtils.lerp(state.tipSpeed, rawSpeed, 0.45);
+  state.distToPort = tipPos.distanceTo(portEntryPos);
+
+  // ケーブル3Dチューブメッシュ更新
+  const pts = nodes.map((n) => n.pos);
+  updateDynamicTubeGeometry(cableTubeGeom, pts, tier.radius);
+
+  // 電源ハブからグリップへ伸びる供給コード更新
+  const hubOut = new THREE.Vector3(-6.7, 0.65, -3.35);
+  const mid1 = hubOut.clone().lerp(state.gripPos, 0.35).add(new THREE.Vector3(0, 0.6, 0.4));
+  const mid2 = hubOut.clone().lerp(state.gripPos, 0.72).add(new THREE.Vector3(0, 0.4, 0.2));
+  updateDynamicTubeGeometry(supplyTubeGeom, [hubOut, mid1, mid2, state.gripPos], tier.radius * 0.85);
+
+  // グリップとプラグ3Dメッシュ姿勢更新
+  gripGroup.position.copy(state.gripPos);
+  gripHalo.scale.setScalar(1.0 + Math.sin(time * 5) * 0.08);
+
+  plugGroup.position.copy(tipPos);
+  if (state.plugMode === 'LOCKED_GENTLE' || state.plugMode === 'LOCKED_RAINBOW_SURGE') {
+    _plugDir.copy(state.portWorldDir);
+  } else {
+    _plugDir.copy(nodes[N - 2].pos).sub(tipPos).normalize();
+    if (_plugDir.lengthSq() < 0.001) _plugDir.set(0, 1, 0);
+  }
+  _quat.setFromUnitVectors(_upVec, _plugDir);
+  plugGroup.quaternion.slerp(_quat, 0.55);
+
+  // 机上投影シャドウリング（高さが低いほど濃くくっきり表示、落下中は復帰ゲージ色に変化）
+  tipShadowRing.position.set(tipPos.x, 0.048, tipPos.z);
+  if (state.plugMode === 'GROUNDED_LOCKED') {
+    const liftRatio = Math.min(1, state.liftDragAccum / SPEC.LIFT_DRAG_REQUIRED);
+    tipShadowMat.color.setHex(0xf59e0b);
+    tipShadowMat.opacity = 0.75;
+    tipShadowRing.scale.setScalar(1.15 + liftRatio * 0.75);
+  } else {
+    tipShadowMat.color.setHex(state.distToPort <= SPEC.SNAP_RADIUS ? 0x10b981 : 0x0f172a);
+    tipShadowMat.opacity = THREE.MathUtils.clamp(0.45 - tipPos.y * 0.1, 0.15, 0.48);
+    tipShadowRing.scale.setScalar(THREE.MathUtils.clamp(1.2 - tipPos.y * 0.15, 0.7, 1.3));
+  }
+
+  // 磁気ビーム＆差し込み口ハイライトの視覚フィードバック（文字なしで速度帯を伝達）
+  const inSnap = state.distToPort <= SPEC.SNAP_RADIUS && state.plugMode === 'IDLE_SWING';
+  if (inSnap) {
+    let feedbackColor = 0x34d399; // 穏やか緑
+    let speedMode = 'GENTLE';
+    if (state.tipSpeed > SPEC.OVERLOAD_SPEED_MIN) {
+      feedbackColor = 0xef4444;   // 速すぎ警告レッド
+      speedMode = 'OVERLOAD';
+    } else if (state.tipSpeed > SPEC.TURBO_SPEED_MIN) {
+      const rainbowHue = (time * 1.4) % 1;
+      feedbackColor = new THREE.Color().setHSL(rainbowHue, 0.95, 0.58).getHex(); // ジャスト虹色ゴールド
+      speedMode = 'RAINBOW';
+    }
+
+    sfx.playMagnetPulse(speedMode, time);
+    dev.auraMat.color.setHex(feedbackColor);
+    dev.auraMat.opacity = 0.88;
+    dev.auraRing.scale.setScalar(1.15 + Math.sin(time * 14) * 0.14);
+
+    dev.pulseMat.color.setHex(feedbackColor);
+    const pPhase = (time * 2.8) % 1;
+    dev.pulseRing.scale.setScalar(0.8 + pPhase * 1.2);
+    dev.pulseMat.opacity = (1 - pPhase) * 0.75;
+
+    dev.funnelRimMat.emissive.setHex(feedbackColor);
+    dev.funnelRimMat.emissiveIntensity = 1.1;
+    plugLedMat.color.setHex(feedbackColor);
+    plugLedMat.emissive.setHex(feedbackColor);
+
+    // 磁気ビームで先端とソケットを結ぶ
+    magnetBeam.visible = true;
+    magnetBeamMat.color.setHex(feedbackColor);
+    magnetBeamMat.opacity = 0.55;
+    magnetBeam.position.copy(tipPos).lerp(portEntryPos, 0.5);
+    magnetBeam.scale.set(1, Math.max(0.05, state.distToPort), 1);
+    const beamDir = portEntryPos.clone().sub(tipPos).normalize();
+    magnetBeam.quaternion.setFromUnitVectors(_upVec, beamDir);
+
+    portGlowLight.position.copy(portEntryPos);
+    portGlowLight.color.setHex(feedbackColor);
+    portGlowLight.intensity = 3.2;
+  } else {
+    magnetBeam.visible = false;
+    dev.auraRing.visible = state.plugMode === 'IDLE_SWING' || state.plugMode === 'GROUNDED_LOCKED' || state.plugMode === 'RECOIL_BOUNCE';
+    dev.pulseRing.visible = dev.auraRing.visible;
+    dev.auraMat.color.setHex(state.plugMode === 'GROUNDED_LOCKED' ? 0x94a3b8 : 0x38bdf8);
+    dev.auraMat.opacity = 0.42 + Math.sin(time * 4) * 0.15;
+    dev.auraRing.scale.setScalar(1.0);
+    dev.pulseMat.opacity = 0;
+    dev.funnelRimMat.emissive.setHex(0x38bdf8);
+    dev.funnelRimMat.emissiveIntensity = 0.3;
+
+    const ledCol = state.plugMode === 'GROUNDED_LOCKED' ? 0xef4444 : (state.plugMode === 'LOCKED_RAINBOW_SURGE' ? 0xfacc15 : 0x38bdf8);
+    plugLedMat.color.setHex(ledCol);
+    plugLedMat.emissive.setHex(ledCol);
+    portGlowLight.intensity = (state.plugMode === 'LOCKED_GENTLE' || state.plugMode === 'LOCKED_RAINBOW_SURGE') ? 4.0 : 0;
+  }
+}
+
+/* ============================================================================
+ * 機器充電・アニメーション・連鎖共鳴・透視投影カメラ動的移動の更新
+ * ============================================================================ */
+const _camDesiredPos = new THREE.Vector3();
+const _camDesiredLook = new THREE.Vector3();
+
+function updateGameWorld(dt, time) {
+  const dev = state.activeDevice;
+  if (dev) {
+    // 登場時のポップなスプリングスケール
+    dev.spawnScale = THREE.MathUtils.lerp(dev.spawnScale, 1.0, 1 - Math.exp(-10 * dt));
+    dev.root.scale.setScalar(dev.spawnScale);
+
+    // 物理傾き揺れ（過負荷弾かれ時や差し込み衝撃のコミカルなバネ揺れ）
+    const springK = 48.0;
+    const damp = 6.5;
+    dev.tiltVelX += (-springK * dev.tiltX - damp * dev.tiltVelX) * dt;
+    dev.tiltVelZ += (-springK * dev.tiltZ - damp * dev.tiltVelZ) * dt;
+    dev.tiltX += dev.tiltVelX * dt;
+    dev.tiltZ += dev.tiltVelZ * dt;
+    dev.tiltPivot.rotation.x = dev.tiltX;
+    dev.tiltPivot.rotation.z = dev.tiltZ;
+
+    // エラー表情タイマーとめまい星クラウン回転
+    if (dev.dizzyTimer > 0) {
+      dev.dizzyTimer -= dt;
+      dev.dizzyCrown.rotation.y += dt * 5.5;
+      if (dev.dizzyTimer <= 0) {
+        dev.dizzyCrown.visible = false;
+        if (state.plugMode === 'IDLE_SWING') dev.screenMode = 'HUNGRY';
+      }
+    }
+    if (dev.missedTimer > 0) {
+      dev.missedTimer -= dt;
+      if (dev.missedTimer <= 0 && state.plugMode === 'IDLE_SWING') {
+        dev.screenMode = 'HUNGRY';
+      }
+    }
+
+    // 充電進行（要素Aのロック状態を参照して要素Bの充電量を更新）
+    if (state.plugMode === 'LOCKED_GENTLE' || state.plugMode === 'LOCKED_RAINBOW_SURGE') {
+      const rate = state.plugMode === 'LOCKED_RAINBOW_SURGE' ? SPEC.RAINBOW_CHARGE_RATE : SPEC.GENTLE_CHARGE_RATE;
+      dev.chargeLevel += rate * dt;
+
+      // スピーカーコーンやアンテナのコミカルな充電振動演出
+      const beat = 1 + Math.sin(time * (dev.isRainbowCharge ? 28 : 14)) * 0.14;
+      dev.speakerCones.forEach((sc) => sc.scale.set(beat, beat, beat * 1.1));
+      dev.antennas.forEach((ant, idx) => {
+        ant.rotation.z = (idx === 0 ? 0.28 : -0.28) + Math.sin(time * 22 + idx) * 0.18;
+      });
+
+      dev.screenMat.emissiveIntensity = dev.isRainbowCharge ? (1.35 + Math.sin(time * 20) * 0.25) : 1.05;
+
+      // 満充電到達判定 -> アーカイブ＆連鎖発火へ遷移
+      if (dev.chargeLevel >= 1.0) {
+        archiveCompletedDevice(dev);
+      }
+    } else {
+      dev.screenMat.emissiveIntensity = 0.82;
+    }
+
+    dev.screenDisplay.render(dev.screenMode, dev.chargeLevel, time, dev.accentHue);
+  }
+
+  // 蓄積済み機器列のスライド移動＆連鎖共鳴ウェーブ（要素B→要素Cの多段階伝播）
+  state.archivedDevices.forEach((arch) => {
+    if (arch.archiveTargetPos) {
+      arch.root.position.lerp(arch.archiveTargetPos, 1 - Math.exp(-7 * dt));
+      const curS = arch.root.scale.x;
+      const nextS = THREE.MathUtils.lerp(curS, arch.archiveTargetScale, 1 - Math.exp(-7 * dt));
+      arch.root.scale.setScalar(nextS);
+    }
+
+    if (arch.pendingResonanceDelay >= 0) {
+      arch.pendingResonanceDelay -= dt;
+      if (arch.pendingResonanceDelay <= 0) {
+        arch.pendingResonanceDelay = -1;
+        arch.resonanceEnergy = 1.0;
+        // 共鳴した各アーカイブ機器からもボーナススター粒が瓶へ飛び出す！
+        emitStarOrbToJar(arch.root.position.clone().add(new THREE.Vector3(0, 0.7, 0)), true, 0);
+      }
+    }
+
+    if (arch.resonanceEnergy > 0) {
+      arch.resonanceEnergy = Math.max(0, arch.resonanceEnergy - dt * 1.6);
+      arch.root.position.y = 0.18 + Math.sin(arch.resonanceEnergy * Math.PI) * 0.42;
+      if (arch.daisyCordMat) {
+        arch.daisyCordMat.emissiveIntensity = 0.45 + arch.resonanceEnergy * 2.0;
+      }
+      arch.screenDisplay.render('RESONANCE_WAVE', 1.0, time, arch.accentHue);
+    } else {
+      arch.screenDisplay.render('ARCHIVED_GLOW', 1.0, time, arch.accentHue);
+    }
+  });
+
+  // 瓶へ飛翔中の3Dスター粒
+  for (let i = state.flyingStars.length - 1; i >= 0; i--) {
+    const fs = state.flyingStars[i];
+    if (fs.delay > 0) {
+      fs.delay -= dt;
+      continue;
+    }
+    fs.t += dt / fs.duration;
+    const u = Math.min(1, fs.t);
+    fs.mesh.position.lerpVectors(fs.start, fs.targetTop, u);
+    fs.mesh.position.y += Math.sin(u * Math.PI) * 2.1;
+    fs.mesh.rotation.y += dt * 7;
+    fs.mesh.rotation.z += dt * 4;
+
+    if (u >= 1) {
+      state.flyingStars.splice(i, 1);
+      depositStarIntoJar(fs.mesh);
+    }
+  }
+
+  // 瓶内の3Dスター粒の重力堆積アニメーション
+  state.jarStars.forEach((js) => {
+    if (js.mesh.position.y > js.targetY) {
+      js.vy -= 14.0 * dt;
+      js.mesh.position.y += js.vy * dt;
+      if (js.mesh.position.y <= js.targetY) {
+        js.mesh.position.y = js.targetY;
+        js.vy = 0;
+      }
+    }
+    js.mesh.rotation.y += dt * 0.6;
+  });
+
+  // エフェクトパーティクル更新
+  for (let i = state.effects.length - 1; i >= 0; i--) {
+    const ef = state.effects[i];
+    ef.life += dt;
+    const ratio = ef.life / ef.maxLife;
+    if (ratio >= 1) {
+      scene.remove(ef.mesh);
+      state.effects.splice(i, 1);
+      continue;
+    }
+    if (ef.type === 'PARTICLE') {
+      ef.vel.y -= 11.0 * dt;
+      ef.mesh.position.addScaledVector(ef.vel, dt);
+      ef.mesh.rotation.x += dt * 6;
+      ef.mesh.rotation.y += dt * 8;
+      ef.mesh.scale.setScalar(Math.max(0.01, (1 - ratio) * 0.75));
+    } else if (ef.type === 'DUST') {
+      ef.mesh.position.addScaledVector(ef.vel, dt);
+      ef.vel.multiplyScalar(0.92);
+      ef.mat.opacity = (1 - ratio) * 0.75;
+      ef.mesh.scale.setScalar(1 + ratio * 1.4);
+    } else if (ef.type === 'RING') {
+      ef.mesh.scale.addScalar(ef.expandRate * dt);
+      ef.mat.opacity = (1 - ratio) * 0.85;
+    }
+  }
+
+  // 初回ノンバーバル3D指ガイドアニメーション
+  if (!state.tutorialCompleted && state.activeDevice) {
+    guideHandGroup.visible = true;
+    if (state.distToPort > SPEC.SNAP_RADIUS || state.plugMode === 'GROUNDED_LOCKED') {
+      // 「グリップをドラッグして差し込み口へ運ぶ」ジェスチャーを空間ループ表示
+      const cycle = (time * 0.65) % 1;
+      const startP = state.gripPos.clone().add(new THREE.Vector3(0, 0.55, 0.2));
+      const goalP = state.portWorldPos.clone().add(new THREE.Vector3(0, state.activeDevice.tierSpec.gripHeight - 0.1, 0.2));
+      guideHandGroup.position.lerpVectors(startP, goalP, Math.sin(cycle * Math.PI * 0.5));
+      guideHandGroup.position.y += Math.sin(cycle * Math.PI) * 0.25;
+      guideHandGroup.rotation.set(-0.3, 0, Math.sin(time * 4) * 0.08);
+    } else {
+      // 吸着範囲内に入ったら「今タップ！」のちょんちょんタップ動作を表示
+      const poke = Math.abs(Math.sin(time * 7)) * 0.35;
+      guideHandGroup.position.copy(state.portWorldPos).add(new THREE.Vector3(0.55, 0.85 - poke, 0.45));
+      guideHandGroup.rotation.set(-0.55 + poke * 0.4, -0.3, 0);
+    }
+  } else {
+    guideHandGroup.visible = false;
+  }
+
+  // 透視投影カメラの動的移動（固定カメラ禁止：操作座標・吸着接近・段階進行に応じて遠近と視角が変化）
+  if (state.archivingTransition > 0) {
+    state.archivingTransition -= dt;
+  }
+  const proximityZoom = state.plugMode === 'IDLE_SWING'
+    ? THREE.MathUtils.clamp(1 - state.distToPort / 3.2, 0, 1)
+    : (state.plugMode.startsWith('LOCKED') ? 0.85 : 0);
+
+  const stageLift = Math.min(3, state.currentDeviceCount - 1) * 0.42;
+  const archivePan = state.archivingTransition > 0 ? 1.0 : 0.0;
+
+  _camDesiredPos.set(
+    state.gripPos.x * 0.42 + archivePan * -0.6,
+    6.8 + stageLift - proximityZoom * 1.15,
+    8.7 + state.gripPos.z * 0.34 - proximityZoom * 1.55 + stageLift * 0.45
+  );
+
+  _camDesiredLook.set(
+    state.gripPos.x * 0.18 + 0.35,
+    0.75 + proximityZoom * 0.25 + archivePan * 0.3,
+    archivePan > 0 ? -1.4 : 0.05
+  );
+
+  const camSmooth = 1 - Math.exp(-4.2 * dt);
+  camera.position.lerp(_camDesiredPos, camSmooth);
+  cameraLookTarget.lerp(_camDesiredLook, camSmooth);
+  camera.lookAt(cameraLookTarget);
+}
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.033);
+  const elapsed = clock.elapsedTime;
+
+  stepCablePhysics(dt, elapsed);
+  updateGameWorld(dt, elapsed);
+  renderer.render(scene, camera);
+}
+animate();
+
+/* ============================================================================
+ * 【完了条件4 検証用対応関係の明記】
+ * 1. 具体的入力値: { distToPort: 3.40, tipSpeed: 2.10, plugMode: 'IDLE_SWING' }
+ *    発火条件式  : distToPort > 1.75
+ *    到達状態ID  : 'STATE_MISS_DROP'（自動補正なしの目標不成立：空振り・机上落下）
+ *    構造変化    : プラグが机面(y=0.11)へ落下しGROUNDED_LOCKEDに遷移、土煙リング生成、機器画面がびっくり汗顔に変化、タップ接続が無効化され0.60以上のドラッグ持ち上げ操作のみが復帰手段となる。
+ *
+ * 2. 具体的入力値: { distToPort: 0.85, tipSpeed: 1.50, plugMode: 'IDLE_SWING' }
+ *    発火条件式  : distToPort <= 1.75 && tipSpeed <= 3.20
+ *    到達状態ID  : 'STATE_CONNECT_GENTLE'（目標成立A：穏やか吸着・通常充電）
+ *    構造変化    : ソケットへ吸着固定(LOCKED_GENTLE)、緑ハロー生成、通常速度(0.55/s)で充電進行、完了時にスター粒2個がガラス瓶へ蓄積し機器が奥のラックへ移動（追撃タップおよび連鎖共鳴は非発生）。
+ *
+ * 3. 具体的入力値: { distToPort: 0.90, tipSpeed: 7.50, plugMode: 'IDLE_SWING' }
+ *    発火条件式  : distToPort <= 1.75 && tipSpeed > 3.20 && tipSpeed <= 13.50
+ *    到達状態ID  : 'STATE_CONNECT_RAINBOW_SURGE'（目標成立B：ジャストスイング虹色急速充電＆連鎖共鳴）
+ *    構造変化    : 虹色プリズム爆発と共に吸着固定(LOCKED_RAINBOW_SURGE)、急速充電(1.35/s)、充電中の追撃タップブースト操作が解放され、接続済み機器列への多段階連鎖共鳴ウェーブ発火と大量スター粒（5個＋連鎖台数＋追撃数）の物理堆積が発生。
+ *
+ * 4. 具体的入力値: { distToPort: 1.10, tipSpeed: 16.80, plugMode: 'IDLE_SWING' }
+ *    発火条件式  : distToPort <= 1.75 && tipSpeed > 13.50
+ *    到達状態ID  : 'STATE_OVERLOAD_BOUNCE'（自動補正なしの目標不成立：暴走スイング過負荷弾かれ）
+ *    構造変化    : 接続が拒絶されプラグ先端に逆方向3D反発インパルスが付与(RECOIL_BOUNCE)、機器本体が大きく傾き揺れ、頭上に回転する3Dめまい星クラウンが出現し画面が渦巻き目になり、減衰・再操作まで接続不成立となる。
+ * ============================================================================ */
+</script>
+</body>
+</html>
