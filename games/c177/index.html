@@ -1,0 +1,2245 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Wooden Zigzag Pegboard</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 25%, #f5e1c0 0%, #dfb989 62%, #b98b56 100%);
+      touch-action: none;
+    }
+    #app-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #webgl-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: grab;
+    }
+    #webgl-canvas:active {
+      cursor: grabbing;
+    }
+    #sound-btn {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      border: 3px solid rgba(102, 58, 20, 0.35);
+      background: rgba(255, 248, 235, 0.92);
+      box-shadow: 0 6px 16px rgba(72, 40, 12, 0.22), inset 0 2px 4px rgba(255, 255, 255, 0.9);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 20;
+      transition: transform 0.15s ease, background 0.2s ease;
+      touch-action: manipulation;
+    }
+    #sound-btn:active {
+      transform: scale(0.91);
+    }
+    #sound-btn svg {
+      width: 28px;
+      height: 28px;
+      fill: none;
+      stroke: #5c3411;
+      stroke-width: 2.4;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    #sound-btn.muted {
+      background: rgba(228, 214, 196, 0.86);
+    }
+    #sound-btn.muted .wave-path {
+      display: none;
+    }
+    #sound-btn:not(.muted) .mute-cross {
+      display: none;
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+  <div id="app-container">
+    <canvas id="webgl-canvas"></canvas>
+    <button id="sound-btn" type="button" aria-label="Sound Toggle">
+      <svg viewBox="0 0 24 24">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="#d47a28"></polygon>
+        <path class="wave-path" d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+        <path class="wave-path" d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+        <line class="mute-cross" x1="22" y1="9" x2="16" y2="15"></line>
+        <line class="mute-cross" x1="16" y1="9" x2="22" y2="15"></line>
+      </svg>
+    </button>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================================
+      // 核の指示文の数値定数（物量・段階・蓄積上限の厳密定義）
+      // =========================================================================
+      const BALL_SIZE_COUNT = 3;          // 小・中・大の3種類
+      const DISH_COUNT = 5;               // 音の違う5つの受け皿
+      const STAGE_COUNT = 3;              // 3段階の盤面進行
+      const STAGE1_PEG_COUNT = 8;         // 第1段階：棒8本
+      const STAGE2_PEG_COUNT = 18;        // 第2段階：棒18本
+      const STAGE3_PEG_COUNT = 24;        // 第3段階：棒24本
+      const MOVING_PEG_COUNT = 6;         // 第3段階のうちゆっくり動く棒6本
+      const STAGE2_UNLOCK_BALLS = 8;      // 受け皿の玉が合計8個で第2段階へ移行
+      const STAGE3_UNLOCK_BALLS = 20;     // 受け皿の玉が合計20個で第3段階へ移行
+      const DISH_CELEBRATION_STEP = 5;    // 1つの受け皿に5個集まるたび和音祝福
+      const MAX_ACCUMULATED_BALLS = 60;   // 受け皿＋ストック溝に最大60個蓄積
+      const MAX_TRAIL_LAYERS = 40;        // 落ちた玉の軌跡レイヤー最大40本
+
+      // 物理・盤面寸法定数
+      const LAUNCH_MIN_X = -5.20;
+      const LAUNCH_MAX_X = 5.20;
+      const BOARD_INNER_HALF_W = 4.45;    // |dropX| <= 4.45 が盤面内、> 4.45 が外枠こぼれ樋
+      const OUTER_GUTTER_LEFT_X = -4.92;
+      const OUTER_GUTTER_RIGHT_X = 4.92;
+      const LAUNCH_Y = 4.95;
+      const DISH_ENTRY_Y = -3.15;
+      const DISH_FLOOR_Y = -3.68;
+      const STOCK_GROOVE_Y = -4.72;
+      const PEG_RADIUS = 0.16;
+      const GRAVITY = -13.5;
+      const MAX_FALL_SPEED = 8.4;
+      const FIXED_DT = 1 / 120;
+      const NARROW_GATE_THRESHOLD = 0.65; // 小玉直径0.40は通過、大玉直径0.88はブロック反発
+
+      // 3種類の玉仕様（小・中・大）
+      const BALL_SPECS = [
+        {
+          id: 0,
+          radius: 0.20,
+          colorHex: 0x0096e6,
+          emissiveHex: 0x002c47,
+          trailRadius: 0.045,
+          stampRadius: 0.17,
+          restitution: 0.36,
+          horizDeflect: 0.64,
+          pitchScale: 1.45,
+          mass: 0.7
+        },
+        {
+          id: 1,
+          radius: 0.31,
+          colorHex: 0xef335c,
+          emissiveHex: 0x3b0714,
+          trailRadius: 0.066,
+          stampRadius: 0.24,
+          restitution: 0.34,
+          horizDeflect: 0.68,
+          pitchScale: 1.0,
+          mass: 1.15
+        },
+        {
+          id: 2,
+          radius: 0.44,
+          colorHex: 0xf59e0b,
+          emissiveHex: 0x422600,
+          trailRadius: 0.094,
+          stampRadius: 0.33,
+          restitution: 0.31,
+          horizDeflect: 0.76,
+          pitchScale: 0.68,
+          mass: 1.85
+        }
+      ];
+
+      // 5つの受け皿仕様（高音チャイム皿、鉄琴皿、木琴皿、ベル皿、低音たいこ皿）
+      const DISH_SPECS = [
+        { idx: 0, kind: 'chime',        colorHex: 0x1d9bf0, rimHex: 0xfbbf24, notes: [1046.5, 1318.5, 1568.0, 1975.5] },
+        { idx: 1, kind: 'glockenspiel', colorHex: 0x2ea043, rimHex: 0xdbeafe, notes: [783.99, 987.77, 1174.66, 1567.98] },
+        { idx: 2, kind: 'xylophone',    colorHex: 0xea580c, rimHex: 0x7c2d12, notes: [523.25, 659.25, 783.99, 1046.5] },
+        { idx: 3, kind: 'bell',         colorHex: 0xd97706, rimHex: 0xfde047, notes: [440.0, 554.37, 659.25, 880.0] },
+        { idx: 4, kind: 'taiko',        colorHex: 0xdc2626, rimHex: 0xfef3c7, notes: [146.83, 196.0, 220.0, 293.66] }
+      ];
+
+      // 全24本の丸棒レイアウト（第1段階8本 → 第2段階18本 → 第3段階24本［うち動く棒6本］）
+      const PEG_BLUEPRINTS = [
+        // 第1段階（8本：0..7）— 中央・左右の斜め狭隙間ゲート＋リズミカルな折り返し棒
+        { id: 0,  x: -0.41, y:  3.45, stage: 1, moving: false, gatePair: 1 },
+        { id: 1,  x:  0.41, y:  2.95, stage: 1, moving: false, gatePair: 0 },
+        { id: 2,  x:  1.85, y:  3.35, stage: 1, moving: false, gatePair: 3 },
+        { id: 3,  x:  2.67, y:  2.85, stage: 1, moving: false, gatePair: 2 },
+        { id: 4,  x: -1.85, y:  3.35, stage: 1, moving: false, gatePair: 5 },
+        { id: 5,  x: -2.67, y:  2.85, stage: 1, moving: false, gatePair: 4 },
+        { id: 6,  x:  0.11, y:  1.10, stage: 1, moving: false },
+        { id: 7,  x: -0.92, y: -0.60, stage: 1, moving: false },
+
+        // 第2段階（+10本 = 計18本：8..17）— 分かれ道と隙間バリエーションの増加
+        { id: 8,  x: -3.15, y:  1.45, stage: 2, moving: false },
+        { id: 9,  x:  3.15, y:  1.45, stage: 2, moving: false },
+        { id: 10, x: -1.35, y:  1.65, stage: 2, moving: false },
+        { id: 11, x:  1.55, y:  1.55, stage: 2, moving: false },
+        { id: 12, x: -2.15, y:  0.15, stage: 2, moving: false },
+        { id: 13, x:  2.25, y:  0.15, stage: 2, moving: false },
+        { id: 14, x:  0.78, y: -0.35, stage: 2, moving: false, gatePair: 15 },
+        { id: 15, x:  1.58, y: -0.88, stage: 2, moving: false, gatePair: 14 },
+        { id: 16, x: -2.55, y: -1.65, stage: 2, moving: false },
+        { id: 17, x:  2.85, y: -1.75, stage: 2, moving: false },
+
+        // 第3段階（+6本の動く棒 = 計24本：18..23）— 左右往復スライド＆シーソー揺れ
+        { id: 18, x: -1.15, y:  4.15, stage: 3, moving: true, mode: 'slide',  ampX: 0.36, ampY: 0.0,  speed: 1.15, phase: 0.0 },
+        { id: 19, x:  1.15, y:  4.15, stage: 3, moving: true, mode: 'slide',  ampX: 0.36, ampY: 0.0,  speed: 1.15, phase: Math.PI },
+        { id: 20, x: -0.15, y:  2.15, stage: 3, moving: true, mode: 'seesaw', ampX: 0.40, ampY: 0.14, speed: 0.95, phase: 0.8 },
+        { id: 21, x: -2.98, y: -0.55, stage: 3, moving: true, mode: 'slide',  ampX: 0.24, ampY: 0.0,  speed: 1.22, phase: 1.7 },
+        { id: 22, x: -0.35, y: -1.85, stage: 3, moving: true, mode: 'seesaw', ampX: 0.34, ampY: 0.13, speed: 1.04, phase: 2.3 },
+        { id: 23, x:  1.45, y: -2.25, stage: 3, moving: true, mode: 'slide',  ampX: 0.30, ampY: 0.0,  speed: 1.12, phase: 4.2 }
+      ];
+
+      // ペンタトニック音階（丸棒衝突音用）
+      const PENTATONIC_FREQS = [
+        261.63, 293.66, 329.63, 392.00, 440.00,
+        523.25, 587.33, 659.25, 783.99, 880.00,
+        1046.50, 1174.66, 1318.51
+      ];
+
+      // =========================================================================
+      // Web Audio 合成サウンドエンジン（外部音源なし）
+      // =========================================================================
+      const SoundEngine = {
+        ctx: null,
+        muted: false,
+        masterGain: null,
+
+        unlock() {
+          if (!this.ctx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            this.ctx = new AudioCtx();
+            this.masterGain = this.ctx.createGain();
+            this.masterGain.gain.value = this.muted ? 0 : 0.55;
+            this.masterGain.connect(this.ctx.destination);
+          }
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume();
+          }
+        },
+
+        setMuted(m) {
+          this.muted = m;
+          if (this.masterGain && this.ctx) {
+            this.masterGain.gain.setTargetAtTime(m ? 0 : 0.55, this.ctx.currentTime, 0.02);
+          }
+        },
+
+        playSizeSelect(sizeIdx) {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const baseFreqs = [880, 587.33, 349.23];
+          const f = baseFreqs[sizeIdx] || 587.33;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f * 0.82, now);
+          osc.frequency.exponentialRampToValueAtTime(f * 1.28, now + 0.09);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.28, now + 0.012);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+          osc.connect(gain);
+          gain.connect(this.masterGain);
+          osc.start(now);
+          osc.stop(now + 0.17);
+        },
+
+        playPegHit(pegId, hitCount, sizeIdx, harmonicBoost) {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const spec = BALL_SPECS[sizeIdx] || BALL_SPECS[1];
+          const noteIdx = Math.min(PENTATONIC_FREQS.length - 1, (hitCount + (pegId % 4)) % PENTATONIC_FREQS.length);
+          const freq = PENTATONIC_FREQS[noteIdx] * spec.pitchScale;
+
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freq, now);
+          osc.frequency.exponentialRampToValueAtTime(freq * 0.985, now + 0.18);
+
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.26, now + 0.006);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+          osc.connect(gain);
+          gain.connect(this.masterGain);
+          osc.start(now);
+          osc.stop(now + 0.24);
+
+          if (harmonicBoost) {
+            [1.25, 2.0].forEach((mult, idx) => {
+              const hOsc = this.ctx.createOscillator();
+              const hGain = this.ctx.createGain();
+              hOsc.type = 'sine';
+              hOsc.frequency.setValueAtTime(freq * mult, now + idx * 0.02);
+              hGain.gain.setValueAtTime(0.001, now + idx * 0.02);
+              hGain.gain.linearRampToValueAtTime(0.15, now + idx * 0.02 + 0.01);
+              hGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+              hOsc.connect(hGain);
+              hGain.connect(this.masterGain);
+              hOsc.start(now + idx * 0.02);
+              hOsc.stop(now + 0.4);
+            });
+          }
+        },
+
+        playTrailCrossSparkle() {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(1318.5, now);
+          osc.frequency.exponentialRampToValueAtTime(1975.5, now + 0.09);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.12, now + 0.01);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+          osc.connect(gain);
+          gain.connect(this.masterGain);
+          osc.start(now);
+          osc.stop(now + 0.15);
+        },
+
+        playDishNote(dishIdx, sizeIdx, celebrateChord) {
+          if (this.muted || !this.ctx) return;
+          const spec = DISH_SPECS[dishIdx] || DISH_SPECS[2];
+          const now = this.ctx.currentTime;
+          const notesToPlay = celebrateChord ? spec.notes : [spec.notes[0], spec.notes[2]];
+
+          notesToPlay.forEach((baseFreq, i) => {
+            const t = now + (celebrateChord ? i * 0.065 : i * 0.025);
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+
+            if (spec.kind === 'chime') {
+              osc.type = 'sine';
+              osc.frequency.setValueAtTime(baseFreq, t);
+              gain.gain.setValueAtTime(0.001, t);
+              gain.gain.linearRampToValueAtTime(0.20, t + 0.008);
+              gain.gain.exponentialRampToValueAtTime(0.001, t + 0.85);
+            } else if (spec.kind === 'glockenspiel') {
+              osc.type = 'sine';
+              osc.frequency.setValueAtTime(baseFreq, t);
+              gain.gain.setValueAtTime(0.001, t);
+              gain.gain.linearRampToValueAtTime(0.24, t + 0.004);
+              gain.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+            } else if (spec.kind === 'xylophone') {
+              osc.type = 'triangle';
+              osc.frequency.setValueAtTime(baseFreq, t);
+              gain.gain.setValueAtTime(0.001, t);
+              gain.gain.linearRampToValueAtTime(0.30, t + 0.005);
+              gain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+            } else if (spec.kind === 'bell') {
+              osc.type = 'sine';
+              osc.frequency.setValueAtTime(baseFreq, t);
+              gain.gain.setValueAtTime(0.001, t);
+              gain.gain.linearRampToValueAtTime(0.25, t + 0.01);
+              gain.gain.exponentialRampToValueAtTime(0.001, t + 0.78);
+            } else {
+              const pitchDrop = sizeIdx === 2 ? 0.78 : 1.0;
+              osc.type = 'sine';
+              osc.frequency.setValueAtTime(baseFreq * pitchDrop * 1.35, t);
+              osc.frequency.exponentialRampToValueAtTime(62 * pitchDrop, t + 0.24);
+              gain.gain.setValueAtTime(0.001, t);
+              gain.gain.linearRampToValueAtTime(0.40, t + 0.008);
+              gain.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+            }
+
+            osc.connect(gain);
+            gain.connect(this.masterGain);
+            osc.start(t);
+            osc.stop(t + 0.9);
+          });
+        },
+
+        playGutterSpill() {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(420, now);
+          osc.frequency.exponentialRampToValueAtTime(165, now + 0.28);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.22, now + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+          osc.connect(gain);
+          gain.connect(this.masterGain);
+          osc.start(now);
+          osc.stop(now + 0.34);
+        },
+
+        playSpringBoing() {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(190, now);
+          osc.frequency.exponentialRampToValueAtTime(640, now + 0.22);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.30, now + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
+          osc.connect(gain);
+          gain.connect(this.masterGain);
+          osc.start(now);
+          osc.stop(now + 0.32);
+        },
+
+        playStagePop(stepIdx) {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime + stepIdx * 0.04;
+          const f = PENTATONIC_FREQS[stepIdx % PENTATONIC_FREQS.length] * 1.25;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f * 0.75, now);
+          osc.frequency.exponentialRampToValueAtTime(f, now + 0.07);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.18, now + 0.01);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+          osc.connect(gain);
+          gain.connect(this.masterGain);
+          osc.start(now);
+          osc.stop(now + 0.18);
+        }
+      };
+
+      // =========================================================================
+      // 決定論的物理ステップ＆状態分岐評価エンジン（実ゲームと検証で完全共有）
+      // =========================================================================
+      function getPegPositionAtTime(bp, simTime) {
+        if (!bp.moving) {
+          return { x: bp.x, y: bp.y };
+        }
+        const angle = simTime * bp.speed + (bp.phase || 0);
+        return {
+          x: bp.x + Math.sin(angle) * (bp.ampX || 0),
+          y: bp.y + Math.cos(angle * 2.0) * (bp.ampY || 0)
+        };
+      }
+
+      function dishIndexFromX(x) {
+        const clamped = Math.max(-BOARD_INNER_HALF_W + 0.01, Math.min(BOARD_INNER_HALF_W - 0.01, x));
+        const norm = (clamped + BOARD_INNER_HALF_W) / (BOARD_INNER_HALF_W * 2);
+        return Math.max(0, Math.min(DISH_COUNT - 1, Math.floor(norm * DISH_COUNT)));
+      }
+
+      function createBallState(dropX, sizeIdx, stageLevel, simTime) {
+        const clampedDropX = Math.max(LAUNCH_MIN_X, Math.min(LAUNCH_MAX_X, dropX));
+        const spec = BALL_SPECS[sizeIdx] || BALL_SPECS[1];
+        const isOuterGutter = Math.abs(clampedDropX) > BOARD_INNER_HALF_W;
+        const gutterSide = clampedDropX < 0 ? -1 : 1;
+
+        return {
+          dropX: clampedDropX,
+          sizeIdx: spec.id,
+          radius: spec.radius,
+          x: isOuterGutter ? (gutterSide < 0 ? OUTER_GUTTER_LEFT_X : OUTER_GUTTER_RIGHT_X) : clampedDropX,
+          y: LAUNCH_Y,
+          vx: 0,
+          vy: 0,
+          zone: isOuterGutter ? 'OUTER_GUTTER' : 'INNER_BOARD',
+          gutterSide: gutterSide,
+          stageAtDrop: stageLevel,
+          simTimeAtDrop: simTime,
+          passedNarrowGate: false,
+          deflectedWideBySize: false,
+          checkedGates: {},
+          hitCount: 0,
+          harmonicCharge: 0,
+          crossedTrailCount: 0,
+          lowSpeedTimer: 0,
+          lastPegHitId: -1,
+          lastPegCooldown: 0,
+          pathPoints: [{ x: clampedDropX, y: LAUNCH_Y }],
+          stampEvents: [],
+          sparkleEvents: [],
+          finished: false,
+          landedDishIdx: -1,
+          arrivalStateId: null,
+          logicalStatus: 'FALLING'
+        };
+      }
+
+      function stepBallPhysics(ball, dt, activeStage, simTime, existingTrails, callbacks) {
+        if (ball.finished) return;
+        const spec = BALL_SPECS[ball.sizeIdx];
+
+        if (ball.lastPegCooldown > 0) {
+          ball.lastPegCooldown = Math.max(0, ball.lastPegCooldown - dt);
+        }
+
+        // 1. 外枠こぼれ樋ルート（自動補正なしの目標不成立分岐）
+        if (ball.zone === 'OUTER_GUTTER') {
+          ball.vy = Math.max(-MAX_FALL_SPEED * 0.9, ball.vy + GRAVITY * 0.85 * dt);
+          ball.y += ball.vy * dt;
+          const targetChuteX = ball.gutterSide < 0 ? OUTER_GUTTER_LEFT_X : OUTER_GUTTER_RIGHT_X;
+          ball.x += (targetChuteX - ball.x) * Math.min(1, dt * 14);
+          ball.x += Math.sin(ball.y * 3.5) * 0.005;
+
+          if (ball.y <= DISH_FLOOR_Y - 0.18) {
+            ball.y = DISH_FLOOR_Y - 0.18;
+            ball.finished = true;
+            ball.landedDishIdx = -1;
+            ball.logicalStatus = 'SPILLED_IN_BASKET';
+            ball.arrivalStateId = 'STATE_OUTER_GUTTER_MISS';
+            if (callbacks && callbacks.onGutterMiss) {
+              callbacks.onGutterMiss(ball);
+            }
+          }
+          return;
+        }
+
+        // 2. 盤面内重力落下と丸棒衝突・狭隙間判定
+        ball.vy = Math.max(-MAX_FALL_SPEED, ball.vy + GRAVITY * dt);
+        ball.vx *= Math.pow(0.96, dt * 60);
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
+
+        const minWallX = -BOARD_INNER_HALF_W + ball.radius;
+        const maxWallX = BOARD_INNER_HALF_W - ball.radius;
+        if (ball.x < minWallX) {
+          ball.x = minWallX;
+          ball.vx = Math.abs(ball.vx) * 0.48 + 0.35;
+        } else if (ball.x > maxWallX) {
+          ball.x = maxWallX;
+          ball.vx = -Math.abs(ball.vx) * 0.48 - 0.35;
+        }
+
+        const gatePairs = [
+          [0, 1],
+          [2, 3],
+          [4, 5],
+          [14, 15]
+        ];
+        for (let g = 0; g < gatePairs.length; g++) {
+          const idA = gatePairs[g][0];
+          const idB = gatePairs[g][1];
+          const bpA = PEG_BLUEPRINTS[idA];
+          const bpB = PEG_BLUEPRINTS[idB];
+          if (bpA.stage > activeStage || bpB.stage > activeStage) continue;
+          const gateKey = idA + '_' + idB;
+          if (ball.checkedGates[gateKey]) continue;
+
+          const midX = (bpA.x + bpB.x) * 0.5;
+          const midY = (bpA.y + bpB.y) * 0.5;
+          const clearGap = Math.hypot(bpA.x - bpB.x, bpA.y - bpB.y) - PEG_RADIUS * 2;
+
+          if (Math.abs(ball.y - midY) < 0.34 && Math.abs(ball.x - midX) < 0.58) {
+            ball.checkedGates[gateKey] = true;
+            if (ball.radius * 2 < clearGap && clearGap <= NARROW_GATE_THRESHOLD) {
+              ball.passedNarrowGate = true;
+            } else if (ball.radius * 2 >= clearGap) {
+              ball.deflectedWideBySize = true;
+            }
+          }
+        }
+
+        const minDist = ball.radius + PEG_RADIUS;
+        for (let i = 0; i < PEG_BLUEPRINTS.length; i++) {
+          const bp = PEG_BLUEPRINTS[i];
+          if (bp.stage > activeStage) continue;
+          const pPos = getPegPositionAtTime(bp, simTime);
+          let dx = ball.x - pPos.x;
+          let dy = ball.y - pPos.y;
+          const distSq = dx * dx + dy * dy;
+
+          if (distSq < minDist * minDist) {
+            if (Math.abs(dx) < 0.035) {
+              const dir = ((bp.id + ball.hitCount) % 2 === 0) ? 1 : -1;
+              dx = dir * 0.045;
+            }
+            const dist = Math.max(0.0001, Math.hypot(dx, dy));
+            const nx = dx / dist;
+            const ny = dy / dist;
+
+            const overlap = minDist - dist;
+            ball.x += nx * (overlap + 0.003);
+            ball.y += ny * (overlap + 0.003);
+
+            if (typeof bp.gatePair === 'number' && ball.radius * 2 >= NARROW_GATE_THRESHOLD - 0.01) {
+              ball.deflectedWideBySize = true;
+              const partner = PEG_BLUEPRINTS[bp.gatePair];
+              const slopeSign = bp.y >= partner.y
+                ? Math.sign(partner.x - bp.x)
+                : Math.sign(bp.x - partner.x);
+              ball.vx += (slopeSign || 1) * 0.85;
+            }
+
+            const vn = ball.vx * nx + ball.vy * ny;
+            if (vn < 0) {
+              const impulse = -(1 + spec.restitution) * vn;
+              ball.vx += impulse * nx * spec.horizDeflect;
+              ball.vy += impulse * ny;
+              if (Math.abs(ball.vx) < 0.55) {
+                ball.vx = (nx >= 0 ? 1 : -1) * 0.78;
+              }
+              ball.vx = Math.max(-3.6, Math.min(3.6, ball.vx));
+            }
+
+            if (ball.lastPegHitId !== bp.id || ball.lastPegCooldown <= 0) {
+              ball.lastPegHitId = bp.id;
+              ball.lastPegCooldown = 0.055;
+              ball.hitCount++;
+              const boosted = ball.harmonicCharge > 0;
+              if (boosted) ball.harmonicCharge--;
+
+              const stampX = pPos.x + nx * (PEG_RADIUS + 0.05);
+              const stampY = pPos.y + ny * (PEG_RADIUS + 0.05);
+              ball.stampEvents.push({ x: stampX, y: stampY, pegId: bp.id, boosted: boosted });
+
+              if (callbacks && callbacks.onPegHit) {
+                callbacks.onPegHit(ball, bp, pPos, nx, ny, boosted);
+              }
+            }
+          }
+        }
+
+        if (ball.y < DISH_ENTRY_Y + 0.25 && ball.y > DISH_FLOOR_Y) {
+          const dW = (BOARD_INNER_HALF_W * 2) / DISH_COUNT;
+          for (let d = 1; d < DISH_COUNT; d++) {
+            const finX = -BOARD_INNER_HALF_W + d * dW;
+            const finTopY = DISH_ENTRY_Y + 0.12;
+            const fdx = ball.x - finX;
+            const finR = ball.radius + 0.06;
+            if (Math.abs(fdx) < finR && ball.y <= finTopY + ball.radius) {
+              const pushSign = fdx >= 0 ? 1 : -1;
+              ball.x = finX + pushSign * (finR + 0.01);
+              ball.vx = pushSign * Math.max(0.85, Math.abs(ball.vx));
+            }
+          }
+        }
+
+        const speed = Math.hypot(ball.vx, ball.vy);
+        if (speed < 0.42 && ball.y > DISH_ENTRY_Y) {
+          ball.lowSpeedTimer += dt;
+          if (ball.lowSpeedTimer > 0.14) {
+            ball.lowSpeedTimer = 0;
+            ball.vy = 1.65;
+            ball.vx = (ball.x >= 0 ? -1 : 1) * 1.55;
+          }
+        } else {
+          ball.lowSpeedTimer = 0;
+        }
+
+        const lastPt = ball.pathPoints[ball.pathPoints.length - 1];
+        if (Math.hypot(ball.x - lastPt.x, ball.y - lastPt.y) >= 0.16) {
+          ball.pathPoints.push({ x: ball.x, y: ball.y });
+
+          if (existingTrails && existingTrails.length > 0 && ball.crossedTrailCount < 5) {
+            for (let t = existingTrails.length - 1; t >= 0; t--) {
+              const tr = existingTrails[t];
+              if (tr.sizeIdx === ball.sizeIdx) continue;
+              const pts = tr.points;
+              let crossed = false;
+              for (let k = 0; k < pts.length; k += 2) {
+                if (Math.hypot(ball.x - pts[k].x, ball.y - pts[k].y) < 0.24) {
+                  crossed = true;
+                  break;
+                }
+              }
+              if (crossed) {
+                ball.harmonicCharge = Math.min(3, ball.harmonicCharge + 1);
+                ball.crossedTrailCount++;
+                ball.sparkleEvents.push({ x: ball.x, y: ball.y });
+                if (callbacks && callbacks.onTrailCross) {
+                  callbacks.onTrailCross(ball, ball.x, ball.y);
+                }
+                break;
+              }
+            }
+          }
+        }
+
+        if (ball.y <= DISH_FLOOR_Y + ball.radius * 0.45) {
+          ball.y = DISH_FLOOR_Y + ball.radius * 0.45;
+          ball.pathPoints.push({ x: ball.x, y: ball.y });
+          ball.finished = true;
+
+          const dishIdx = dishIndexFromX(ball.x);
+          ball.landedDishIdx = dishIdx;
+
+          if (ball.passedNarrowGate && dishIdx >= 1 && dishIdx <= 2) {
+            ball.logicalStatus = 'COLLECTED_NARROW_SLIP';
+            ball.arrivalStateId = 'STATE_NARROW_SLIP_INNER_CHIME';
+          } else if (ball.deflectedWideBySize && (dishIdx === 0 || dishIdx >= 3)) {
+            ball.logicalStatus = 'COLLECTED_WIDE_HEAVY';
+            ball.arrivalStateId = 'STATE_WIDE_DEFLECT_OUTER_DRUM';
+          } else {
+            ball.logicalStatus = 'COLLECTED_STANDARD_ZIGZAG';
+            ball.arrivalStateId = 'STATE_STANDARD_ZIGZAG_DISH';
+          }
+
+          if (callbacks && callbacks.onDishLand) {
+            callbacks.onDishLand(ball, dishIdx);
+          }
+        }
+      }
+
+      function simulateSingleDropDeterministic(dropX, sizeIdx, stageLevel, simTime) {
+        const testBall = createBallState(dropX, sizeIdx, stageLevel || 1, simTime || 0);
+        let t = simTime || 0;
+        let guardSteps = 0;
+        while (!testBall.finished && guardSteps < 2400) {
+          stepBallPhysics(testBall, FIXED_DT, stageLevel || 1, t, [], null);
+          t += FIXED_DT;
+          guardSteps++;
+        }
+        return {
+          input: { dropX: dropX, sizeIdx: sizeIdx },
+          arrivalStateId: testBall.arrivalStateId,
+          logicalStatus: testBall.logicalStatus,
+          landedDishIdx: testBall.landedDishIdx,
+          passedNarrowGate: testBall.passedNarrowGate,
+          deflectedWideBySize: testBall.deflectedWideBySize,
+          hitCount: testBall.hitCount,
+          zone: testBall.zone
+        };
+      }
+
+      // =========================================================================
+      // Three.js 本格3Dシーン構築（PBR・PMREM環境光・ソフトシャドウ・ACES・動的透視カメラ）
+      // =========================================================================
+      const canvas = document.getElementById('webgl-canvas');
+      const soundBtn = document.getElementById('sound-btn');
+
+      const renderer = new THREE.WebGLRenderer({
+        canvas: canvas,
+        antialias: true,
+        powerPreference: 'high-performance'
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 0.86;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0xe6c89e);
+      scene.fog = new THREE.Fog(0xe6c89e, 26, 54);
+
+      const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
+
+      // プロシージャルPBR環境マップ（白飛びを防ぎつつ金属・光沢球に自然なハイライトを与える）
+      function buildStudioEnvironment() {
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const envScene = new THREE.Scene();
+        envScene.background = new THREE.Color(0x6b563f);
+
+        const skyGeo = new THREE.SphereGeometry(20, 16, 12);
+        const skyMat = new THREE.MeshBasicMaterial({ color: 0x7c644a, side: THREE.BackSide });
+        envScene.add(new THREE.Mesh(skyGeo, skyMat));
+
+        const softBoxMat1 = new THREE.MeshBasicMaterial({ color: 0xfff3df });
+        const box1 = new THREE.Mesh(new THREE.PlaneGeometry(10, 8), softBoxMat1);
+        box1.position.set(-9, 11, 11);
+        box1.lookAt(0, 0, 0);
+        envScene.add(box1);
+
+        const softBoxMat2 = new THREE.MeshBasicMaterial({ color: 0xffcf96 });
+        const box2 = new THREE.Mesh(new THREE.PlaneGeometry(10, 8), softBoxMat2);
+        box2.position.set(11, 6, 9);
+        box2.lookAt(0, 0, 0);
+        envScene.add(box2);
+
+        const envRT = pmrem.fromScene(envScene, 0.04);
+        scene.environment = envRT.texture;
+        pmrem.dispose();
+      }
+      buildStudioEnvironment();
+
+      // プロシージャル木目テクスチャ生成
+      function createWoodTexture(baseColor, grainColor, scaleRepeat) {
+        const c = document.createElement('canvas');
+        c.width = 512;
+        c.height = 512;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = baseColor;
+        ctx.fillRect(0, 0, 512, 512);
+
+        ctx.strokeStyle = grainColor;
+        for (let i = 0; i < 120; i++) {
+          const y = (i / 120) * 512;
+          ctx.globalAlpha = 0.10 + (i % 5) * 0.032;
+          ctx.lineWidth = 1.3 + (i % 4) * 1.0;
+          ctx.beginPath();
+          for (let x = 0; x <= 512; x += 16) {
+            const wave = Math.sin(x * 0.018 + i * 0.7) * 5.5 + Math.cos(x * 0.04 - i) * 2.2;
+            if (x === 0) ctx.moveTo(x, y + wave);
+            else ctx.lineTo(x, y + wave);
+          }
+          ctx.stroke();
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(scaleRepeat || 1, scaleRepeat || 1);
+        tex.encoding = THREE.sRGBEncoding;
+        return tex;
+      }
+
+      const lightWoodTex = createWoodTexture('#dfa86a', '#9c6027', 1.5);
+      const frameWoodTex = createWoodTexture('#9d5c28', '#592e0d', 1.2);
+      const tableWoodTex = createWoodTexture('#c78f54', '#855322', 3.0);
+
+      // ライティング（立体陰影と木肌の温かみがくっきり出るバランス）
+      const hemiLight = new THREE.HemisphereLight(0xfff4e0, 0x8c5b30, 0.50);
+      scene.add(hemiLight);
+
+      const dirLight = new THREE.DirectionalLight(0xfff2dc, 0.98);
+      dirLight.position.set(7.5, 13.5, 12.5);
+      dirLight.castShadow = true;
+      dirLight.shadow.mapSize.width = 2048;
+      dirLight.shadow.mapSize.height = 2048;
+      dirLight.shadow.camera.near = 2;
+      dirLight.shadow.camera.far = 38;
+      dirLight.shadow.camera.left = -10;
+      dirLight.shadow.camera.right = 10;
+      dirLight.shadow.camera.top = 11;
+      dirLight.shadow.camera.bottom = -10;
+      dirLight.shadow.bias = -0.0006;
+      scene.add(dirLight);
+
+      const fillLight = new THREE.PointLight(0xffd6a5, 0.32, 30);
+      fillLight.position.set(-8, 4, 9);
+      scene.add(fillLight);
+
+      // 実在の3D地面（木製プレイテーブル＆奥行き積み木小物）
+      const tableGroup = new THREE.Group();
+      scene.add(tableGroup);
+
+      const tableTopMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(38, 1.2, 26),
+        new THREE.MeshStandardMaterial({
+          map: tableWoodTex,
+          roughness: 0.68,
+          metalness: 0.03
+        })
+      );
+      tableTopMesh.position.set(0, -6.35, -1.2);
+      tableTopMesh.receiveShadow = true;
+      tableGroup.add(tableTopMesh);
+
+      const decoConfigs = [
+        { geo: new THREE.BoxGeometry(1.5, 1.5, 1.5), color: 0x2ec4b6, pos: [-8.5, -5.0, -4.8], rotY: 0.4 },
+        { geo: new THREE.CylinderGeometry(0.75, 0.75, 1.8, 24), color: 0xf77f00, pos: [-6.9, -4.85, -5.5], rotY: 0 },
+        { geo: new THREE.ConeGeometry(0.95, 1.6, 4), color: 0xe63946, pos: [-8.5, -3.45, -4.8], rotY: 0.4 },
+        { geo: new THREE.BoxGeometry(1.7, 1.2, 1.7), color: 0x4ea8de, pos: [8.4, -5.15, -4.6], rotY: -0.35 },
+        { geo: new THREE.SphereGeometry(0.72, 24, 24), color: 0xfcbf49, pos: [8.4, -3.83, -4.6], rotY: 0 }
+      ];
+      decoConfigs.forEach((dc) => {
+        const m = new THREE.Mesh(
+          dc.geo,
+          new THREE.MeshStandardMaterial({ color: dc.color, roughness: 0.45, metalness: 0.05 })
+        );
+        m.position.set(dc.pos[0], dc.pos[1], dc.pos[2]);
+        m.rotation.y = dc.rotY;
+        m.castShadow = true;
+        m.receiveShadow = true;
+        tableGroup.add(m);
+      });
+
+      // =========================================================================
+      // 木製ペグボード本体（緩やかに後傾した本物の立体木製スタンド）
+      // =========================================================================
+      const boardGroup = new THREE.Group();
+      boardGroup.position.set(0, 0.35, 0);
+      boardGroup.rotation.x = -0.10;
+      scene.add(boardGroup);
+
+      const boardMainMat = new THREE.MeshStandardMaterial({
+        map: lightWoodTex,
+        roughness: 0.60,
+        metalness: 0.03
+      });
+      const frameWoodMat = new THREE.MeshStandardMaterial({
+        map: frameWoodTex,
+        roughness: 0.52,
+        metalness: 0.05
+      });
+      const darkGrooveMat = new THREE.MeshStandardMaterial({
+        color: 0x4a280d,
+        roughness: 0.78,
+        metalness: 0.03
+      });
+
+      const backBoardMesh = new THREE.Mesh(new THREE.BoxGeometry(10.9, 11.4, 0.55), boardMainMat);
+      backBoardMesh.position.set(0, -0.05, -0.30);
+      backBoardMesh.castShadow = true;
+      backBoardMesh.receiveShadow = true;
+      boardGroup.add(backBoardMesh);
+
+      [-4.9, 4.9].forEach((lx) => {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.55, 11.2, 2.4), frameWoodMat);
+        leg.position.set(lx, -0.35, -1.35);
+        leg.rotation.x = 0.14;
+        leg.castShadow = true;
+        leg.receiveShadow = true;
+        boardGroup.add(leg);
+      });
+
+      // 盤面内枠の左右仕切り柱（X = ±4.51）
+      [-4.51, 4.51].forEach((wx) => {
+        const innerWall = new THREE.Mesh(new THREE.BoxGeometry(0.16, 8.3, 0.70), frameWoodMat);
+        innerWall.position.set(wx, 0.58, 0.25);
+        innerWall.castShadow = true;
+        innerWall.receiveShadow = true;
+        boardGroup.add(innerWall);
+      });
+
+      // 外枠こぼれ樋の外壁レール（X = ±5.36）と底スロープ
+      [-5.36, 5.36].forEach((ox) => {
+        const outerWall = new THREE.Mesh(new THREE.BoxGeometry(0.20, 9.4, 0.74), frameWoodMat);
+        outerWall.position.set(ox, 0.15, 0.27);
+        outerWall.castShadow = true;
+        outerWall.receiveShadow = true;
+        boardGroup.add(outerWall);
+      });
+      [-4.93, 4.93].forEach((gx) => {
+        const chuteBack = new THREE.Mesh(
+          new THREE.BoxGeometry(0.68, 8.6, 0.12),
+          new THREE.MeshStandardMaterial({ color: 0xb67d43, roughness: 0.70 })
+        );
+        chuteBack.position.set(gx, 0.45, 0.01);
+        chuteBack.receiveShadow = true;
+        boardGroup.add(chuteBack);
+      });
+
+      // 脇のこぼれ玉返却カゴ＆木製バネ返却レバー
+      const returnBasketGroup = new THREE.Group();
+      returnBasketGroup.position.set(-4.95, -4.25, 0.46);
+      boardGroup.add(returnBasketGroup);
+
+      const basketBox = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.62, 0.50, 0.68, 20),
+        new THREE.MeshStandardMaterial({ color: 0x8f5122, roughness: 0.58 })
+      );
+      basketBox.castShadow = true;
+      basketBox.receiveShadow = true;
+      returnBasketGroup.add(basketBox);
+
+      const basketHollow = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.50, 0.42, 0.30, 18),
+        darkGrooveMat
+      );
+      basketHollow.position.y = 0.22;
+      returnBasketGroup.add(basketHollow);
+
+      const returnLeverPivot = new THREE.Group();
+      returnLeverPivot.position.set(-0.58, 0.18, 0.14);
+      returnBasketGroup.add(returnLeverPivot);
+
+      const leverArmMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.065, 0.065, 0.84, 12),
+        new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.80, roughness: 0.22 })
+      );
+      leverArmMesh.position.set(-0.24, 0.26, 0);
+      leverArmMesh.rotation.z = 0.65;
+      returnLeverPivot.add(leverArmMesh);
+
+      const leverKnobMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.25, 20, 20),
+        new THREE.MeshStandardMaterial({
+          color: 0xdc2626,
+          emissive: 0x2b0404,
+          roughness: 0.26,
+          metalness: 0.12
+        })
+      );
+      leverKnobMesh.position.set(-0.50, 0.56, 0);
+      leverKnobMesh.castShadow = true;
+      returnLeverPivot.add(leverKnobMesh);
+
+      const leverGlowRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.36, 0.05, 12, 28),
+        new THREE.MeshStandardMaterial({
+          color: 0xfacc15,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.9,
+          roughness: 0.2
+        })
+      );
+      leverGlowRing.position.copy(leverKnobMesh.position);
+      leverGlowRing.visible = false;
+      returnLeverPivot.add(leverGlowRing);
+
+      const returnLeverHitMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.92, 12, 12),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      returnLeverHitMesh.position.set(-0.32, 0.35, 0.1);
+      returnBasketGroup.add(returnLeverHitMesh);
+
+      // =========================================================================
+      // 上部クラウン＆文字なし3段階スター木彫エンブレム＋玉サイズ切替パレット
+      // =========================================================================
+      const topArchMesh = new THREE.Mesh(new THREE.BoxGeometry(10.9, 1.38, 0.76), frameWoodMat);
+      topArchMesh.position.set(0, 6.22, -0.08);
+      topArchMesh.castShadow = true;
+      topArchMesh.receiveShadow = true;
+      boardGroup.add(topArchMesh);
+
+      const stageMedallions = [];
+      for (let s = 0; s < STAGE_COUNT; s++) {
+        const starGroup = new THREE.Group();
+        starGroup.position.set(2.35 + s * 0.95, 6.22, 0.36);
+
+        const baseDisc = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.36, 0.40, 0.15, 24),
+          darkGrooveMat
+        );
+        baseDisc.rotation.x = Math.PI / 2;
+        starGroup.add(baseDisc);
+
+        const gemMat = new THREE.MeshStandardMaterial({
+          color: s === 0 ? 0xfbbf24 : 0x5c4228,
+          emissive: s === 0 ? 0xd97706 : 0x000000,
+          emissiveIntensity: s === 0 ? 0.65 : 0.0,
+          roughness: 0.20,
+          metalness: 0.45
+        });
+        const starGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), gemMat);
+        starGem.position.z = 0.12;
+        starGroup.add(starGem);
+
+        boardGroup.add(starGroup);
+        stageMedallions.push({ group: starGroup, mat: gemMat, spinBoost: 0 });
+      }
+
+      const sizeSelectorDock = new THREE.Group();
+      sizeSelectorDock.position.set(-1.55, 6.22, 0.38);
+      boardGroup.add(sizeSelectorDock);
+
+      const selectorHalo = new THREE.Mesh(
+        new THREE.TorusGeometry(0.54, 0.065, 14, 32),
+        new THREE.MeshStandardMaterial({
+          color: 0xfef08a,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.85,
+          roughness: 0.2
+        })
+      );
+      sizeSelectorDock.add(selectorHalo);
+
+      const sizeSelectorItems = [];
+      const sizeSelectorHitMeshes = [];
+      const dockOffsetsX = [-1.45, 0.0, 1.55];
+
+      BALL_SPECS.forEach((spec, idx) => {
+        const slotX = dockOffsetsX[idx];
+        const cup = new THREE.Mesh(
+          new THREE.CylinderGeometry(spec.radius + 0.15, spec.radius + 0.09, 0.16, 24),
+          darkGrooveMat
+        );
+        cup.rotation.x = Math.PI / 2;
+        cup.position.set(slotX, 0, -0.04);
+        sizeSelectorDock.add(cup);
+
+        const ballMat = new THREE.MeshStandardMaterial({
+          color: spec.colorHex,
+          emissive: spec.emissiveHex,
+          emissiveIntensity: 0.28,
+          roughness: 0.18,
+          metalness: 0.14
+        });
+        const sampleBall = new THREE.Mesh(new THREE.SphereGeometry(spec.radius * 1.05, 28, 28), ballMat);
+        sampleBall.position.set(slotX, 0, 0.18);
+        sampleBall.castShadow = true;
+        sizeSelectorDock.add(sampleBall);
+
+        const hitSphere = new THREE.Mesh(
+          new THREE.SphereGeometry(0.74, 12, 12),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        hitSphere.position.set(slotX, 0, 0.2);
+        hitSphere.userData.sizeIdx = idx;
+        sizeSelectorDock.add(hitSphere);
+
+        sizeSelectorItems.push({ mesh: sampleBall, baseX: slotX });
+        sizeSelectorHitMeshes.push(hitSphere);
+      });
+
+      // =========================================================================
+      // 発射レール・ドラッグ用手元玉・真下へ伸びるしずく型ガイド影
+      // =========================================================================
+      const launchRailMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.068, 0.068, 10.7, 20),
+        new THREE.MeshStandardMaterial({ color: 0xd99b26, metalness: 0.72, roughness: 0.24 })
+      );
+      launchRailMesh.rotation.z = Math.PI / 2;
+      launchRailMesh.position.set(0, LAUNCH_Y + 0.38, 0.36);
+      launchRailMesh.castShadow = true;
+      boardGroup.add(launchRailMesh);
+
+      const launcherGroup = new THREE.Group();
+      launcherGroup.position.set(0, LAUNCH_Y, 0.36);
+      boardGroup.add(launcherGroup);
+
+      const launcherClaw = new THREE.Mesh(
+        new THREE.TorusGeometry(0.33, 0.065, 12, 24, Math.PI),
+        new THREE.MeshStandardMaterial({ color: 0x8d5524, roughness: 0.42, metalness: 0.22 })
+      );
+      launcherClaw.rotation.z = Math.PI;
+      launcherClaw.position.y = 0.26;
+      launcherGroup.add(launcherClaw);
+
+      const previewBallMat = new THREE.MeshStandardMaterial({
+        color: BALL_SPECS[0].colorHex,
+        emissive: BALL_SPECS[0].emissiveHex,
+        emissiveIntensity: 0.26,
+        roughness: 0.16,
+        metalness: 0.15
+      });
+      const previewBallMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 28), previewBallMat);
+      previewBallMesh.castShadow = true;
+      launcherGroup.add(previewBallMesh);
+
+      const idleChevronGroup = new THREE.Group();
+      launcherGroup.add(idleChevronGroup);
+      [-0.78, 0.78].forEach((cx, i) => {
+        const cone = new THREE.Mesh(
+          new THREE.ConeGeometry(0.14, 0.28, 12),
+          new THREE.MeshStandardMaterial({
+            color: 0xfff3b0,
+            emissive: 0xf59e0b,
+            emissiveIntensity: 0.55,
+            transparent: true,
+            opacity: 0.85
+          })
+        );
+        cone.position.set(cx, 0.0, 0.05);
+        cone.rotation.z = i === 0 ? Math.PI / 2 : -Math.PI / 2;
+        idleChevronGroup.add(cone);
+      });
+
+      const guideDrops = [];
+      for (let d = 0; d < 6; d++) {
+        const dropMat = new THREE.MeshStandardMaterial({
+          color: BALL_SPECS[0].colorHex,
+          emissive: BALL_SPECS[0].colorHex,
+          emissiveIntensity: 0.45,
+          transparent: true,
+          opacity: 0.65 - d * 0.085,
+          roughness: 0.28
+        });
+        const dropMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(0.095 - d * 0.01, 14, 14),
+          dropMat
+        );
+        dropMesh.scale.set(0.85, 1.38, 0.85);
+        dropMesh.position.set(0, -0.52 - d * 0.36, -0.04);
+        launcherGroup.add(dropMesh);
+        guideDrops.push({ mesh: dropMesh, mat: dropMat, baseY: -0.52 - d * 0.36 });
+      }
+
+      // =========================================================================
+      // 全24本の立体丸棒メッシュ生成
+      // =========================================================================
+      const pegObjects = [];
+      const pegCapPalette = [0xe63946, 0x06b6d4, 0xf59e0b, 0x3b82f6, 0x10b981];
+
+      PEG_BLUEPRINTS.forEach((bp, idx) => {
+        const isInitial = bp.stage === 1;
+
+        let slotMesh = null;
+        if (bp.moving) {
+          const slotW = (bp.ampX || 0.3) * 2 + 0.36;
+          slotMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(slotW, 0.22, 0.07),
+            darkGrooveMat
+          );
+          slotMesh.position.set(bp.x, bp.y, 0.01);
+          slotMesh.visible = false;
+          boardGroup.add(slotMesh);
+        }
+
+        const pegHolder = new THREE.Group();
+        pegHolder.position.set(bp.x, bp.y, isInitial ? 0.30 : -0.35);
+        pegHolder.visible = isInitial;
+        boardGroup.add(pegHolder);
+
+        const shaftMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(PEG_RADIUS, PEG_RADIUS * 1.05, 0.66, 20),
+          new THREE.MeshStandardMaterial({
+            color: 0xc98a4b,
+            roughness: 0.46,
+            metalness: 0.05
+          })
+        );
+        shaftMesh.rotation.x = Math.PI / 2;
+        shaftMesh.castShadow = true;
+        shaftMesh.receiveShadow = true;
+        pegHolder.add(shaftMesh);
+
+        const capColor = pegCapPalette[idx % pegCapPalette.length];
+        const capMat = new THREE.MeshStandardMaterial({
+          color: capColor,
+          roughness: 0.24,
+          metalness: 0.14
+        });
+        const capMesh = new THREE.Mesh(new THREE.SphereGeometry(PEG_RADIUS * 1.04, 20, 16), capMat);
+        capMesh.position.z = 0.32;
+        capMesh.castShadow = true;
+        pegHolder.add(capMesh);
+
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.0,
+          side: THREE.DoubleSide
+        });
+        const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.29, 24), ringMat);
+        ringMesh.position.z = 0.33;
+        pegHolder.add(ringMesh);
+
+        pegObjects.push({
+          bp: bp,
+          group: pegHolder,
+          slotMesh: slotMesh,
+          capMat: capMat,
+          ringMesh: ringMesh,
+          ringMat: ringMat,
+          targetZ: isInitial ? 0.30 : -0.35,
+          wobbleX: 0,
+          wobbleY: 0,
+          scalePunch: 0,
+          ringProgress: 0,
+          status: isInitial ? 'ACTIVE' : 'LOCKED'
+        });
+      });
+
+      // =========================================================================
+      // 音の違う5つの立体楽器モチーフ受け皿＋前開きオープン型ストック溝（最大60個蓄積）
+      // =========================================================================
+      const dishWidth = (BOARD_INNER_HALF_W * 2) / DISH_COUNT;
+      const dishes = [];
+      const dishHitMeshes = [];
+
+      for (let d = 1; d < DISH_COUNT; d++) {
+        const finX = -BOARD_INNER_HALF_W + d * dishWidth;
+        const finMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.055, 0.085, 0.88, 14),
+          frameWoodMat
+        );
+        finMesh.position.set(finX, -3.38, 0.32);
+        finMesh.castShadow = true;
+        boardGroup.add(finMesh);
+      }
+
+      // 前面から蓄積された玉がくっきり見えるオープン階段型ストック溝トレイ
+      const stockTrayFloor = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.28, 1.18), frameWoodMat);
+      stockTrayFloor.position.set(0, STOCK_GROOVE_Y - 0.42, 0.54);
+      stockTrayFloor.castShadow = true;
+      stockTrayFloor.receiveShadow = true;
+      boardGroup.add(stockTrayFloor);
+
+      const stockFrontLip = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.32, 0.14), frameWoodMat);
+      stockFrontLip.position.set(0, STOCK_GROOVE_Y - 0.24, 1.06);
+      stockFrontLip.castShadow = true;
+      boardGroup.add(stockFrontLip);
+
+      const stockBackBed = new THREE.Mesh(new THREE.BoxGeometry(9.0, 0.72, 0.85), darkGrooveMat);
+      stockBackBed.position.set(0, STOCK_GROOVE_Y - 0.12, 0.46);
+      stockBackBed.receiveShadow = true;
+      boardGroup.add(stockBackBed);
+
+      DISH_SPECS.forEach((spec, idx) => {
+        const centerX = -BOARD_INNER_HALF_W + dishWidth * (idx + 0.5);
+        const dishGroup = new THREE.Group();
+        dishGroup.position.set(centerX, DISH_FLOOR_Y, 0.38);
+        boardGroup.add(dishGroup);
+
+        const bowlMat = new THREE.MeshStandardMaterial({
+          color: spec.colorHex,
+          roughness: 0.34,
+          metalness: 0.14
+        });
+        const rimMat = new THREE.MeshStandardMaterial({
+          color: spec.rimHex,
+          roughness: 0.24,
+          metalness: spec.kind === 'chime' || spec.kind === 'glockenspiel' || spec.kind === 'bell' ? 0.78 : 0.14
+        });
+
+        const bowlBody = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.76, 0.58, 0.54, 26),
+          bowlMat
+        );
+        bowlBody.castShadow = true;
+        bowlBody.receiveShadow = true;
+        dishGroup.add(bowlBody);
+
+        const bowlInner = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.66, 0.50, 0.22, 24),
+          darkGrooveMat
+        );
+        bowlInner.position.y = 0.19;
+        dishGroup.add(bowlInner);
+
+        const motifGroup = new THREE.Group();
+        motifGroup.position.set(0, -0.02, 0.68);
+        dishGroup.add(motifGroup);
+
+        if (spec.kind === 'chime') {
+          [-0.22, 0, 0.22].forEach((cx, k) => {
+            const pipe = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.048, 0.048, 0.42 - k * 0.06, 12),
+              rimMat
+            );
+            pipe.position.set(cx, 0.02 + k * 0.03, 0);
+            motifGroup.add(pipe);
+          });
+        } else if (spec.kind === 'glockenspiel') {
+          [-0.11, 0.11].forEach((gy, k) => {
+            const plate = new THREE.Mesh(
+              new THREE.BoxGeometry(0.68 - k * 0.12, 0.13, 0.08),
+              rimMat
+            );
+            plate.position.set(0, gy, 0);
+            motifGroup.add(plate);
+          });
+        } else if (spec.kind === 'xylophone') {
+          [-0.22, 0, 0.22].forEach((xx, k) => {
+            const bar = new THREE.Mesh(
+              new THREE.BoxGeometry(0.16, 0.42 - Math.abs(k - 1) * 0.07, 0.09),
+              rimMat
+            );
+            bar.position.set(xx, 0, 0);
+            motifGroup.add(bar);
+          });
+        } else if (spec.kind === 'bell') {
+          const dome = new THREE.Mesh(
+            new THREE.ConeGeometry(0.24, 0.34, 18),
+            rimMat
+          );
+          dome.position.y = 0.05;
+          motifGroup.add(dome);
+          const clapper = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 12), rimMat);
+          clapper.position.y = -0.14;
+          motifGroup.add(clapper);
+        } else {
+          const drumHead = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.70, 0.70, 0.08, 24),
+            rimMat
+          );
+          drumHead.position.set(0, 0.24, -0.68);
+          dishGroup.add(drumHead);
+          for (let a = 0; a < 8; a++) {
+            const ang = (a / 8) * Math.PI * 2;
+            const stud = new THREE.Mesh(
+              new THREE.SphereGeometry(0.05, 10, 10),
+              new THREE.MeshStandardMaterial({ color: 0x291d14, metalness: 0.65, roughness: 0.28 })
+            );
+            stud.position.set(Math.cos(ang) * 0.74, 0.14, Math.sin(ang) * 0.74 - 0.68);
+            motifGroup.add(stud);
+          }
+        }
+
+        const waveMat = new THREE.MeshBasicMaterial({
+          color: spec.rimHex,
+          transparent: true,
+          opacity: 0,
+          side: THREE.DoubleSide
+        });
+        const waveRing = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.045, 10, 28), waveMat);
+        waveRing.rotation.x = Math.PI / 2;
+        waveRing.position.y = 0.26;
+        dishGroup.add(waveRing);
+
+        const dishHit = new THREE.Mesh(
+          new THREE.BoxGeometry(dishWidth * 0.94, 1.15, 1.4),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        dishHit.position.set(centerX, DISH_FLOOR_Y + 0.1, 0.45);
+        dishHit.userData.dishIdx = idx;
+        boardGroup.add(dishHit);
+        dishHitMeshes.push(dishHit);
+
+        dishes.push({
+          idx: idx,
+          spec: spec,
+          centerX: centerX,
+          group: dishGroup,
+          motifGroup: motifGroup,
+          waveRing: waveRing,
+          waveMat: waveMat,
+          waveProgress: 0,
+          baseY: DISH_FLOOR_Y,
+          sinkOffset: 0,
+          sinkVel: 0,
+          heavyCompression: 0,
+          celebrationActive: false,
+          playable: false,
+          totalReceived: 0,
+          bowlBalls: []
+        });
+      });
+
+      const trailsGroup = new THREE.Group();
+      boardGroup.add(trailsGroup);
+
+      const activeBallsGroup = new THREE.Group();
+      boardGroup.add(activeBallsGroup);
+
+      const accumulatedBallsGroup = new THREE.Group();
+      boardGroup.add(accumulatedBallsGroup);
+
+      const fxGroup = new THREE.Group();
+      boardGroup.add(fxGroup);
+
+      const dustMotes = [];
+      const dustGeo = new THREE.SphereGeometry(0.045, 8, 8);
+      const dustMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, opacity: 0.48 });
+      for (let i = 0; i < 22; i++) {
+        const m = new THREE.Mesh(dustGeo, dustMat);
+        m.position.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 11, 1.5 + Math.random() * 4.5);
+        scene.add(m);
+        dustMotes.push({ mesh: m, speed: 0.3 + Math.random() * 0.4, phase: Math.random() * Math.PI * 2 });
+      }
+
+      // =========================================================================
+      // ゲーム状態管理
+      // =========================================================================
+      const GameState = {
+        currentStage: 1,
+        selectedSizeIdx: 0,
+        dropX: 0.0,
+        totalDishBalls: 0,
+        simTime: 0,
+        dropCooldown: 0,
+        lastArrivalStateId: 'IDLE',
+        returnLeverArmed: false,
+        leverAnimBounce: 0,
+        fallingBalls: [],
+        accumulatedBallEntries: [],
+        spilledBasketBalls: [],
+        trailLayers: [],
+        sparkles: [],
+        pointerMode: null,
+        orbitAzimuth: 0.10,    // 起動時から丸棒の奥行きと立体感が一目で伝わる自然な斜め透視角
+        orbitElevation: 0.06,
+        dragStartClientX: 0,
+        dragStartClientY: 0,
+        dragStartAzimuth: 0,
+        dragStartElevation: 0
+      };
+
+      function updateSelectorVisuals() {
+        const spec = BALL_SPECS[GameState.selectedSizeIdx];
+        selectorHalo.position.set(dockOffsetsX[GameState.selectedSizeIdx], 0, 0.15);
+        previewBallMesh.scale.setScalar(spec.radius);
+        previewBallMat.color.setHex(spec.colorHex);
+        previewBallMat.emissive.setHex(spec.emissiveHex);
+        updateGuideDropsVisual();
+      }
+
+      function updateGuideDropsVisual() {
+        const isOuter = Math.abs(GameState.dropX) > BOARD_INNER_HALF_W;
+        const col = isOuter ? 0xea580c : BALL_SPECS[GameState.selectedSizeIdx].colorHex;
+        guideDrops.forEach((gd) => {
+          gd.mat.color.setHex(col);
+          gd.mat.emissive.setHex(col);
+        });
+      }
+      updateSelectorVisuals();
+
+      // =========================================================================
+      // 蓄積②：落ちた玉の3D色軌跡チューブ＆丸スタンプ描画（最大40レイヤー）
+      // =========================================================================
+      function addCompletedTrailLayer(ball) {
+        if (ball.pathPoints.length < 2) return;
+        const spec = BALL_SPECS[ball.sizeIdx];
+        const layerGroup = new THREE.Group();
+        const zLayer = 0.03 + (GameState.trailLayers.length % 12) * 0.004;
+
+        const vecPoints = ball.pathPoints.map((p) => new THREE.Vector3(p.x, p.y, zLayer));
+        const curve = new THREE.CatmullRomCurve3(vecPoints);
+        const segCount = Math.min(96, Math.max(16, vecPoints.length * 2));
+        const tubeGeo = new THREE.TubeGeometry(curve, segCount, spec.trailRadius, 8, false);
+        const tubeMat = new THREE.MeshStandardMaterial({
+          color: spec.colorHex,
+          emissive: spec.colorHex,
+          emissiveIntensity: 0.24,
+          roughness: 0.32,
+          metalness: 0.05,
+          transparent: true,
+          opacity: 0.90
+        });
+        const tubeMesh = new THREE.Mesh(tubeGeo, tubeMat);
+        layerGroup.add(tubeMesh);
+
+        const stampGeos = [];
+        ball.stampEvents.forEach((st) => {
+          const sGeo = new THREE.CircleGeometry(spec.stampRadius, 18);
+          stampGeos.push(sGeo);
+          const sMesh = new THREE.Mesh(sGeo, tubeMat);
+          sMesh.position.set(st.x, st.y, zLayer + 0.005);
+          layerGroup.add(sMesh);
+        });
+
+        trailsGroup.add(layerGroup);
+        GameState.trailLayers.push({
+          sizeIdx: ball.sizeIdx,
+          points: ball.pathPoints.slice(),
+          group: layerGroup,
+          disposables: [tubeGeo, ...stampGeos],
+          mat: tubeMat
+        });
+
+        while (GameState.trailLayers.length > MAX_TRAIL_LAYERS) {
+          const oldest = GameState.trailLayers.shift();
+          trailsGroup.remove(oldest.group);
+          oldest.disposables.forEach((g) => g.dispose());
+          oldest.mat.dispose();
+        }
+      }
+
+      function spawnStarBurst(x, y, z, colorHex, count) {
+        for (let i = 0; i < count; i++) {
+          const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 });
+          const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), mat);
+          mesh.position.set(x, y, z);
+          const ang = (i / count) * Math.PI * 2 + Math.random() * 0.5;
+          const spd = 1.2 + Math.random() * 1.8;
+          fxGroup.add(mesh);
+          GameState.sparkles.push({
+            mesh: mesh,
+            mat: mat,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd + 0.9,
+            vz: 0.4 + Math.random() * 0.9,
+            life: 0.55
+          });
+        }
+      }
+
+      // =========================================================================
+      // 蓄積①＆段階解放連鎖：受け皿への蓄積（最大60個）・5個ごとの和音祝福・8/20個での段階解放
+      // =========================================================================
+      function layoutDishBowlBalls(dish) {
+        const bowlSlots = [
+          { dx: -0.26, dy: 0.27, dz: 0.14 },
+          { dx:  0.26, dy: 0.27, dz: 0.14 },
+          { dx:  0.00, dy: 0.29, dz: -0.14 },
+          { dx: -0.18, dy: 0.48, dz: -0.02 },
+          { dx:  0.20, dy: 0.48, dz:  0.04 }
+        ];
+        dish.bowlBalls.forEach((entry, i) => {
+          const sl = bowlSlots[i % bowlSlots.length];
+          entry.targetPos.set(dish.centerX + sl.dx, dish.baseY + sl.dy, 0.38 + sl.dz);
+        });
+      }
+
+      function layoutStockGrooveBalls() {
+        const grooveBalls = GameState.accumulatedBallEntries.filter((e) => e.inGroove);
+        const perDishCounts = [0, 0, 0, 0, 0];
+        grooveBalls.forEach((entry) => {
+          const dIdx = entry.dishIdx;
+          const c = perDishCounts[dIdx]++;
+          const col = c % 4;
+          const row = Math.floor(c / 4);
+          const baseCenterX = dishes[dIdx].centerX;
+          const gx = baseCenterX - 0.51 + col * 0.34;
+          const gy = STOCK_GROOVE_Y - 0.08 + Math.min(2, row) * 0.25;
+          const gz = 0.72 + (row % 2) * 0.18;
+          entry.targetPos.set(gx, gy, gz);
+        });
+      }
+
+      function checkStageProgression() {
+        let nextStage = GameState.currentStage;
+        if (GameState.totalDishBalls >= STAGE3_UNLOCK_BALLS && GameState.currentStage < 3) {
+          nextStage = 3;
+        } else if (GameState.totalDishBalls >= STAGE2_UNLOCK_BALLS && GameState.currentStage < 2) {
+          nextStage = 2;
+        }
+
+        if (nextStage !== GameState.currentStage) {
+          GameState.currentStage = nextStage;
+
+          for (let s = 0; s < nextStage; s++) {
+            stageMedallions[s].mat.color.setHex(0xfbbf24);
+            stageMedallions[s].mat.emissive.setHex(0xd97706);
+            stageMedallions[s].mat.emissiveIntensity = 0.75;
+            stageMedallions[s].spinBoost = 8.0;
+          }
+
+          let popOrder = 0;
+          pegObjects.forEach((po) => {
+            if (po.bp.stage <= nextStage && po.status === 'LOCKED') {
+              po.status = po.bp.moving ? 'MOVING_ACTIVE' : 'ACTIVE';
+              po.group.visible = true;
+              if (po.slotMesh) po.slotMesh.visible = true;
+              po.targetZ = 0.30;
+              po.scalePunch = 0.65;
+              po.ringProgress = 1.0;
+              SoundEngine.playStagePop(popOrder++);
+              spawnStarBurst(po.bp.x, po.bp.y, 0.45, 0xfde047, 5);
+            }
+          });
+        }
+      }
+
+      function handleDishLanding(ball, dishIdx, ballMesh) {
+        const dish = dishes[dishIdx];
+        const spec = BALL_SPECS[ball.sizeIdx];
+
+        dish.totalReceived++;
+        dish.playable = true;
+        GameState.totalDishBalls++;
+        GameState.lastArrivalStateId = ball.arrivalStateId;
+
+        const isHeavy = ball.arrivalStateId === 'STATE_WIDE_DEFLECT_OUTER_DRUM' || ball.sizeIdx === 2;
+        dish.sinkVel = isHeavy ? -3.4 : -1.9;
+        dish.heavyCompression = isHeavy ? 1.0 : 0.35;
+        dish.waveProgress = 1.0;
+
+        const displayRadius = Math.min(0.28, spec.radius * 0.82);
+        ballMesh.scale.setScalar(displayRadius);
+        accumulatedBallsGroup.add(ballMesh);
+
+        const accEntry = {
+          mesh: ballMesh,
+          sizeIdx: ball.sizeIdx,
+          dishIdx: dishIdx,
+          inGroove: false,
+          hopVel: 0.9,
+          hopOffset: 0,
+          targetPos: ballMesh.position.clone()
+        };
+        dish.bowlBalls.push(accEntry);
+        GameState.accumulatedBallEntries.push(accEntry);
+
+        const isCelebration = (dish.totalReceived % DISH_CELEBRATION_STEP === 0);
+        if (isCelebration) {
+          dish.celebrationActive = true;
+          dish.sinkVel = -4.2;
+          SoundEngine.playDishNote(dishIdx, ball.sizeIdx, true);
+          spawnStarBurst(dish.centerX, dish.baseY + 0.5, 0.65, dish.spec.rimHex, 12);
+
+          dish.bowlBalls.forEach((b) => {
+            b.hopVel = 2.6;
+          });
+          while (dish.bowlBalls.length > 2) {
+            const moved = dish.bowlBalls.shift();
+            moved.inGroove = true;
+          }
+        } else {
+          SoundEngine.playDishNote(dishIdx, ball.sizeIdx, false);
+          spawnStarBurst(dish.centerX, dish.baseY + 0.35, 0.55, spec.colorHex, isHeavy ? 7 : 4);
+          while (dish.bowlBalls.length > 5) {
+            const moved = dish.bowlBalls.shift();
+            moved.inGroove = true;
+          }
+        }
+
+        while (GameState.accumulatedBallEntries.length > MAX_ACCUMULATED_BALLS) {
+          const oldestIdx = GameState.accumulatedBallEntries.findIndex((e) => e.inGroove);
+          const removeIdx = oldestIdx >= 0 ? oldestIdx : 0;
+          const removed = GameState.accumulatedBallEntries.splice(removeIdx, 1)[0];
+          const bIdx = dishes[removed.dishIdx].bowlBalls.indexOf(removed);
+          if (bIdx >= 0) dishes[removed.dishIdx].bowlBalls.splice(bIdx, 1);
+          accumulatedBallsGroup.remove(removed.mesh);
+          removed.mesh.geometry.dispose();
+          removed.mesh.material.dispose();
+        }
+
+        layoutDishBowlBalls(dish);
+        layoutStockGrooveBalls();
+        checkStageProgression();
+      }
+
+      function handleGutterMiss(ball, ballMesh) {
+        GameState.lastArrivalStateId = ball.arrivalStateId;
+        SoundEngine.playGutterSpill();
+
+        const idxInBasket = GameState.spilledBasketBalls.length;
+        const offsetAngle = idxInBasket * 2.1;
+        ballMesh.scale.setScalar(Math.min(0.26, ball.radius * 0.8));
+        accumulatedBallsGroup.add(ballMesh);
+
+        const basketTarget = new THREE.Vector3(
+          -4.95 + Math.cos(offsetAngle) * 0.18,
+          -4.02 + Math.min(3, idxInBasket) * 0.16,
+          0.46 + Math.sin(offsetAngle) * 0.16
+        );
+        GameState.spilledBasketBalls.push({
+          mesh: ballMesh,
+          sizeIdx: ball.sizeIdx,
+          targetPos: basketTarget
+        });
+
+        while (GameState.spilledBasketBalls.length > 8) {
+          const old = GameState.spilledBasketBalls.shift();
+          accumulatedBallsGroup.remove(old.mesh);
+          old.mesh.geometry.dispose();
+          old.mesh.material.dispose();
+        }
+
+        GameState.returnLeverArmed = true;
+        leverGlowRing.visible = true;
+      }
+
+      // =========================================================================
+      // 玉の発射・返却レバー弾き戻し・受け皿タップ合奏アクション
+      // =========================================================================
+      const sharedSphereGeo = new THREE.SphereGeometry(1, 24, 24);
+
+      function dropBallFromInput(dropX, sizeIdx) {
+        if (GameState.dropCooldown > 0 || GameState.fallingBalls.length >= 10) return;
+        GameState.dropCooldown = 0.15;
+
+        const spec = BALL_SPECS[sizeIdx];
+        const ballState = createBallState(dropX, sizeIdx, GameState.currentStage, GameState.simTime);
+
+        const ballMat = new THREE.MeshStandardMaterial({
+          color: spec.colorHex,
+          emissive: spec.emissiveHex,
+          emissiveIntensity: 0.26,
+          roughness: 0.18,
+          metalness: 0.14
+        });
+        const ballMesh = new THREE.Mesh(sharedSphereGeo.clone(), ballMat);
+        ballMesh.scale.setScalar(spec.radius);
+        ballMesh.position.set(ballState.x, ballState.y, 0.36);
+        ballMesh.castShadow = true;
+        activeBallsGroup.add(ballMesh);
+
+        const liveLineMat = new THREE.LineBasicMaterial({ color: spec.colorHex, transparent: true, opacity: 0.90 });
+        const liveLineGeo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(ballState.x, ballState.y, 0.10),
+          new THREE.Vector3(ballState.x, ballState.y - 0.01, 0.10)
+        ]);
+        const liveLine = new THREE.Line(liveLineGeo, liveLineMat);
+        trailsGroup.add(liveLine);
+
+        GameState.fallingBalls.push({
+          state: ballState,
+          mesh: ballMesh,
+          liveLine: liveLine,
+          squashTimer: 0
+        });
+      }
+
+      function fireReturnLever() {
+        if (!GameState.returnLeverArmed || GameState.spilledBasketBalls.length === 0) return;
+        SoundEngine.playSpringBoing();
+        GameState.leverAnimBounce = 1.0;
+
+        const toLaunch = GameState.spilledBasketBalls.splice(0, GameState.spilledBasketBalls.length);
+        GameState.returnLeverArmed = false;
+        leverGlowRing.visible = false;
+
+        toLaunch.forEach((item, idx) => {
+          accumulatedBallsGroup.remove(item.mesh);
+          item.mesh.geometry.dispose();
+          item.mesh.material.dispose();
+
+          const reentryX = -2.8 + (idx % 4) * 1.65 + (Math.sin(GameState.simTime + idx) * 0.45);
+          const prevCooldown = GameState.dropCooldown;
+          GameState.dropCooldown = 0;
+          dropBallFromInput(Math.max(-3.9, Math.min(3.9, reentryX)), item.sizeIdx);
+          GameState.dropCooldown = prevCooldown;
+        });
+        spawnStarBurst(-4.95, -3.7, 0.65, 0xfde047, 9);
+      }
+
+      function tapDishPerformance(dishIdx) {
+        const dish = dishes[dishIdx];
+        if (!dish) return;
+        const celebrate = dish.playable && dish.bowlBalls.length >= 2;
+        SoundEngine.playDishNote(dishIdx, 1, celebrate);
+        dish.sinkVel = -2.6;
+        dish.waveProgress = 1.0;
+        dish.bowlBalls.forEach((b) => {
+          b.hopVel = 2.1;
+        });
+        if (dish.playable) {
+          spawnStarBurst(dish.centerX, dish.baseY + 0.45, 0.6, dish.spec.rimHex, 6);
+        }
+      }
+
+      // =========================================================================
+      // タップ＆ドラッグ入力処理（文字なし・3Dレイキャスト）
+      // =========================================================================
+      const raycaster = new THREE.Raycaster();
+      const pointerNDC = new THREE.Vector2();
+      const boardLocalPlane = new THREE.Plane();
+      const planeNormalWorld = new THREE.Vector3();
+      const planePointWorld = new THREE.Vector3();
+      const worldIntersect = new THREE.Vector3();
+
+      function updateNDC(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      }
+
+      function getBoardLocalPoint(clientX, clientY) {
+        updateNDC(clientX, clientY);
+        raycaster.setFromCamera(pointerNDC, camera);
+
+        planeNormalWorld.set(0, 0, 1).applyQuaternion(boardGroup.quaternion).normalize();
+        planePointWorld.set(0, 0, 0.36).applyMatrix4(boardGroup.matrixWorld);
+        boardLocalPlane.setFromNormalAndCoplanarPoint(planeNormalWorld, planePointWorld);
+
+        if (raycaster.ray.intersectPlane(boardLocalPlane, worldIntersect)) {
+          return boardGroup.worldToLocal(worldIntersect.clone());
+        }
+        return null;
+      }
+
+      canvas.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        SoundEngine.unlock();
+        canvas.setPointerCapture(ev.pointerId);
+
+        updateNDC(ev.clientX, ev.clientY);
+        raycaster.setFromCamera(pointerNDC, camera);
+
+        const selectorHits = raycaster.intersectObjects(sizeSelectorHitMeshes, false);
+        if (selectorHits.length > 0) {
+          const newSize = selectorHits[0].object.userData.sizeIdx;
+          GameState.selectedSizeIdx = newSize;
+          updateSelectorVisuals();
+          SoundEngine.playSizeSelect(newSize);
+          GameState.pointerMode = 'SELECTOR';
+          return;
+        }
+
+        if (GameState.returnLeverArmed) {
+          const leverHits = raycaster.intersectObject(returnLeverHitMesh, false);
+          if (leverHits.length > 0) {
+            fireReturnLever();
+            GameState.pointerMode = 'LEVER';
+            return;
+          }
+        }
+
+        const dishHits = raycaster.intersectObjects(dishHitMeshes, false);
+        if (dishHits.length > 0) {
+          tapDishPerformance(dishHits[0].object.userData.dishIdx);
+          GameState.pointerMode = 'DISH';
+          return;
+        }
+
+        const localPt = getBoardLocalPoint(ev.clientX, ev.clientY);
+        if (localPt && localPt.y >= 1.95 && localPt.y <= 5.85 && Math.abs(localPt.x) <= 5.85) {
+          GameState.pointerMode = 'AIM_LAUNCH';
+          GameState.dropX = Math.max(LAUNCH_MIN_X, Math.min(LAUNCH_MAX_X, localPt.x));
+          updateGuideDropsVisual();
+          return;
+        }
+
+        GameState.pointerMode = 'ORBIT';
+        GameState.dragStartClientX = ev.clientX;
+        GameState.dragStartClientY = ev.clientY;
+        GameState.dragStartAzimuth = GameState.orbitAzimuth;
+        GameState.dragStartElevation = GameState.orbitElevation;
+      });
+
+      canvas.addEventListener('pointermove', (ev) => {
+        if (!GameState.pointerMode) return;
+        ev.preventDefault();
+
+        if (GameState.pointerMode === 'AIM_LAUNCH') {
+          const localPt = getBoardLocalPoint(ev.clientX, ev.clientY);
+          if (localPt) {
+            GameState.dropX = Math.max(LAUNCH_MIN_X, Math.min(LAUNCH_MAX_X, localPt.x));
+            updateGuideDropsVisual();
+          }
+        } else if (GameState.pointerMode === 'ORBIT') {
+          const dx = (ev.clientX - GameState.dragStartClientX) / Math.max(320, window.innerWidth);
+          const dy = (ev.clientY - GameState.dragStartClientY) / Math.max(320, window.innerHeight);
+          GameState.orbitAzimuth = Math.max(-0.55, Math.min(0.55, GameState.dragStartAzimuth + dx * 1.15));
+          GameState.orbitElevation = Math.max(-0.22, Math.min(0.34, GameState.dragStartElevation + dy * 0.75));
+        }
+      });
+
+      function finishPointerInteraction(ev) {
+        if (!GameState.pointerMode) return;
+        if (GameState.pointerMode === 'AIM_LAUNCH') {
+          const localPt = getBoardLocalPoint(ev.clientX, ev.clientY);
+          if (localPt) {
+            GameState.dropX = Math.max(LAUNCH_MIN_X, Math.min(LAUNCH_MAX_X, localPt.x));
+          }
+          dropBallFromInput(GameState.dropX, GameState.selectedSizeIdx);
+        }
+        GameState.pointerMode = null;
+      }
+
+      canvas.addEventListener('pointerup', finishPointerInteraction);
+      canvas.addEventListener('pointercancel', () => {
+        GameState.pointerMode = null;
+      });
+
+      soundBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        SoundEngine.unlock();
+        const nextMuted = !SoundEngine.muted;
+        SoundEngine.setMuted(nextMuted);
+        soundBtn.classList.toggle('muted', nextMuted);
+      });
+
+      // =========================================================================
+      // レスポンシブサイズ調整＆動的透視投影カメラ
+      // =========================================================================
+      let baseCameraDist = 18.6;
+      const camCurrentPos = new THREE.Vector3(1.85, 1.45, 18.4);
+      const camLookCurrent = new THREE.Vector3(0, 0.15, 0);
+
+      function updateViewportSize() {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        const aspect = Math.max(0.45, w / Math.max(1, h));
+        camera.aspect = aspect;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        baseCameraDist = Math.max(18.4, 16.6 / aspect);
+      }
+      window.addEventListener('resize', updateViewportSize);
+      updateViewportSize();
+
+      // =========================================================================
+      // メインアニメーション＆固定タイムステップ物理ループ
+      // =========================================================================
+      let prevTimestamp = performance.now();
+      let physicsAccumulator = 0;
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+        const frameDt = Math.min(0.05, Math.max(0.001, (now - prevTimestamp) / 1000));
+        prevTimestamp = now;
+
+        if (GameState.dropCooldown > 0) {
+          GameState.dropCooldown = Math.max(0, GameState.dropCooldown - frameDt);
+        }
+
+        physicsAccumulator += frameDt;
+        while (physicsAccumulator >= FIXED_DT) {
+          physicsAccumulator -= FIXED_DT;
+          GameState.simTime += FIXED_DT;
+
+          for (let i = GameState.fallingBalls.length - 1; i >= 0; i--) {
+            const fb = GameState.fallingBalls[i];
+            stepBallPhysics(fb.state, FIXED_DT, GameState.currentStage, GameState.simTime, GameState.trailLayers, {
+              onPegHit(ball, bp, pPos, nx, ny, boosted) {
+                SoundEngine.playPegHit(bp.id, ball.hitCount, ball.sizeIdx, boosted);
+                fb.squashTimer = 0.14;
+                const po = pegObjects[bp.id];
+                if (po) {
+                  po.wobbleX = -nx * 0.11;
+                  po.wobbleY = -ny * 0.11;
+                  po.scalePunch = ball.sizeIdx === 2 ? 0.52 : 0.32;
+                  po.ringProgress = 1.0;
+                  po.ringMat.color.setHex(boosted ? 0xfef08a : BALL_SPECS[ball.sizeIdx].colorHex);
+                }
+                if (boosted) {
+                  spawnStarBurst(pPos.x, pPos.y, 0.48, 0xfde047, 6);
+                }
+              },
+              onTrailCross(ball, cx, cy) {
+                SoundEngine.playTrailCrossSparkle();
+                spawnStarBurst(cx, cy, 0.25, 0xffffff, 4);
+              },
+              onDishLand(ball, dishIdx) {
+                addCompletedTrailLayer(ball);
+                trailsGroup.remove(fb.liveLine);
+                fb.liveLine.geometry.dispose();
+                fb.liveLine.material.dispose();
+                activeBallsGroup.remove(fb.mesh);
+                handleDishLanding(ball, dishIdx, fb.mesh);
+                GameState.fallingBalls.splice(i, 1);
+              },
+              onGutterMiss(ball) {
+                trailsGroup.remove(fb.liveLine);
+                fb.liveLine.geometry.dispose();
+                fb.liveLine.material.dispose();
+                activeBallsGroup.remove(fb.mesh);
+                handleGutterMiss(ball, fb.mesh);
+                GameState.fallingBalls.splice(i, 1);
+              }
+            });
+          }
+        }
+
+        const t = GameState.simTime;
+
+        GameState.fallingBalls.forEach((fb) => {
+          fb.mesh.position.set(fb.state.x, fb.state.y, 0.36);
+          if (fb.squashTimer > 0) {
+            fb.squashTimer = Math.max(0, fb.squashTimer - frameDt);
+            const s = 1 + Math.sin(fb.squashTimer * 45) * 0.18;
+            const r = fb.state.radius;
+            fb.mesh.scale.set(r * s, r / s, r * s);
+          } else {
+            fb.mesh.scale.setScalar(fb.state.radius);
+          }
+
+          if (fb.state.pathPoints.length >= 2) {
+            const pts = fb.state.pathPoints.map((p) => new THREE.Vector3(p.x, p.y, 0.11));
+            pts.push(new THREE.Vector3(fb.state.x, fb.state.y, 0.11));
+            fb.liveLine.geometry.dispose();
+            fb.liveLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+          }
+        });
+
+        launcherGroup.position.x += (GameState.dropX - launcherGroup.position.x) * Math.min(1, frameDt * 22);
+        const idleBob = GameState.pointerMode === 'AIM_LAUNCH' ? 0 : Math.sin(t * 3.4) * 0.06;
+        previewBallMesh.position.y = idleBob;
+        previewBallMesh.visible = GameState.dropCooldown <= 0.03;
+        idleChevronGroup.visible = GameState.pointerMode !== 'AIM_LAUNCH' && GameState.totalDishBalls < 3;
+        idleChevronGroup.position.x = Math.sin(t * 2.6) * 0.09;
+
+        guideDrops.forEach((gd, idx) => {
+          const flow = ((t * 1.6 + idx * 0.18) % 1.0) * 0.22;
+          gd.mesh.position.y = gd.baseY - flow;
+        });
+
+        sizeSelectorItems.forEach((item, idx) => {
+          const active = idx === GameState.selectedSizeIdx;
+          const pulse = active ? 1.12 + Math.sin(t * 4.5) * 0.05 : 1.0;
+          item.mesh.scale.setScalar(pulse);
+          item.mesh.rotation.y = t * (active ? 1.4 : 0.4);
+        });
+
+        stageMedallions.forEach((med, idx) => {
+          if (med.spinBoost > 0) {
+            med.spinBoost = Math.max(0, med.spinBoost - frameDt * 4.5);
+          }
+          if (idx < GameState.currentStage) {
+            med.group.children[1].rotation.y += frameDt * (1.2 + med.spinBoost);
+          }
+        });
+
+        pegObjects.forEach((po) => {
+          if (po.status === 'LOCKED') return;
+          const pPos = getPegPositionAtTime(po.bp, t);
+          po.wobbleX *= Math.pow(0.08, frameDt);
+          po.wobbleY *= Math.pow(0.08, frameDt);
+          po.group.position.x = pPos.x + po.wobbleX;
+          po.group.position.y = pPos.y + po.wobbleY;
+          po.group.position.z += (po.targetZ - po.group.position.z) * Math.min(1, frameDt * 11);
+
+          if (po.scalePunch > 0) {
+            po.scalePunch = Math.max(0, po.scalePunch - frameDt * 2.8);
+          }
+          const sc = 1 + Math.sin(po.scalePunch * Math.PI) * 0.34;
+          po.group.scale.set(sc, sc, 1);
+
+          if (po.ringProgress > 0) {
+            po.ringProgress = Math.max(0, po.ringProgress - frameDt * 2.4);
+            const rScale = 1 + (1 - po.ringProgress) * 2.3;
+            po.ringMesh.scale.setScalar(rScale);
+            po.ringMat.opacity = po.ringProgress * 0.8;
+          } else {
+            po.ringMat.opacity = 0;
+          }
+        });
+
+        dishes.forEach((dish, idx) => {
+          const springForce = -dish.sinkOffset * 135 - dish.sinkVel * 13;
+          dish.sinkVel += springForce * frameDt;
+          dish.sinkOffset += dish.sinkVel * frameDt;
+          dish.group.position.y = dish.baseY + Math.max(-0.42, Math.min(0.28, dish.sinkOffset));
+
+          dish.motifGroup.rotation.z = Math.sin(t * 2.1 + idx) * (idx === 0 ? 0.08 : 0.03) + dish.sinkOffset * 0.4;
+
+          if (dish.waveProgress > 0) {
+            dish.waveProgress = Math.max(0, dish.waveProgress - frameDt * 1.9);
+            const ws = 1 + (1 - dish.waveProgress) * 1.65;
+            dish.waveRing.scale.setScalar(ws);
+            dish.waveMat.opacity = dish.waveProgress * 0.75;
+          } else {
+            dish.waveMat.opacity = 0;
+          }
+        });
+
+        GameState.accumulatedBallEntries.forEach((entry) => {
+          if (entry.hopVel !== 0 || entry.hopOffset > 0) {
+            entry.hopVel += GRAVITY * 0.85 * frameDt;
+            entry.hopOffset += entry.hopVel * frameDt;
+            if (entry.hopOffset <= 0) {
+              entry.hopOffset = 0;
+              entry.hopVel = 0;
+            }
+          }
+          const dishSink = entry.inGroove ? 0 : dishes[entry.dishIdx].sinkOffset;
+          entry.mesh.position.x += (entry.targetPos.x - entry.mesh.position.x) * Math.min(1, frameDt * 12);
+          entry.mesh.position.y += (entry.targetPos.y + dishSink + entry.hopOffset - entry.mesh.position.y) * Math.min(1, frameDt * 14);
+          entry.mesh.position.z += (entry.targetPos.z - entry.mesh.position.z) * Math.min(1, frameDt * 12);
+        });
+
+        GameState.spilledBasketBalls.forEach((sb) => {
+          sb.mesh.position.lerp(sb.targetPos, Math.min(1, frameDt * 12));
+        });
+
+        if (GameState.leverAnimBounce > 0) {
+          GameState.leverAnimBounce = Math.max(0, GameState.leverAnimBounce - frameDt * 3.2);
+          returnLeverPivot.rotation.z = -Math.sin(GameState.leverAnimBounce * Math.PI) * 0.85;
+        } else if (GameState.returnLeverArmed) {
+          returnLeverPivot.rotation.z = Math.sin(t * 6.5) * 0.14;
+          const pulse = 1 + Math.sin(t * 6.5) * 0.16;
+          leverGlowRing.scale.setScalar(pulse);
+        } else {
+          returnLeverPivot.rotation.z = 0;
+        }
+
+        for (let i = GameState.sparkles.length - 1; i >= 0; i--) {
+          const sp = GameState.sparkles[i];
+          sp.life -= frameDt;
+          if (sp.life <= 0) {
+            fxGroup.remove(sp.mesh);
+            sp.mesh.geometry.dispose();
+            sp.mat.dispose();
+            GameState.sparkles.splice(i, 1);
+            continue;
+          }
+          sp.vy -= 5.5 * frameDt;
+          sp.mesh.position.x += sp.vx * frameDt;
+          sp.mesh.position.y += sp.vy * frameDt;
+          sp.mesh.position.z += sp.vz * frameDt;
+          sp.mesh.rotation.z += 6 * frameDt;
+          sp.mat.opacity = Math.max(0, sp.life / 0.55);
+        }
+
+        dustMotes.forEach((dm) => {
+          dm.mesh.position.y += Math.sin(t * dm.speed + dm.phase) * 0.004;
+          dm.mesh.position.x += Math.cos(t * dm.speed * 0.8 + dm.phase) * 0.003;
+        });
+
+        // 動的透視投影カメラ（ドラッグ位置・落下中の玉・ユーザー回転によって遠近と視差が実変化）
+        let focusX = GameState.dropX * 0.44;
+        let focusY = 0.25;
+        let zoomDelta = 0;
+
+        if (GameState.pointerMode === 'AIM_LAUNCH') {
+          focusX = GameState.dropX * 0.58;
+          focusY = 1.05;
+          zoomDelta = -1.15;
+        } else if (GameState.fallingBalls.length > 0) {
+          const lead = GameState.fallingBalls[0].state;
+          focusX = lead.x * 0.48;
+          focusY = lead.y * 0.28;
+          zoomDelta = -0.90;
+        }
+
+        const az = GameState.orbitAzimuth + focusX * 0.068;
+        const el = GameState.orbitElevation + 0.03 + focusY * 0.03;
+        const dist = baseCameraDist + zoomDelta;
+
+        const targetCamX = Math.sin(az) * dist;
+        const targetCamY = Math.sin(el) * dist + 0.45;
+        const targetCamZ = Math.cos(az) * Math.cos(el) * dist;
+
+        camCurrentPos.x += (targetCamX - camCurrentPos.x) * Math.min(1, frameDt * 5.5);
+        camCurrentPos.y += (targetCamY - camCurrentPos.y) * Math.min(1, frameDt * 5.5);
+        camCurrentPos.z += (targetCamZ - camCurrentPos.z) * Math.min(1, frameDt * 5.5);
+
+        camLookCurrent.x += (focusX * 0.35 - camLookCurrent.x) * Math.min(1, frameDt * 6.5);
+        camLookCurrent.y += (focusY * 0.30 + 0.12 - camLookCurrent.y) * Math.min(1, frameDt * 6.5);
+
+        camera.position.copy(camCurrentPos);
+        camera.lookAt(camLookCurrent);
+
+        renderer.render(scene, camera);
+      }
+
+      // =========================================================================
+      // インタラクティブ実装の完了条件 検証用アサーション関数
+      // =========================================================================
+      function verifyInteractiveStateTransitions() {
+        const case1 = simulateSingleDropDeterministic(-4.95, 1, 1, 0);
+        const case2 = simulateSingleDropDeterministic(0.00, 0, 1, 0);
+        const case3 = simulateSingleDropDeterministic(2.26, 2, 1, 0);
+
+        console.assert(
+          case1.arrivalStateId === 'STATE_OUTER_GUTTER_MISS',
+          'Assertion 1 Failed: Expected STATE_OUTER_GUTTER_MISS, got ' + case1.arrivalStateId
+        );
+        console.assert(
+          case2.arrivalStateId === 'STATE_NARROW_SLIP_INNER_CHIME',
+          'Assertion 2 Failed: Expected STATE_NARROW_SLIP_INNER_CHIME, got ' + case2.arrivalStateId
+        );
+        console.assert(
+          case3.arrivalStateId === 'STATE_WIDE_DEFLECT_OUTER_DRUM',
+          'Assertion 3 Failed: Expected STATE_WIDE_DEFLECT_OUTER_DRUM, got ' + case3.arrivalStateId
+        );
+        console.assert(
+          new Set([case1.arrivalStateId, case2.arrivalStateId, case3.arrivalStateId]).size === 3,
+          'Assertion Distinct States Failed: Must reach 3 mutually exclusive arrival state IDs'
+        );
+
+        return [case1, case2, case3];
+      }
+
+      window.__verifyInteractiveStateTransitions = verifyInteractiveStateTransitions;
+
+      window.addEventListener('load', () => {
+        verifyInteractiveStateTransitions();
+        prevTimestamp = performance.now();
+        requestAnimationFrame(animate);
+      });
+
+      /*
+      ===========================================================================
+      【インタラクティブ実装の完了条件4：3件の具体的入力値と到達状態の対応関係】
+
+      1. ケース1（最小値側の外枠入力 → 目標不成立状態・自動補正なし）
+         - 具体的入力値: { dropX: -4.95, sizeIdx: 1 }（有効入力範囲 dropX ∈ [-5.20, +5.20] の左端外枠域、中玉）
+         - 発火条件式: Math.abs(dropX) > BOARD_INNER_HALF_W (|-4.95| > 4.45) かつ y <= DISH_FLOOR_Y - 0.18
+         - 到達状態ID: STATE_OUTER_GUTTER_MISS
+         - 発生する構造変化:
+           盤面内へ自動クランプ補正せず左外枠の木製こぼれ樋を落下して5つの受け皿を空振りする。
+           盤面の色軌跡チューブと受け皿蓄積玉は生成されず、脇の返却カゴ（returnBasket）内にこぼれ玉3Dメッシュが追加され、
+           logicalStatus = 'SPILLED_IN_BASKET' / returnLeverArmed = true へ遷移し、発光リングが出現して
+           「脇の木製バネ返却レバーをタップして盤面上空へ弾き戻す救済操作」が新たに実行可能になる。
+
+      2. ケース2（範囲中央の値＋最小サイズ選択 → 目標成立状態A）
+         - 具体的入力値: { dropX: 0.00, sizeIdx: 0 }（範囲中央 dropX = 0.00、小玉 radius = 0.20 / 直径 0.40）
+         - 発火条件式: Math.abs(dropX) <= 4.45 && (ball.radius * 2 < clearGap && clearGap <= 0.65 により passedNarrowGate === true) && landedDishIdx >= 1 && landedDishIdx <= 2
+         - 到達状態ID: STATE_NARROW_SLIP_INNER_CHIME
+         - 発生する構造変化:
+           中央斜め狭隙間ゲート（p0-p1間隙間 0.64 > 直径 0.40）をすり抜け、細径シアン色3D TubeGeometry 軌跡と小径丸スタンプを盤面に生成し、
+           内周皿（鉄琴皿または木琴皿 dishIdx ∈ {1, 2}）内に小玉3Dメッシュが蓄積（logicalStatus = 'COLLECTED_NARROW_SLIP'）。
+           該当内周皿が playable = true へ遷移してタップ合奏操作が可能になり、5個到達で和音祝福＆下段ストック溝転送、
+           総数8個／20個到達で第2段階（18本）／第3段階（24本・動く棒6本）の3D丸棒突出へと状態伝播する。
+
+      3. ケース3（右側ゲート域の値＋最大サイズ選択 → 目標成立状態B）
+         - 具体的入力値: { dropX: 2.26, sizeIdx: 2 }（右側入力 dropX = 2.26、大玉 radius = 0.44 / 直径 0.88）
+         - 発火条件式: Math.abs(dropX) <= 4.45 && (ball.radius * 2 >= clearGap により deflectedWideBySize === true) && (landedDishIdx === 0 || landedDishIdx >= 3)
+         - 到達状態ID: STATE_WIDE_DEFLECT_OUTER_DRUM
+         - 発生する構造変化:
+           右斜め狭隙間ゲート（p2-p3間隙間 0.64 <= 直径 0.88）を通過できず外側斜面へ大きく弾かれ、太径ゴールド色3D TubeGeometry 軌跡と大径スタンプを生成し、
+           外周重音皿（ベル皿または低音たいこ皿 dishIdx ∈ {3, 4}）に重衝撃着地（logicalStatus = 'COLLECTED_WIDE_HEAVY' / heavyCompression = 1.0）。
+           皿が大きく沈み込んで3D音波トーラスリングを展開しつつ外周皿に大玉3Dメッシュを蓄積し、外周重音皿のタップ重低音演奏＆玉バウンド操作を有効化する。
+      ===========================================================================
+      */
+    })();
+  </script>
+</body>
+</html>
