@@ -1,0 +1,2922 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>&#127827;</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 30%, #fff3e4 0%, #f7d9bc 62%, #eabfa0 100%);
+    touch-action: none;
+    position: fixed;
+    inset: 0;
+  }
+
+  #app {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    touch-action: none;
+  }
+
+  #webgl-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+  }
+
+  #webgl-canvas:active {
+    cursor: grabbing;
+  }
+
+  #sound-toggle {
+    position: fixed;
+    top: max(16px, env(safe-area-inset-top, 16px));
+    right: max(16px, env(safe-area-inset-right, 16px));
+    width: 56px;
+    height: 56px;
+    border-radius: 999px;
+    border: 2.5px solid rgba(255, 255, 255, 0.94);
+    background: rgba(255, 246, 236, 0.88);
+    box-shadow: 0 6px 18px rgba(120, 62, 34, 0.22), inset 0 2px 4px rgba(255, 255, 255, 0.9);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 20;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    transition: transform 0.14s ease, background 0.18s ease;
+  }
+
+  #sound-toggle:active {
+    transform: scale(0.91);
+  }
+
+  #sound-toggle svg {
+    width: 28px;
+    height: 28px;
+    overflow: visible;
+  }
+
+  .hidden-icon {
+    display: none;
+  }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+<div id="app">
+  <canvas id="webgl-canvas"></canvas>
+  <button id="sound-toggle" type="button">
+    <svg id="icon-sound-on" viewBox="0 0 32 32" fill="none">
+      <path d="M6 12.5H11.2L17.8 7V25L11.2 19.5H6C5.17 19.5 4.5 18.83 4.5 18V14C4.5 13.17 5.17 12.5 6 12.5Z" fill="#e03152" stroke="#8c182f" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M21.8 11.2C23.5 12.7 24.4 14.3 24.4 16C24.4 17.7 23.5 19.3 21.8 20.8" stroke="#e03152" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M25.2 8.2C27.9 10.5 29.2 13.1 29.2 16C29.2 18.9 27.9 21.5 25.2 23.8" stroke="#f27991" stroke-width="2.4" stroke-linecap="round"/>
+    </svg>
+    <svg id="icon-sound-off" class="hidden-icon" viewBox="0 0 32 32" fill="none">
+      <path d="M6 12.5H11.2L17.8 7V25L11.2 19.5H6C5.17 19.5 4.5 18.83 4.5 18V14C4.5 13.17 5.17 12.5 6 12.5Z" fill="#bfa59c" stroke="#6e5850" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M22 12.2L28.2 19.8" stroke="#c93852" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M28.2 12.2L22 19.8" stroke="#c93852" stroke-width="2.6" stroke-linecap="round"/>
+    </svg>
+  </button>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // ===========================================================================
+  // 1. EXACT QUANTITIES & STAGE DEFINITIONS FROM CORE INSTRUCTION SPEC
+  // ===========================================================================
+  // Stage 1: 小さい実 — 12粒 × 2個 (indices 0, 1)
+  // Stage 2: 大きい実 — 20粒 × 2個 (indices 2, 3)
+  // Stage 3: 粒の多い実・色の違う実 — 28〜32粒 × 3個 (indices 4, 5, 6) + endless variants
+  // Saucer capacity: 約60粒 (60 seeds per saucer -> spawns next adjacent saucer)
+  // Collection cake stand: 7 slots per tier -> adds upper tier automatically after 7
+  // Hidden remaining seed hint threshold: <= 3 seeds remaining
+  const SAUCER_CAPACITY = 60;
+  const STAND_SLOTS_PER_TIER = 7;
+  const HIDDEN_HINT_THRESHOLD = 3;
+  const VISIBLE_DOT_THRESHOLD = 0.16;
+  const CROWN_TOP_LOCK_DOT = 0.72;
+
+  const BERRY_CATALOG = [
+    // Stage 1: 小さい実 (12粒 × 2個)
+    {
+      stage: 1,
+      seedCount: 12,
+      radius: 0.88,
+      heightScale: 1.00,
+      taperTop: 0.10,
+      taperBottom: 0.24,
+      twinFactor: 0.0,
+      leafCount: 5,
+      leafLength: 0.68,
+      leafDroop: 0.22,
+      skinColor: 0xd91636,
+      skinSubColor: 0xff6b86,
+      seedColor: 0xffb703,
+      seedEmissive: 0x3b2000,
+      leafColor: 0x208c32,
+      seedScale: 1.15
+    },
+    {
+      stage: 1,
+      seedCount: 12,
+      radius: 0.92,
+      heightScale: 1.03,
+      taperTop: 0.11,
+      taperBottom: 0.26,
+      twinFactor: 0.0,
+      leafCount: 5,
+      leafLength: 0.72,
+      leafDroop: 0.24,
+      skinColor: 0xcf1132,
+      skinSubColor: 0xff6380,
+      seedColor: 0xffc31f,
+      seedEmissive: 0x3b2200,
+      leafColor: 0x1d852e,
+      seedScale: 1.15
+    },
+    // Stage 2: 大きい実 (20粒 × 2個)
+    {
+      stage: 2,
+      seedCount: 20,
+      radius: 1.14,
+      heightScale: 1.18,
+      taperTop: 0.12,
+      taperBottom: 0.36,
+      twinFactor: 0.0,
+      leafCount: 7,
+      leafLength: 0.94,
+      leafDroop: 0.42,
+      skinColor: 0xc70e31,
+      skinSubColor: 0xff5978,
+      seedColor: 0xffb300,
+      seedEmissive: 0x381e00,
+      leafColor: 0x1a802b,
+      seedScale: 1.06
+    },
+    {
+      stage: 2,
+      seedCount: 20,
+      radius: 1.18,
+      heightScale: 1.22,
+      taperTop: 0.13,
+      taperBottom: 0.38,
+      twinFactor: 0.0,
+      leafCount: 7,
+      leafLength: 0.98,
+      leafDroop: 0.46,
+      skinColor: 0xba0b2d,
+      skinSubColor: 0xff4f71,
+      seedColor: 0xffbe1a,
+      seedEmissive: 0x382000,
+      leafColor: 0x177827,
+      seedScale: 1.06
+    },
+    // Stage 3: 粒の多い実・色の違う実 (28〜32粒 × 3個 + endless)
+    {
+      // #5: 白イチゴ (Snow-White Pearl Berry + Ruby Red Gems, 28粒)
+      stage: 3,
+      seedCount: 28,
+      radius: 1.21,
+      heightScale: 1.21,
+      taperTop: 0.12,
+      taperBottom: 0.36,
+      twinFactor: 0.0,
+      leafCount: 8,
+      leafLength: 0.98,
+      leafDroop: 0.44,
+      skinColor: 0xfef0f3,
+      skinSubColor: 0xffc4d6,
+      seedColor: 0xd91142,
+      seedEmissive: 0x36020e,
+      leafColor: 0x259638,
+      seedScale: 0.98
+    },
+    {
+      // #6: 淡いピンクの双子風特大イチゴ (Twin Sakura-Pink Berry + Rose-Amber Gems, 30粒)
+      stage: 3,
+      seedCount: 30,
+      radius: 1.22,
+      heightScale: 1.15,
+      taperTop: 0.11,
+      taperBottom: 0.24,
+      twinFactor: 0.22,
+      leafCount: 8,
+      leafLength: 1.02,
+      leafDroop: 0.46,
+      skinColor: 0xf06595,
+      skinSubColor: 0xffa6c4,
+      seedColor: 0xff9f1c,
+      seedEmissive: 0x3b1c00,
+      leafColor: 0x218f34,
+      seedScale: 0.97
+    },
+    {
+      // #7: 濃紅の黄金粒イチゴ (Royal Crimson Berry + 24K Gold Gems, 32粒)
+      stage: 3,
+      seedCount: 32,
+      radius: 1.26,
+      heightScale: 1.25,
+      taperTop: 0.13,
+      taperBottom: 0.38,
+      twinFactor: 0.0,
+      leafCount: 9,
+      leafLength: 1.04,
+      leafDroop: 0.48,
+      skinColor: 0x8a0626,
+      skinSubColor: 0xd61c4e,
+      seedColor: 0xffd026,
+      seedEmissive: 0x473000,
+      leafColor: 0x187a2a,
+      seedScale: 0.97,
+      goldMetallicSeeds: true
+    }
+  ];
+
+  const ENCORE_VARIANTS = [
+    {
+      stage: 3,
+      seedCount: 28,
+      radius: 1.22,
+      heightScale: 1.20,
+      taperTop: 0.12,
+      taperBottom: 0.35,
+      twinFactor: 0.0,
+      leafCount: 8,
+      leafLength: 0.98,
+      leafDroop: 0.44,
+      skinColor: 0xeb8a1a,
+      skinSubColor: 0xffc966,
+      seedColor: 0xc90e3e,
+      seedEmissive: 0x300310,
+      leafColor: 0x208f35,
+      seedScale: 0.98
+    },
+    {
+      stage: 3,
+      seedCount: 30,
+      radius: 1.23,
+      heightScale: 1.16,
+      taperTop: 0.11,
+      taperBottom: 0.25,
+      twinFactor: 0.22,
+      leafCount: 8,
+      leafLength: 1.00,
+      leafDroop: 0.46,
+      skinColor: 0xfcf2f6,
+      skinSubColor: 0xffbfd4,
+      seedColor: 0xffbe1a,
+      seedEmissive: 0x3d2800,
+      leafColor: 0x249939,
+      seedScale: 0.97,
+      goldMetallicSeeds: true
+    },
+    {
+      stage: 3,
+      seedCount: 32,
+      radius: 1.26,
+      heightScale: 1.24,
+      taperTop: 0.13,
+      taperBottom: 0.37,
+      twinFactor: 0.0,
+      leafCount: 9,
+      leafLength: 1.04,
+      leafDroop: 0.48,
+      skinColor: 0xb01249,
+      skinSubColor: 0xf25287,
+      seedColor: 0xffda3d,
+      seedEmissive: 0x453100,
+      leafColor: 0x1c8230,
+      seedScale: 0.97,
+      goldMetallicSeeds: true
+    }
+  ];
+
+  function getBerrySpec(berryIndex) {
+    if (berryIndex < BERRY_CATALOG.length) {
+      return Object.assign({ berryIndex: berryIndex }, BERRY_CATALOG[berryIndex]);
+    }
+    const enc = ENCORE_VARIANTS[(berryIndex - BERRY_CATALOG.length) % ENCORE_VARIANTS.length];
+    return Object.assign({ berryIndex: berryIndex }, enc);
+  }
+
+  // ===========================================================================
+  // 2. PROCEDURAL WEBAUDIO SYNTHESIZER (100% ZERO EXTERNAL AUDIO)
+  // ===========================================================================
+  const Sound = (function () {
+    let ctx = null;
+    let master = null;
+    let muted = false;
+    let lastSpinTickTime = 0;
+
+    function unlock() {
+      try {
+        if (!ctx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return null;
+          ctx = new AC();
+          master = ctx.createGain();
+          master.gain.value = muted ? 0.0 : 0.72;
+          master.connect(ctx.destination);
+        }
+        if (ctx.state === 'suspended') {
+          ctx.resume();
+        }
+        const buf = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(master);
+        src.start(0);
+      } catch (_) {}
+      return ctx;
+    }
+
+    function setMuted(nextMuted) {
+      muted = !!nextMuted;
+      if (master && ctx) {
+        master.gain.setTargetAtTime(muted ? 0.0 : 0.72, ctx.currentTime, 0.02);
+      }
+    }
+
+    function isMuted() {
+      return muted;
+    }
+
+    function playPluck(progressRatio) {
+      const ac = unlock();
+      if (!ac || muted) return;
+      try {
+        const now = ac.currentTime;
+        const pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.5];
+        const idx = Math.min(pentatonic.length - 1, Math.floor(progressRatio * pentatonic.length));
+        const baseF = pentatonic[idx];
+
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(baseF * 0.58, now);
+        osc.frequency.exponentialRampToValueAtTime(baseF * 1.48, now + 0.085);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.28, now + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now);
+        osc.stop(now + 0.15);
+
+        const osc2 = ac.createOscillator();
+        const g2 = ac.createGain();
+        osc2.type = 'triangle';
+        osc2.frequency.setValueAtTime(baseF, now + 0.02);
+        g2.gain.setValueAtTime(0.001, now + 0.02);
+        g2.gain.linearRampToValueAtTime(0.16, now + 0.03);
+        g2.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
+        osc2.connect(g2);
+        g2.connect(master);
+        osc2.start(now + 0.02);
+        osc2.stop(now + 0.23);
+      } catch (_) {}
+    }
+
+    function playSaucerClink(seedCountOnDish) {
+      const ac = unlock();
+      if (!ac || muted) return;
+      try {
+        const now = ac.currentTime;
+        const f = 1380 + (seedCountOnDish % 12) * 42;
+        const osc = ac.createOscillator();
+        const oscHi = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        oscHi.type = 'sine';
+        osc.frequency.setValueAtTime(f, now);
+        oscHi.frequency.setValueAtTime(f * 2.42, now);
+
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.15, now + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+
+        osc.connect(g);
+        oscHi.connect(g);
+        g.connect(master);
+        osc.start(now);
+        oscHi.start(now);
+        osc.stop(now + 0.17);
+        oscHi.stop(now + 0.17);
+      } catch (_) {}
+    }
+
+    function playBareSlip() {
+      const ac = unlock();
+      if (!ac || muted) return;
+      try {
+        const now = ac.currentTime;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(920, now);
+        osc.frequency.exponentialRampToValueAtTime(1480, now + 0.06);
+        osc.frequency.exponentialRampToValueAtTime(420, now + 0.22);
+
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.20, now + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
+
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now);
+        osc.stop(now + 0.25);
+      } catch (_) {}
+    }
+
+    function playLeafBoing() {
+      const ac = unlock();
+      if (!ac || muted) return;
+      try {
+        const now = ac.currentTime;
+        const osc = ac.createOscillator();
+        const lfo = ac.createOscillator();
+        const lfoGain = ac.createGain();
+        const g = ac.createGain();
+
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(240, now);
+        osc.frequency.exponentialRampToValueAtTime(460, now + 0.26);
+
+        lfo.type = 'sine';
+        lfo.frequency.setValueAtTime(26, now);
+        lfoGain.gain.setValueAtTime(48, now);
+        lfo.connect(lfoGain);
+        lfoGain.connect(osc.frequency);
+
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.22, now + 0.018);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.30);
+
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now);
+        lfo.start(now);
+        osc.stop(now + 0.31);
+        lfo.stop(now + 0.31);
+      } catch (_) {}
+    }
+
+    function playSaucerShakeChime() {
+      const ac = unlock();
+      if (!ac || muted) return;
+      try {
+        const now = ac.currentTime;
+        const notes = [1046.5, 1174.66, 1318.5, 1567.98, 1760.0, 2093.0];
+        for (let i = 0; i < 6; i++) {
+          const t0 = now + i * 0.038;
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(notes[i], t0);
+          g.gain.setValueAtTime(0.001, t0);
+          g.gain.linearRampToValueAtTime(0.11, t0 + 0.006);
+          g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.19);
+          osc.connect(g);
+          g.connect(master);
+          osc.start(t0);
+          osc.stop(t0 + 0.20);
+        }
+      } catch (_) {}
+    }
+
+    function playNewSaucerBell() {
+      const ac = unlock();
+      if (!ac || muted) return;
+      try {
+        const now = ac.currentTime;
+        const chord = [659.25, 830.61, 987.77, 1318.5];
+        chord.forEach(function (f, idx) {
+          const t0 = now + idx * 0.055;
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f, t0);
+          g.gain.setValueAtTime(0.001, t0);
+          g.gain.linearRampToValueAtTime(0.16, t0 + 0.01);
+          g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.42);
+          osc.connect(g);
+          g.connect(master);
+          osc.start(t0);
+          osc.stop(t0 + 0.44);
+        });
+      } catch (_) {}
+    }
+
+    function playBerryCompleteFanfare() {
+      const ac = unlock();
+      if (!ac || muted) return;
+      try {
+        const now = ac.currentTime;
+        const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98];
+        notes.forEach(function (f, i) {
+          const t0 = now + i * 0.075;
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = i === notes.length - 1 ? 'sine' : 'triangle';
+          osc.frequency.setValueAtTime(f, t0);
+          osc.frequency.exponentialRampToValueAtTime(f * 1.015, t0 + 0.34);
+          g.gain.setValueAtTime(0.001, t0);
+          g.gain.linearRampToValueAtTime(0.20, t0 + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.46);
+          osc.connect(g);
+          g.connect(master);
+          osc.start(t0);
+          osc.stop(t0 + 0.48);
+        });
+      } catch (_) {}
+    }
+
+    function playHintTwinkle() {
+      const ac = unlock();
+      if (!ac || muted) return;
+      try {
+        const now = ac.currentTime;
+        [1318.5, 1760.0].forEach(function (f, idx) {
+          const t0 = now + idx * 0.07;
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(f, t0);
+          g.gain.setValueAtTime(0.001, t0);
+          g.gain.linearRampToValueAtTime(0.075, t0 + 0.008);
+          g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.18);
+          osc.connect(g);
+          g.connect(master);
+          osc.start(t0);
+          osc.stop(t0 + 0.19);
+        });
+      } catch (_) {}
+    }
+
+    function playSpinTick(speed) {
+      if (!ctx || muted) return;
+      const now = ctx.currentTime;
+      if (now - lastSpinTickTime < 0.065) return;
+      lastSpinTickTime = now;
+      try {
+        const osc = ctx.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        const f = 320 + Math.min(260, speed * 95);
+        osc.frequency.setValueAtTime(f, now);
+        osc.frequency.exponentialRampToValueAtTime(f * 1.18, now + 0.035);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.045, now + 0.006);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.045);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now);
+        osc.stop(now + 0.05);
+      } catch (_) {}
+    }
+
+    function playJellyBounce() {
+      const ac = unlock();
+      if (!ac || muted) return;
+      try {
+        const now = ac.currentTime;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(390, now);
+        osc.frequency.exponentialRampToValueAtTime(740, now + 0.09);
+        osc.frequency.exponentialRampToValueAtTime(520, now + 0.18);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.15, now + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.20);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now);
+        osc.stop(now + 0.21);
+      } catch (_) {}
+    }
+
+    return {
+      unlock: unlock,
+      setMuted: setMuted,
+      isMuted: isMuted,
+      playPluck: playPluck,
+      playSaucerClink: playSaucerClink,
+      playBareSlip: playBareSlip,
+      playLeafBoing: playLeafBoing,
+      playSaucerShakeChime: playSaucerShakeChime,
+      playNewSaucerBell: playNewSaucerBell,
+      playBerryCompleteFanfare: playBerryCompleteFanfare,
+      playHintTwinkle: playHintTwinkle,
+      playSpinTick: playSpinTick,
+      playJellyBounce: playJellyBounce
+    };
+  })();
+
+  const soundBtn = document.getElementById('sound-toggle');
+  const iconOn = document.getElementById('icon-sound-on');
+  const iconOff = document.getElementById('icon-sound-off');
+  soundBtn.addEventListener('pointerdown', function (e) {
+    e.stopPropagation();
+  });
+  soundBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    Sound.unlock();
+    const next = !Sound.isMuted();
+    Sound.setMuted(next);
+    iconOn.classList.toggle('hidden-icon', next);
+    iconOff.classList.toggle('hidden-icon', !next);
+    if (!next) {
+      Sound.playHintTwinkle();
+    }
+  });
+
+  // ===========================================================================
+  // 3. THREE.JS RENDERER, PBR STUDIO ENVIRONMENT, SHADOWS & ACES TONE MAPPING
+  // ===========================================================================
+  const canvas = document.getElementById('webgl-canvas');
+  const renderer = new THREE.WebGLRenderer({
+    canvas: canvas,
+    antialias: true,
+    alpha: false,
+    powerPreference: 'high-performance'
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.94;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xf5dec9);
+  scene.fog = new THREE.Fog(0xf5dec9, 13, 26);
+
+  const camera = new THREE.PerspectiveCamera(
+    40,
+    window.innerWidth / Math.max(1, window.innerHeight),
+    0.1,
+    60
+  );
+
+  // Crisp balanced studio reflection environment map via PMREMGenerator
+  (function setupEnvironment() {
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      pmrem.compileEquirectangularShader();
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x523c30);
+
+      const skyDome = new THREE.Mesh(
+        new THREE.SphereGeometry(20, 24, 16),
+        new THREE.MeshBasicMaterial({ color: 0x6b5344, side: THREE.BackSide })
+      );
+      envScene.add(skyDome);
+
+      const keyPanel = new THREE.Mesh(
+        new THREE.PlaneGeometry(10, 7),
+        new THREE.MeshBasicMaterial({ color: 0xfff8ee, side: THREE.DoubleSide })
+      );
+      keyPanel.position.set(6, 10, 7);
+      keyPanel.lookAt(0, 0, 0);
+      envScene.add(keyPanel);
+
+      const warmWindow = new THREE.Mesh(
+        new THREE.PlaneGeometry(9, 6),
+        new THREE.MeshBasicMaterial({ color: 0xffcfa3, side: THREE.DoubleSide })
+      );
+      warmWindow.position.set(-9, 6, 3);
+      warmWindow.lookAt(0, 0, 0);
+      envScene.add(warmWindow);
+
+      const envRT = pmrem.fromScene(envScene, 0.04);
+      scene.environment = envRT.texture;
+      pmrem.dispose();
+    } catch (_) {}
+  })();
+
+  // Balanced Lighting with Rich Shadows
+  const hemiLight = new THREE.HemisphereLight(0xfff5e8, 0x8f5b38, 0.54);
+  hemiLight.position.set(0, 10, 0);
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xfff6e8, 0.92);
+  sunLight.position.set(4.5, 8.6, 5.2);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.width = 2048;
+  sunLight.shadow.mapSize.height = 2048;
+  sunLight.shadow.camera.near = 1.0;
+  sunLight.shadow.camera.far = 24.0;
+  sunLight.shadow.camera.left = -6.5;
+  sunLight.shadow.camera.right = 6.5;
+  sunLight.shadow.camera.top = 5.5;
+  sunLight.shadow.camera.bottom = -5.5;
+  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.normalBias = 0.02;
+  scene.add(sunLight);
+
+  const rimLight = new THREE.DirectionalLight(0xffd0df, 0.34);
+  rimLight.position.set(-5.2, 4.2, -3.8);
+  scene.add(rimLight);
+
+  const frontFill = new THREE.PointLight(0xffeacc, 0.24, 13);
+  frontFill.position.set(0.4, 2.5, 4.4);
+  scene.add(frontFill);
+
+  // ===========================================================================
+  // 4. PROCEDURAL TEXTURES FOR WARM OAK TABLE & GINGHAM TURNTABLE
+  // ===========================================================================
+  function createWoodTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const g = c.getContext('2d');
+    g.fillStyle = '#cf925d';
+    g.fillRect(0, 0, 512, 512);
+
+    for (let y = 0; y < 512; y += 3) {
+      const wave = Math.sin(y * 0.045) * 8 + Math.cos(y * 0.017) * 5;
+      const delta = Math.floor(Math.sin((y + wave) * 0.11) * 14);
+      const r = 202 + delta;
+      const gr = 140 + Math.floor(delta * 0.75);
+      const b = 88 + Math.floor(delta * 0.55);
+      g.fillStyle = 'rgb(' + r + ',' + gr + ',' + b + ')';
+      g.fillRect(0, y, 512, 2.6);
+    }
+    g.strokeStyle = 'rgba(112, 66, 32, 0.28)';
+    g.lineWidth = 2.5;
+    [128, 256, 384].forEach(function (py) {
+      g.beginPath();
+      g.moveTo(0, py);
+      g.lineTo(512, py);
+      g.stroke();
+    });
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 2);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function createCoasterTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const g = c.getContext('2d');
+
+    g.fillStyle = '#fff5ec';
+    g.fillRect(0, 0, 512, 512);
+
+    const step = 32;
+    for (let y = 0; y < 512; y += step) {
+      g.fillStyle = 'rgba(242, 118, 146, 0.24)';
+      if ((y / step) % 2 === 0) g.fillRect(0, y, 512, step);
+    }
+    for (let x = 0; x < 512; x += step) {
+      g.fillStyle = 'rgba(242, 118, 146, 0.24)';
+      if ((x / step) % 2 === 0) g.fillRect(x, 0, step, 512);
+    }
+
+    // 4 pictorial spin arrows around rim (zero text!)
+    g.save();
+    g.translate(256, 256);
+    g.strokeStyle = '#e04f70';
+    g.lineWidth = 8;
+    for (let i = 0; i < 4; i++) {
+      const a0 = i * (Math.PI / 2) + 0.26;
+      const a1 = a0 + 0.98;
+      g.beginPath();
+      g.arc(0, 0, 210, a0, a1);
+      g.stroke();
+
+      const tipX = Math.cos(a1) * 210;
+      const tipY = Math.sin(a1) * 210;
+      g.save();
+      g.translate(tipX, tipY);
+      g.rotate(a1 + Math.PI * 0.5);
+      g.fillStyle = '#d93b5e';
+      g.beginPath();
+      g.moveTo(0, 12);
+      g.lineTo(-14, -11);
+      g.lineTo(14, -11);
+      g.closePath();
+      g.fill();
+      g.restore();
+    }
+    g.restore();
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  // ===========================================================================
+  // 5. STATIC & AMBIENT 3D WORLD (TABLE, COASTER, WALL, PLANT)
+  // ===========================================================================
+  const worldGroup = new THREE.Group();
+  scene.add(worldGroup);
+
+  const woodTex = createWoodTexture();
+  const tableMat = new THREE.MeshStandardMaterial({
+    map: woodTex,
+    roughness: 0.65,
+    metalness: 0.02,
+    envMapIntensity: 0.35
+  });
+  const tableMesh = new THREE.Mesh(new THREE.BoxGeometry(16.5, 0.5, 11.5), tableMat);
+  tableMesh.position.set(0, -0.25, -0.4);
+  tableMesh.receiveShadow = true;
+  worldGroup.add(tableMesh);
+
+  // Pastel Kitchen Back Wall & Window Frame
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: 0xf4d6be,
+    roughness: 0.90,
+    metalness: 0.0,
+    envMapIntensity: 0.2
+  });
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(22, 10, 0.4), wallMat);
+  backWall.position.set(0, 4.2, -5.4);
+  backWall.receiveShadow = true;
+  worldGroup.add(backWall);
+
+  const trimMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(22, 0.22, 0.52),
+    new THREE.MeshStandardMaterial({ color: 0xfaf0e6, roughness: 0.5, envMapIntensity: 0.25 })
+  );
+  trimMesh.position.set(0, 1.35, -5.32);
+  worldGroup.add(trimMesh);
+
+  const windowGroup = new THREE.Group();
+  windowGroup.position.set(-4.2, 3.6, -5.15);
+  const windowPane = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.2, 2.5),
+    new THREE.MeshBasicMaterial({ color: 0xfff6dc })
+  );
+  windowGroup.add(windowPane);
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0xfcf6f0, roughness: 0.4, envMapIntensity: 0.3 });
+  const barH = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.14, 0.14), frameMat);
+  const barV = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.7, 0.14), frameMat);
+  const borderTop = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.18, 0.18), frameMat);
+  borderTop.position.y = 1.28;
+  const borderBot = borderTop.clone();
+  borderBot.position.y = -1.28;
+  windowGroup.add(barH, barV, borderTop, borderBot);
+  worldGroup.add(windowGroup);
+
+  // Ambient swaying potted strawberry-leaf plant on back-right corner
+  const plantGroup = new THREE.Group();
+  plantGroup.position.set(3.85, 0.0, -2.35);
+  const potMat = new THREE.MeshStandardMaterial({ color: 0xd96b59, roughness: 0.46, envMapIntensity: 0.4 });
+  const potMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.31, 0.58, 24), potMat);
+  potMesh.position.y = 0.29;
+  potMesh.castShadow = true;
+  potMesh.receiveShadow = true;
+  plantGroup.add(potMesh);
+  const potRim = new THREE.Mesh(new THREE.TorusGeometry(0.41, 0.045, 12, 28), potMat);
+  potRim.rotation.x = Math.PI / 2;
+  potRim.position.y = 0.57;
+  plantGroup.add(potRim);
+
+  const ambientLeaves = [];
+  const plantLeafMat = new THREE.MeshStandardMaterial({ color: 0x2e9e44, roughness: 0.42, envMapIntensity: 0.4 });
+  for (let i = 0; i < 6; i++) {
+    const piv = new THREE.Group();
+    piv.position.y = 0.55;
+    piv.rotation.y = (i / 6) * Math.PI * 2 + 0.3;
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, 0.52, 8), plantLeafMat);
+    stem.position.set(0.14, 0.22, 0);
+    stem.rotation.z = -0.52;
+    const blade = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 10), plantLeafMat);
+    blade.scale.set(1.25, 0.22, 0.82);
+    blade.position.set(0.32, 0.42, 0);
+    blade.rotation.z = -0.35;
+    blade.castShadow = true;
+    piv.add(stem, blade);
+    plantGroup.add(piv);
+    ambientLeaves.push(piv);
+  }
+  worldGroup.add(plantGroup);
+
+  // Center Rotating Turntable Coaster under Active Strawberry
+  const BERRY_ANCHOR = new THREE.Vector3(0.0, 1.32, 0.42);
+  const coasterGroup = new THREE.Group();
+  coasterGroup.position.set(BERRY_ANCHOR.x, 0.0, BERRY_ANCHOR.z);
+  const coasterBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.38, 1.46, 0.085, 48),
+    new THREE.MeshStandardMaterial({ color: 0xf7e4d0, roughness: 0.42, envMapIntensity: 0.35 })
+  );
+  coasterBase.position.y = 0.043;
+  coasterBase.receiveShadow = true;
+  coasterBase.castShadow = true;
+  coasterGroup.add(coasterBase);
+
+  const coasterTop = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.30, 1.30, 0.022, 48),
+    new THREE.MeshStandardMaterial({
+      map: createCoasterTexture(),
+      roughness: 0.52,
+      metalness: 0.0,
+      envMapIntensity: 0.3
+    })
+  );
+  coasterTop.position.y = 0.092;
+  coasterTop.receiveShadow = true;
+  coasterGroup.add(coasterTop);
+  worldGroup.add(coasterGroup);
+
+  // ===========================================================================
+  // 6. ACCUMULATION #1: GLAZED CERAMIC SAUCERS & 3D SEED MOUND (60 SEEDS/DISH)
+  // ===========================================================================
+  const saucerRackGroup = new THREE.Group();
+  worldGroup.add(saucerRackGroup);
+
+  const SAUCER_SLOTS = [
+    new THREE.Vector3(2.48, 0.0, 0.55),
+    new THREE.Vector3(2.78, 0.0, -1.08),
+    new THREE.Vector3(4.02, 0.0, -0.22),
+    new THREE.Vector3(1.52, 0.0, -1.48),
+    new THREE.Vector3(4.15, 0.0, 1.25)
+  ];
+
+  const porcelainMat = new THREE.MeshPhysicalMaterial({
+    color: 0xfcf6ee,
+    roughness: 0.16,
+    metalness: 0.02,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.12,
+    envMapIntensity: 0.55
+  });
+  const goldRimMat = new THREE.MeshStandardMaterial({
+    color: 0xd99b26,
+    roughness: 0.26,
+    metalness: 0.82,
+    envMapIntensity: 0.75
+  });
+
+  // Clean thick porcelain profile (zero z-fighting between inner well and table!)
+  function createSaucerGeometry() {
+    const pts = [
+      new THREE.Vector2(0.0, 0.075),
+      new THREE.Vector2(0.46, 0.082),
+      new THREE.Vector2(0.72, 0.135),
+      new THREE.Vector2(0.86, 0.225),
+      new THREE.Vector2(0.895, 0.232),
+      new THREE.Vector2(0.85, 0.14),
+      new THREE.Vector2(0.52, 0.012),
+      new THREE.Vector2(0.0, 0.012)
+    ];
+    return new THREE.LatheGeometry(pts, 44);
+  }
+  const sharedSaucerGeo = createSaucerGeometry();
+
+  // Shared teardrop candy-gem seed geometry
+  function createSeedGemGeometry() {
+    const pts = [];
+    const steps = 14;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const angle = t * Math.PI;
+      const sinA = Math.sin(angle);
+      const taper = 1.0 - 0.32 * t;
+      const r = sinA * 0.084 * taper;
+      const y = -Math.cos(angle) * 0.116;
+      pts.push(new THREE.Vector2(Math.max(0.0001, r), y));
+    }
+    return new THREE.LatheGeometry(pts, 16);
+  }
+  const sharedSeedGeo = createSeedGemGeometry();
+
+  const saucers = [];
+
+  function spawnNextSaucer(animatePop) {
+    const idx = saucers.length;
+    const baseSlot = idx < SAUCER_SLOTS.length
+      ? SAUCER_SLOTS[idx].clone()
+      : new THREE.Vector3(2.5 + ((idx - 2) % 2) * 1.45, 0.0, 1.45 - Math.floor((idx - 2) / 2) * 1.25);
+
+    const dishGroup = new THREE.Group();
+    dishGroup.position.copy(baseSlot);
+
+    const dishMesh = new THREE.Mesh(sharedSaucerGeo, porcelainMat);
+    dishMesh.castShadow = true;
+    dishMesh.receiveShadow = true;
+    dishMesh.userData.hitKind = 'saucer';
+    dishMesh.userData.saucerIndex = idx;
+    dishGroup.add(dishMesh);
+
+    const rimRing = new THREE.Mesh(new THREE.TorusGeometry(0.875, 0.022, 10, 48), goldRimMat);
+    rimRing.rotation.x = Math.PI / 2;
+    rimRing.position.y = 0.228;
+    dishGroup.add(rimRing);
+
+    const innerWellDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(0.46, 32),
+      new THREE.MeshStandardMaterial({ color: 0xf7e7d8, roughness: 0.25, envMapIntensity: 0.4 })
+    );
+    innerWellDisc.rotation.x = -Math.PI / 2;
+    innerWellDisc.position.y = 0.083;
+    innerWellDisc.receiveShadow = true;
+    innerWellDisc.userData.hitKind = 'saucer';
+    innerWellDisc.userData.saucerIndex = idx;
+    dishGroup.add(innerWellDisc);
+
+    const seedsGroup = new THREE.Group();
+    dishGroup.add(seedsGroup);
+
+    saucerRackGroup.add(dishGroup);
+    const record = {
+      index: idx,
+      group: dishGroup,
+      dishMesh: dishMesh,
+      seedsGroup: seedsGroup,
+      seedMeshes: [],
+      count: 0,
+      shakeTimer: 0,
+      popScale: animatePop ? 0.05 : 1.0,
+      slotPos: baseSlot
+    };
+    if (animatePop) {
+      dishGroup.scale.setScalar(0.05);
+    }
+    saucers.push(record);
+    return record;
+  }
+
+  function computeSaucerSeedLocalPos(k) {
+    const goldenAngle = 2.39996323;
+    let layer = 0;
+    let indexInLayer = k;
+    const layerCaps = [22, 18, 12, 8];
+    for (let l = 0; l < layerCaps.length; l++) {
+      if (indexInLayer < layerCaps[l]) {
+        layer = l;
+        break;
+      }
+      indexInLayer -= layerCaps[l];
+      layer = l + 1;
+    }
+    const cap = layerCaps[Math.min(layer, layerCaps.length - 1)] || 8;
+    const maxR = Math.max(0.14, 0.54 - layer * 0.115);
+    const radialNorm = Math.sqrt((indexInLayer + 0.45) / cap);
+    const r = radialNorm * maxR;
+    const theta = k * goldenAngle + layer * 0.7;
+    const dishFloorY = 0.115 + r * r * 0.13;
+    const y = dishFloorY + layer * 0.082 + (1.0 - radialNorm) * 0.035;
+    return new THREE.Vector3(Math.cos(theta) * r, y, Math.sin(theta) * r);
+  }
+
+  function addSeedToSaucerPile(seedColorHex, isGoldMetallic) {
+    let activeDish = saucers[saucers.length - 1];
+    let spawnedNewSaucer = false;
+    if (!activeDish || activeDish.count >= SAUCER_CAPACITY) {
+      activeDish = spawnNextSaucer(true);
+      spawnedNewSaucer = true;
+    }
+    const k = activeDish.count;
+    const localPos = computeSaucerSeedLocalPos(k);
+
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: seedColorHex,
+      roughness: isGoldMetallic ? 0.14 : 0.18,
+      metalness: isGoldMetallic ? 0.72 : 0.06,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 0.65
+    });
+    const seedMesh = new THREE.Mesh(sharedSeedGeo, mat);
+    seedMesh.scale.setScalar(1.12);
+    seedMesh.position.copy(localPos);
+    seedMesh.rotation.set(
+      0.95 + ((k * 0.37) % 0.6),
+      (k * 1.618) % (Math.PI * 2),
+      ((k * 0.83) % 0.8) - 0.4
+    );
+    seedMesh.castShadow = true;
+    seedMesh.receiveShadow = true;
+    seedMesh.userData.baseY = localPos.y;
+    seedMesh.userData.hitKind = 'saucer';
+    seedMesh.userData.saucerIndex = activeDish.index;
+    activeDish.seedsGroup.add(seedMesh);
+    activeDish.seedMeshes.push(seedMesh);
+    activeDish.count += 1;
+
+    if (activeDish.count >= SAUCER_CAPACITY) {
+      spawnNextSaucer(true);
+      spawnedNewSaucer = true;
+      Sound.playNewSaucerBell();
+    }
+
+    return {
+      saucerIndex: activeDish.index,
+      dishSeedCount: activeDish.count,
+      worldTarget: activeDish.slotPos.clone().add(localPos),
+      spawnedNewSaucer: spawnedNewSaucer
+    };
+  }
+
+  spawnNextSaucer(false);
+
+  // ===========================================================================
+  // 7. ACCUMULATION #2: COLLECTION CAKE STAND (7 SLOTS PER TIER, INFINITE TIERS)
+  // ===========================================================================
+  const cakeStandGroup = new THREE.Group();
+  cakeStandGroup.position.set(-2.55, 0.0, -0.92);
+  worldGroup.add(cakeStandGroup);
+
+  const standPedestalGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.0, 0.01),
+    new THREE.Vector2(0.68, 0.01),
+    new THREE.Vector2(0.63, 0.09),
+    new THREE.Vector2(0.25, 0.24),
+    new THREE.Vector2(0.19, 0.54),
+    new THREE.Vector2(0.34, 0.60),
+    new THREE.Vector2(0.0, 0.60)
+  ], 36);
+  const standPedestal = new THREE.Mesh(standPedestalGeo, porcelainMat);
+  standPedestal.castShadow = true;
+  standPedestal.receiveShadow = true;
+  cakeStandGroup.add(standPedestal);
+
+  const standTiers = [];
+  const collectedBerryEntries = [];
+
+  function ensureCakeStandTier(tierIndex) {
+    while (standTiers.length <= tierIndex) {
+      const tIdx = standTiers.length;
+      const tierY = 0.62 + tIdx * 1.02;
+      const plateRadius = Math.max(1.06, 1.48 - tIdx * 0.12);
+      const tierGroup = new THREE.Group();
+      tierGroup.position.y = tierY;
+
+      if (tIdx >= 1) {
+        const pillar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.10, 0.13, 1.02, 24),
+          goldRimMat
+        );
+        pillar.position.y = -0.51;
+        pillar.castShadow = true;
+        tierGroup.add(pillar);
+      }
+
+      const plate = new THREE.Mesh(
+        new THREE.CylinderGeometry(plateRadius, plateRadius * 0.94, 0.08, 48),
+        porcelainMat
+      );
+      plate.castShadow = true;
+      plate.receiveShadow = true;
+      plate.userData.hitKind = 'stand';
+      tierGroup.add(plate);
+
+      const plateGoldRim = new THREE.Mesh(
+        new THREE.TorusGeometry(plateRadius, 0.024, 10, 48),
+        goldRimMat
+      );
+      plateGoldRim.rotation.x = Math.PI / 2;
+      plateGoldRim.position.y = 0.036;
+      tierGroup.add(plateGoldRim);
+
+      // 7 scalloped cushion slots per tier
+      const slotPositions = [];
+      const cushionMat = new THREE.MeshStandardMaterial({
+        color: 0xf7d7e0,
+        roughness: 0.52,
+        envMapIntensity: 0.3
+      });
+      const ringR = plateRadius * 0.62;
+      for (let s = 0; s < 6; s++) {
+        const ang = (s / 6) * Math.PI * 2 - Math.PI * 0.35;
+        const pos = new THREE.Vector3(Math.cos(ang) * ringR, 0.048, Math.sin(ang) * ringR);
+        slotPositions.push(pos);
+        const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.30, 0.028, 24), cushionMat);
+        pad.position.copy(pos);
+        pad.receiveShadow = true;
+        tierGroup.add(pad);
+      }
+      const centerPos = new THREE.Vector3(0, 0.078, 0);
+      slotPositions.push(centerPos);
+      const centerPad = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.34, 0.068, 24), cushionMat);
+      centerPad.position.set(0, 0.058, 0);
+      centerPad.receiveShadow = true;
+      tierGroup.add(centerPad);
+
+      if (tIdx >= 1) {
+        tierGroup.scale.setScalar(0.05);
+        tierGroup.userData.popAnim = 0.05;
+      } else {
+        tierGroup.userData.popAnim = 1.0;
+      }
+
+      cakeStandGroup.add(tierGroup);
+      standTiers.push({
+        tierIndex: tIdx,
+        yHeight: tierY,
+        group: tierGroup,
+        slotPositions: slotPositions
+      });
+    }
+    return standTiers[tierIndex];
+  }
+
+  ensureCakeStandTier(0);
+
+  // ===========================================================================
+  // 8. 3D STRAWBERRY SURFACE GEOMETRY, LUSH CALYX CROWN & SEED PLACEMENT
+  // ===========================================================================
+  function evalStrawberrySurface(theta, phi, spec) {
+    const cosPhi = Math.cos(phi);
+    const u = (1.0 - cosPhi) * 0.5;
+    const shoulder = Math.sin(Math.pow(u, 0.72) * Math.PI);
+    const profileR = spec.radius * (0.16 + 0.94 * shoulder) * (1.0 - spec.taperBottom * Math.pow(u, 1.85));
+
+    const topIndent = Math.exp(-phi * phi * 12.0) * spec.radius * spec.taperTop;
+    const y = cosPhi * spec.radius * spec.heightScale - topIndent;
+
+    let x = Math.cos(theta) * profileR;
+    let z = Math.sin(theta) * profileR;
+
+    if (spec.twinFactor > 0) {
+      const waist = 1.0 + spec.twinFactor * Math.cos(2.0 * theta) * Math.sin(phi);
+      x *= (1.0 + spec.twinFactor * 0.85) * waist;
+      z *= (1.0 - spec.twinFactor * 0.14);
+    }
+
+    return new THREE.Vector3(x, y, z);
+  }
+
+  function evalStrawberryNormal(theta, phi, spec) {
+    const eps = 0.015;
+    const pPhi1 = evalStrawberrySurface(theta, Math.min(Math.PI - 0.02, phi + eps), spec);
+    const pPhi0 = evalStrawberrySurface(theta, Math.max(0.02, phi - eps), spec);
+    const pTh1 = evalStrawberrySurface(theta + eps, phi, spec);
+    const pTh0 = evalStrawberrySurface(theta - eps, phi, spec);
+
+    const dPhi = pPhi1.sub(pPhi0);
+    const dTheta = pTh1.sub(pTh0);
+    const n = new THREE.Vector3().crossVectors(dPhi, dTheta).normalize();
+    const centerRef = evalStrawberrySurface(theta, phi, spec);
+    if (n.dot(centerRef) < 0) n.negate();
+    return n;
+  }
+
+  function buildStrawberryBodyGeometry(spec, segW, segH) {
+    const geo = new THREE.SphereGeometry(1, segW || 52, segH || 40);
+    const posAttr = geo.attributes.position;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < posAttr.count; i++) {
+      v.fromBufferAttribute(posAttr, i).normalize();
+      const phi = Math.acos(Math.max(-1, Math.min(1, v.y)));
+      const theta = Math.atan2(v.z, v.x);
+      const surf = evalStrawberrySurface(theta, phi, spec);
+      posAttr.setXYZ(i, surf.x, surf.y, surf.z);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  // Lush 3D green calyx leaves seated ABOVE the upper shoulder contour so every leaf is boldly visible!
+  function buildCalyxCrownGroup(spec) {
+    const crownGroup = new THREE.Group();
+    let peakShoulderY = -Infinity;
+    for (let k = 0; k <= 12; k++) {
+      const testPhi = 0.02 + (k / 12) * 0.45;
+      const p = evalStrawberrySurface(0, testPhi, spec);
+      if (p.y > peakShoulderY) peakShoulderY = p.y;
+    }
+    crownGroup.position.set(0, peakShoulderY - 0.015, 0);
+
+    const leafMat = new THREE.MeshPhysicalMaterial({
+      color: spec.leafColor,
+      roughness: 0.34,
+      metalness: 0.02,
+      clearcoat: 0.48,
+      clearcoatRoughness: 0.22,
+      envMapIntensity: 0.45
+    });
+
+    // Cute curved green stem & calyx center button
+    const buttonMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.22, 0.08, 18),
+      leafMat
+    );
+    buttonMesh.position.y = 0.03;
+    buttonMesh.userData.hitKind = 'calyx';
+    crownGroup.add(buttonMesh);
+
+    const stemGeo = new THREE.CylinderGeometry(0.06, 0.095, 0.36, 14);
+    const stemMesh = new THREE.Mesh(stemGeo, leafMat);
+    stemMesh.position.set(-0.03, 0.20, 0);
+    stemMesh.rotation.z = 0.16;
+    stemMesh.castShadow = true;
+    stemMesh.userData.hitKind = 'calyx';
+    crownGroup.add(stemMesh);
+
+    const leaves = [];
+    for (let i = 0; i < spec.leafCount; i++) {
+      const ang = (i / spec.leafCount) * Math.PI * 2 + (i % 2) * 0.08;
+      const leafPivot = new THREE.Group();
+      leafPivot.rotation.y = ang;
+
+      const leafShape = new THREE.Shape();
+      const L = spec.leafLength;
+      const W = L * 0.42;
+      leafShape.moveTo(0, 0);
+      leafShape.quadraticCurveTo(W, L * 0.36, W * 0.56, L * 0.76);
+      leafShape.quadraticCurveTo(0, L * 1.04, 0, L * 1.06);
+      leafShape.quadraticCurveTo(0, L * 1.04, -W * 0.56, L * 0.76);
+      leafShape.quadraticCurveTo(-W, L * 0.36, 0, 0);
+
+      const leafGeo = new THREE.ExtrudeGeometry(leafShape, {
+        depth: 0.042,
+        bevelEnabled: true,
+        bevelThickness: 0.016,
+        bevelSize: 0.016,
+        bevelSegments: 2,
+        curveSegments: 12
+      });
+
+      // Arch leaf gracefully UP first, then curve outward over the shoulder contour (never buried!)
+      const pAttr = leafGeo.attributes.position;
+      for (let k = 0; k < pAttr.count; k++) {
+        const lx = pAttr.getX(k);
+        const ly = pAttr.getY(k);
+        const lz = pAttr.getZ(k);
+        const normL = Math.max(0, ly / Math.max(0.01, L));
+        const archUp = Math.sin(normL * Math.PI * 0.78) * 0.16;
+        const tipCurl = -Math.pow(normL, 2.4) * spec.leafDroop * 0.52;
+        pAttr.setXYZ(k, lx, archUp + tipCurl + lz * 0.55 + 0.02, ly);
+      }
+      leafGeo.computeVertexNormals();
+
+      const leafMesh = new THREE.Mesh(leafGeo, leafMat);
+      leafMesh.castShadow = true;
+      leafMesh.receiveShadow = true;
+      leafMesh.userData.hitKind = 'calyx';
+      leafPivot.add(leafMesh);
+      crownGroup.add(leafPivot);
+      leaves.push({ pivot: leafPivot });
+    }
+
+    crownGroup.userData.leaves = leaves;
+    crownGroup.userData.hitKind = 'calyx';
+    return crownGroup;
+  }
+
+  function createPolishedDisplayBerry(spec) {
+    const g = new THREE.Group();
+    const bodyGeo = buildStrawberryBodyGeometry(spec, 32, 24);
+    const candyMat = new THREE.MeshPhysicalMaterial({
+      color: spec.skinColor,
+      roughness: 0.05,
+      metalness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      envMapIntensity: 0.85
+    });
+    const body = new THREE.Mesh(bodyGeo, candyMat);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    body.userData.hitKind = 'standBerry';
+    g.add(body);
+
+    const crown = buildCalyxCrownGroup(spec);
+    g.add(crown);
+
+    const scaleFactor = 0.30 / Math.max(0.85, spec.radius * 0.95);
+    g.scale.setScalar(scaleFactor);
+    g.position.y = spec.radius * spec.heightScale * scaleFactor * 0.85;
+    return g;
+  }
+
+  // ===========================================================================
+  // 9. ARTICULATED 3D SILVER-MINT TWEEZERS & NON-VERBAL FX MESHES
+  // ===========================================================================
+  const tweezerGroup = new THREE.Group();
+  const TWEEZER_HOME_POS = new THREE.Vector3(1.18, 2.02, 0.95);
+  tweezerGroup.position.copy(TWEEZER_HOME_POS);
+  scene.add(tweezerGroup);
+
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xdce6ed,
+    roughness: 0.22,
+    metalness: 0.86,
+    envMapIntensity: 0.8
+  });
+  const gripMintMat = new THREE.MeshPhysicalMaterial({
+    color: 0x3ec4a3,
+    roughness: 0.28,
+    metalness: 0.08,
+    clearcoat: 0.65,
+    envMapIntensity: 0.5
+  });
+  const tipPadMat = new THREE.MeshStandardMaterial({
+    color: 0xf26b8a,
+    roughness: 0.34,
+    envMapIntensity: 0.4
+  });
+
+  // Orient tweezers so cute cushioned tips point diagonally down-left right toward the strawberry!
+  const tweezerInner = new THREE.Group();
+  tweezerGroup.add(tweezerInner);
+
+  const springCap = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 12), gripMintMat);
+  springCap.position.set(0, 1.30, 0);
+  springCap.castShadow = true;
+  tweezerInner.add(springCap);
+
+  function buildTweezerArm(sideSign) {
+    const armPivot = new THREE.Group();
+    armPivot.position.set(sideSign * 0.046, 1.28, 0);
+
+    const upperBar = new THREE.Mesh(new THREE.BoxGeometry(0.058, 1.22, 0.095), chromeMat);
+    upperBar.position.set(sideSign * 0.048, -0.61, 0);
+    upperBar.rotation.z = sideSign * 0.042;
+    upperBar.castShadow = true;
+    armPivot.add(upperBar);
+
+    const gripSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.54, 0.115), gripMintMat);
+    gripSleeve.position.set(sideSign * 0.048, -0.50, 0);
+    gripSleeve.rotation.z = sideSign * 0.042;
+    armPivot.add(gripSleeve);
+
+    const cuteTip = new THREE.Mesh(new THREE.SphereGeometry(0.058, 14, 10), tipPadMat);
+    cuteTip.scale.set(0.76, 1.35, 1.0);
+    cuteTip.position.set(sideSign * 0.074, -1.22, 0);
+    armPivot.add(cuteTip);
+
+    return armPivot;
+  }
+
+  const tweezerArmL = buildTweezerArm(-1);
+  const tweezerArmR = buildTweezerArm(1);
+  tweezerInner.add(tweezerArmL, tweezerArmR);
+  // Negative Z tilt tilts the bottom tips LEFT toward the center strawberry (-X)!
+  tweezerInner.rotation.set(0.32, -0.18, -0.58);
+
+  function setTweezerPinch(pinchAmount) {
+    const angle = (1.0 - pinchAmount) * 0.095;
+    tweezerArmL.rotation.z = -angle;
+    tweezerArmR.rotation.z = angle;
+  }
+  setTweezerPinch(0.18);
+
+  // Non-verbal 3D FX:
+  // A) Slip ripple ring & comical sweat drop (for STATE_BARE_SLIP_MISS)
+  const slipFxGroup = new THREE.Group();
+  slipFxGroup.visible = false;
+  scene.add(slipFxGroup);
+
+  const slipRingMat = new THREE.MeshBasicMaterial({
+    color: 0x4cc9f0,
+    transparent: true,
+    opacity: 0.9,
+    side: THREE.DoubleSide
+  });
+  const slipRingMesh = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.21, 28), slipRingMat);
+  slipFxGroup.add(slipRingMesh);
+
+  const sweatDropMesh = new THREE.Mesh(
+    sharedSeedGeo,
+    new THREE.MeshPhysicalMaterial({
+      color: 0x48bfe3,
+      roughness: 0.08,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.94
+    })
+  );
+  sweatDropMesh.scale.setScalar(1.5);
+  sweatDropMesh.position.set(0.22, 0.24, 0.08);
+  slipFxGroup.add(sweatDropMesh);
+
+  // B) Calyx leaf boing ring (for STATE_CALYX_LEAF_BOING)
+  const calyxBoingFxGroup = new THREE.Group();
+  calyxBoingFxGroup.visible = false;
+  scene.add(calyxBoingFxGroup);
+
+  const leafBoingRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.38, 0.032, 10, 32),
+    new THREE.MeshBasicMaterial({ color: 0x40c057, transparent: true, opacity: 0.92 })
+  );
+  leafBoingRing.rotation.x = Math.PI / 2;
+  calyxBoingFxGroup.add(leafBoingRing);
+
+  // C) Hidden last-3-seeds directional peek beacon
+  const hiddenBeaconGroup = new THREE.Group();
+  hiddenBeaconGroup.visible = false;
+  scene.add(hiddenBeaconGroup);
+
+  const beaconStarGeo = new THREE.OctahedronGeometry(0.115, 0);
+  const beaconStarMat = new THREE.MeshBasicMaterial({ color: 0xffc300 });
+  const beaconRingMat = new THREE.MeshBasicMaterial({
+    color: 0xffe066,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide
+  });
+  const beaconMarkers = [];
+  for (let i = 0; i < 3; i++) {
+    const m = new THREE.Group();
+    const star = new THREE.Mesh(beaconStarGeo, beaconStarMat);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.19, 24), beaconRingMat);
+    m.add(star, ring);
+    hiddenBeaconGroup.add(m);
+    beaconMarkers.push({ group: m, star: star, ring: ring });
+  }
+
+  const flyingSeeds = [];
+  const starParticles = [];
+  const sharedStarGeo = new THREE.OctahedronGeometry(0.068, 0);
+
+  function spawnStarBurst(worldPos, colorHex, count) {
+    const n = count || 6;
+    for (let i = 0; i < n; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? colorHex : 0xffe066,
+        transparent: true,
+        opacity: 1.0
+      });
+      const mesh = new THREE.Mesh(sharedStarGeo, mat);
+      mesh.position.copy(worldPos);
+      const ang = (i / n) * Math.PI * 2 + Math.random() * 0.4;
+      const spd = 1.2 + Math.random() * 1.6;
+      const vel = new THREE.Vector3(
+        Math.cos(ang) * spd,
+        0.9 + Math.random() * 1.5,
+        Math.sin(ang) * spd * 0.7 + 0.5
+      );
+      scene.add(mesh);
+      starParticles.push({ mesh: mesh, vel: vel, life: 0, maxLife: 0.52 });
+    }
+  }
+
+  // ===========================================================================
+  // 10. ACTIVE STRAWBERRY STATE & BUILDER
+  // ===========================================================================
+  const activeBerryAnchorGroup = new THREE.Group();
+  activeBerryAnchorGroup.position.copy(BERRY_ANCHOR);
+  scene.add(activeBerryAnchorGroup);
+
+  const contactShadowMesh = new THREE.Mesh(
+    new THREE.CircleGeometry(0.82, 36),
+    new THREE.MeshBasicMaterial({ color: 0x9e583c, transparent: true, opacity: 0.28 })
+  );
+  contactShadowMesh.rotation.x = -Math.PI / 2;
+  contactShadowMesh.position.set(BERRY_ANCHOR.x, 0.105, BERRY_ANCHOR.z);
+  worldGroup.add(contactShadowMesh);
+
+  const gameState = {
+    berryIndex: 0,
+    stage: 1,
+    totalPluckedSeeds: 0,
+    collectedBerriesCount: 0,
+    activeBerry: null,
+    phase: 'PLAYING',
+    celebrateTimer: 0,
+    berryJellyTimer: 0,
+    berryJellyAmp: 0,
+    calyxBoingTimer: 0,
+    slipFxTimer: 0,
+    lastReachedStateId: 'STATE_READY',
+    userHasInteracted: false,
+    introTime: 0,
+    idleHintSoundTimer: 0,
+    tweezerMode: 'IDLE',
+    tweezerAnimTimer: 0,
+    tweezerTargetWorld: TWEEZER_HOME_POS.clone(),
+    camOrbitAzimuth: 0.0,
+    camOrbitElevation: 0.44,
+    camDistanceBoost: 0.0,
+    camParallaxOffset: new THREE.Vector3(),
+    camFocusTarget: new THREE.Vector3(0.15, 0.98, -0.05)
+  };
+
+  function generateSeedDistribution(spec) {
+    const seeds = [];
+    const N = spec.seedCount;
+    const goldenAngle = Math.PI * (3.0 - Math.sqrt(5.0));
+    const phiMin = spec.stage === 1 ? 0.35 * Math.PI : 0.25 * Math.PI;
+    const phiMax = 0.90 * Math.PI;
+
+    for (let i = 0; i < N; i++) {
+      const t = (i + 0.5) / N;
+      const cosMax = Math.cos(phiMin);
+      const cosMin = Math.cos(phiMax);
+      const cosPhi = cosMax - t * (cosMax - cosMin);
+      const phi = Math.acos(Math.max(-1, Math.min(1, cosPhi)));
+      const theta = (i * goldenAngle) % (Math.PI * 2);
+
+      const surfPos = evalStrawberrySurface(theta, phi, spec);
+      const surfNormal = evalStrawberryNormal(theta, phi, spec);
+      const underLeaf = spec.stage >= 2 && phi < 0.33 * Math.PI;
+
+      seeds.push({
+        id: i,
+        theta: theta,
+        phi: phi,
+        localPos: surfPos,
+        localNormal: surfNormal,
+        underLeafCanopy: underLeaf,
+        plucked: false,
+        mesh: null,
+        sheenPatch: null
+      });
+    }
+    return seeds;
+  }
+
+  function spawnActiveStrawberry(berryIndex, instantFullScale) {
+    if (gameState.activeBerry && gameState.activeBerry.rootGroup) {
+      activeBerryAnchorGroup.remove(gameState.activeBerry.rootGroup);
+    }
+
+    const spec = getBerrySpec(berryIndex);
+    gameState.berryIndex = berryIndex;
+    gameState.stage = spec.stage;
+    gameState.phase = 'PLAYING';
+    gameState.celebrateTimer = 0;
+
+    const rootGroup = new THREE.Group();
+    rootGroup.rotation.set(0.14, -0.18, 0.0);
+
+    const bodyGeo = buildStrawberryBodyGeometry(spec, 56, 42);
+    const bodyMat = new THREE.MeshPhysicalMaterial({
+      color: spec.skinColor,
+      roughness: 0.26,
+      metalness: 0.02,
+      clearcoat: 0.48,
+      clearcoatRoughness: 0.18,
+      envMapIntensity: 0.55
+    });
+    const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    bodyMesh.userData.hitKind = 'berry';
+    rootGroup.add(bodyMesh);
+
+    const crownGroup = buildCalyxCrownGroup(spec);
+    rootGroup.add(crownGroup);
+
+    const seedEntries = generateSeedDistribution(spec);
+    const seedMat = new THREE.MeshPhysicalMaterial({
+      color: spec.seedColor,
+      emissive: spec.seedEmissive,
+      emissiveIntensity: 0.18,
+      roughness: spec.goldMetallicSeeds ? 0.14 : 0.16,
+      metalness: spec.goldMetallicSeeds ? 0.76 : 0.08,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 0.70
+    });
+
+    const sheenGeo = new THREE.CircleGeometry(0.108 * spec.seedScale, 18);
+    const upVec = new THREE.Vector3(0, 1, 0);
+    const zVec = new THREE.Vector3(0, 0, 1);
+
+    seedEntries.forEach(function (entry) {
+      const sMesh = new THREE.Mesh(sharedSeedGeo, seedMat.clone());
+      sMesh.scale.setScalar(spec.seedScale);
+      sMesh.position.copy(entry.localPos).addScaledVector(entry.localNormal, 0.036);
+      sMesh.quaternion.setFromUnitVectors(upVec, entry.localNormal);
+      sMesh.castShadow = true;
+      sMesh.userData.hitKind = 'seed';
+      sMesh.userData.seedId = entry.id;
+      rootGroup.add(sMesh);
+      entry.mesh = sMesh;
+
+      const patchMat = new THREE.MeshPhysicalMaterial({
+        color: spec.skinSubColor,
+        roughness: 0.04,
+        metalness: 0.02,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.02,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide
+      });
+      const patch = new THREE.Mesh(sheenGeo, patchMat);
+      patch.position.copy(entry.localPos).addScaledVector(entry.localNormal, 0.008);
+      patch.quaternion.setFromUnitVectors(zVec, entry.localNormal);
+      patch.visible = false;
+      patch.userData.hitKind = 'berry';
+      rootGroup.add(patch);
+      entry.sheenPatch = patch;
+    });
+
+    const startScale = instantFullScale ? 1.0 : 0.08;
+    rootGroup.scale.setScalar(startScale);
+    rootGroup.userData.spawnPop = startScale;
+    activeBerryAnchorGroup.add(rootGroup);
+
+    contactShadowMesh.scale.setScalar(spec.radius * 0.96);
+
+    gameState.activeBerry = {
+      spec: spec,
+      rootGroup: rootGroup,
+      bodyMesh: bodyMesh,
+      bodyMat: bodyMat,
+      crownGroup: crownGroup,
+      seeds: seedEntries,
+      remainingSeeds: seedEntries.length
+    };
+  }
+
+  // First berry opens immediately at full juicy scale!
+  spawnActiveStrawberry(0, true);
+
+  // ===========================================================================
+  // 11. DYNAMIC PERSPECTIVE CAMERA CONTROLLER (TRUE 3D PARALLAX & ORBIT)
+  // ===========================================================================
+  function updatePerspectiveCamera(dt) {
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const narrowExtra = aspect < 1.25 ? (1.25 - aspect) * 3.8 : 0.0;
+    const saucerCountExtra = Math.min(1.3, (saucers.length - 1) * 0.34);
+    const tierExtra = Math.min(1.2, (standTiers.length - 1) * 0.45);
+    const celebratePull = gameState.phase === 'CELEBRATING_COMPLETE' ? 0.55 : 0.0;
+    const finalSeedsZoom = (gameState.activeBerry &&
+      gameState.activeBerry.remainingSeeds <= HIDDEN_HINT_THRESHOLD &&
+      gameState.phase === 'PLAYING') ? -0.32 : 0.0;
+
+    const targetDist = 6.25 + narrowExtra + saucerCountExtra + tierExtra + celebratePull + finalSeedsZoom;
+    gameState.camDistanceBoost += (targetDist - (6.25 + gameState.camDistanceBoost)) * Math.min(1, dt * 4.5);
+    const radius = 6.25 + gameState.camDistanceBoost;
+
+    const az = gameState.camOrbitAzimuth;
+    const el = gameState.camOrbitElevation;
+
+    const desiredPos = new THREE.Vector3(
+      Math.sin(az) * Math.cos(el) * radius + gameState.camParallaxOffset.x,
+      1.05 + Math.sin(el) * radius + gameState.camParallaxOffset.y,
+      Math.cos(az) * Math.cos(el) * radius + gameState.camParallaxOffset.z
+    );
+
+    camera.position.lerp(desiredPos, Math.min(1, dt * 8.0));
+    gameState.camParallaxOffset.multiplyScalar(Math.pow(0.18, dt));
+
+    const desiredLook = new THREE.Vector3(
+      0.10 + (saucers.length > 2 ? 0.18 : 0.0),
+      1.02 + (standTiers.length > 1 ? 0.16 : 0.0),
+      -0.06
+    );
+    gameState.camFocusTarget.lerp(desiredLook, Math.min(1, dt * 6.0));
+    camera.lookAt(gameState.camFocusTarget);
+    camera.updateMatrixWorld();
+  }
+
+  camera.position.set(0, 3.65, 5.75);
+  camera.lookAt(0.10, 1.02, -0.06);
+  camera.updateMatrixWorld();
+
+  // ===========================================================================
+  // 12. CORE INPUT-DRIVEN STATE EVALUATION & CROSS-ENTITY PROPAGATION ENGINE
+  // ===========================================================================
+  function applyDragRotationToQuaternion(baseQuat, dragYawRad, dragPitchRad, refCamera) {
+    const outQuat = baseQuat.clone();
+    if (Math.abs(dragYawRad) < 1e-7 && Math.abs(dragPitchRad) < 1e-7) {
+      return outQuat;
+    }
+    const camUp = new THREE.Vector3(0, 1, 0);
+    const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(refCamera.quaternion).normalize();
+    const qYaw = new THREE.Quaternion().setFromAxisAngle(camUp, dragYawRad);
+    const qPitch = new THREE.Quaternion().setFromAxisAngle(camRight, dragPitchRad);
+    outQuat.premultiply(qYaw);
+    outQuat.premultiply(qPitch);
+    outQuat.normalize();
+    return outQuat;
+  }
+
+  function computeVisibleSeedsForOrientation(seeds, berryQuat, berryWorldOrigin, refCamera) {
+    const camWorldPos = new THREE.Vector3().setFromMatrixPosition(refCamera.matrixWorld);
+    const centerToCam = camWorldPos.clone().sub(berryWorldOrigin).normalize();
+    const berryUpWorld = new THREE.Vector3(0, 1, 0).applyQuaternion(berryQuat).normalize();
+    const crownDot = berryUpWorld.dot(centerToCam);
+
+    const visible = [];
+    const hidden = [];
+
+    for (let i = 0; i < seeds.length; i++) {
+      const s = seeds[i];
+      if (s.plucked) continue;
+
+      const worldPos = s.localPos.clone().applyQuaternion(berryQuat).add(berryWorldOrigin);
+      const worldNormal = s.localNormal.clone().applyQuaternion(berryQuat).normalize();
+      const toCam = camWorldPos.clone().sub(worldPos).normalize();
+      const facingDot = worldNormal.dot(toCam);
+
+      const blockedByTopCrown = s.underLeafCanopy && crownDot > CROWN_TOP_LOCK_DOT;
+      const isVisible = facingDot >= VISIBLE_DOT_THRESHOLD && !blockedByTopCrown;
+
+      const ndc = worldPos.clone().project(refCamera);
+      const item = {
+        seed: s,
+        worldPos: worldPos,
+        worldNormal: worldNormal,
+        facingDot: facingDot,
+        ndcX: ndc.x,
+        ndcY: ndc.y
+      };
+      if (isVisible) {
+        visible.push(item);
+      } else {
+        hidden.push(item);
+      }
+    }
+
+    return {
+      visible: visible,
+      hidden: hidden,
+      crownDot: crownDot
+    };
+  }
+
+  const raycaster = new THREE.Raycaster();
+
+  function classifyTapTarget(tapNdcX, tapNdcY, snapshot, rotatedQuat, crownDot) {
+    const ndcVec = new THREE.Vector2(tapNdcX, tapNdcY);
+
+    if (snapshot.isLiveScene && gameState.activeBerry) {
+      const prevQ = gameState.activeBerry.rootGroup.quaternion.clone();
+      gameState.activeBerry.rootGroup.quaternion.copy(rotatedQuat);
+      gameState.activeBerry.rootGroup.updateMatrixWorld(true);
+
+      raycaster.setFromCamera(ndcVec, camera);
+      const candidates = [
+        gameState.activeBerry.rootGroup,
+        saucerRackGroup,
+        cakeStandGroup
+      ];
+      const hits = raycaster.intersectObjects(candidates, true);
+      gameState.activeBerry.rootGroup.quaternion.copy(prevQ);
+      gameState.activeBerry.rootGroup.updateMatrixWorld(true);
+
+      if (hits.length > 0) {
+        let obj = hits[0].object;
+        while (obj) {
+          if (obj.userData && obj.userData.hitKind) {
+            const hk = obj.userData.hitKind;
+            if (hk === 'seed' || hk === 'berry') {
+              return { hitTarget: 'berry', hitPoint: hits[0].point.clone(), saucerIndex: -1 };
+            }
+            if (hk === 'calyx') {
+              return { hitTarget: 'calyx', hitPoint: hits[0].point.clone(), saucerIndex: -1 };
+            }
+            if (hk === 'saucer') {
+              return {
+                hitTarget: 'saucer',
+                hitPoint: hits[0].point.clone(),
+                saucerIndex: obj.userData.saucerIndex || 0
+              };
+            }
+            if (hk === 'standBerry' || hk === 'stand') {
+              return { hitTarget: 'stand', hitPoint: hits[0].point.clone(), saucerIndex: -1 };
+            }
+          }
+          obj = obj.parent;
+        }
+      }
+
+      const berryNdc = BERRY_ANCHOR.clone().project(camera);
+      const haloDist = Math.hypot(tapNdcX - berryNdc.x, tapNdcY - berryNdc.y);
+      if (haloDist <= 0.44) {
+        return {
+          hitTarget: crownDot > CROWN_TOP_LOCK_DOT ? 'calyx' : 'berry',
+          hitPoint: BERRY_ANCHOR.clone(),
+          saucerIndex: -1
+        };
+      }
+
+      return { hitTarget: 'table', hitPoint: BERRY_ANCHOR.clone(), saucerIndex: -1 };
+    }
+
+    const berryCenterNdc = BERRY_ANCHOR.clone().project(camera);
+    const saucerCenterNdc = SAUCER_SLOTS[0].clone().add(new THREE.Vector3(0, 0.12, 0)).project(camera);
+    const standCenterNdc = cakeStandGroup.position.clone().add(new THREE.Vector3(0, 0.65, 0)).project(camera);
+
+    if (Math.hypot(tapNdcX - saucerCenterNdc.x, tapNdcY - saucerCenterNdc.y) <= 0.24) {
+      return { hitTarget: 'saucer', hitPoint: SAUCER_SLOTS[0].clone(), saucerIndex: 0 };
+    }
+    if (Math.hypot(tapNdcX - standCenterNdc.x, tapNdcY - standCenterNdc.y) <= 0.28) {
+      return { hitTarget: 'stand', hitPoint: cakeStandGroup.position.clone(), saucerIndex: -1 };
+    }
+    const distBerry = Math.hypot(tapNdcX - berryCenterNdc.x, tapNdcY - berryCenterNdc.y);
+    if (distBerry <= 0.44) {
+      if (crownDot > CROWN_TOP_LOCK_DOT) {
+        return { hitTarget: 'calyx', hitPoint: BERRY_ANCHOR.clone(), saucerIndex: -1 };
+      }
+      return { hitTarget: 'berry', hitPoint: BERRY_ANCHOR.clone(), saucerIndex: -1 };
+    }
+    return { hitTarget: 'table', hitPoint: BERRY_ANCHOR.clone(), saucerIndex: -1 };
+  }
+
+  function evaluateInteractionInput(input, snapshot, options) {
+    const applyLive = !!(options && options.applyToLiveScene);
+    const dragYawRad = Number(input.dragYawRad || 0);
+    const dragPitchRad = Number(input.dragPitchRad || 0);
+    const tapNdcX = Number(input.tapNdcX || 0);
+    const tapNdcY = Number(input.tapNdcY || 0);
+
+    const rotatedQuat = applyDragRotationToQuaternion(
+      snapshot.berryQuaternion,
+      dragYawRad,
+      dragPitchRad,
+      camera
+    );
+
+    const vis = computeVisibleSeedsForOrientation(
+      snapshot.seeds,
+      rotatedQuat,
+      BERRY_ANCHOR,
+      camera
+    );
+
+    const hitInfo = classifyTapTarget(tapNdcX, tapNdcY, snapshot, rotatedQuat, vis.crownDot);
+    const hitTarget = hitInfo.hitTarget;
+    const visibleSeedCount = vis.visible.length;
+    const remainingBefore = snapshot.remainingSeeds;
+
+    // BRANCH 1: Visible seed exposed on front hemisphere -> generous hitbox ALWAYS plucks 1 seed!
+    if ((hitTarget === 'berry' || hitTarget === 'calyx') && visibleSeedCount >= 1 && remainingBefore > 0) {
+      let bestItem = vis.visible[0];
+      let bestDist = Infinity;
+      for (let i = 0; i < vis.visible.length; i++) {
+        const cand = vis.visible[i];
+        const d = Math.hypot(cand.ndcX - tapNdcX, cand.ndcY - tapNdcY);
+        if (d < bestDist) {
+          bestDist = d;
+          bestItem = cand;
+        }
+      }
+
+      const nextRemaining = remainingBefore - 1;
+      const nextTotalPlucked = snapshot.totalPluckedSeeds + 1;
+      const dishCountAfter = Math.floor(nextTotalPlucked / SAUCER_CAPACITY) + 1;
+      const spawnedNewSaucer = dishCountAfter > snapshot.saucerDishCount;
+
+      if (nextRemaining === 0) {
+        const nextCollected = snapshot.collectedBerriesCount + 1;
+        const nextStandTiers = Math.floor(nextCollected / STAND_SLOTS_PER_TIER) + 1;
+        const nextSpec = getBerrySpec(snapshot.berryIndex + 1);
+
+        if (applyLive) {
+          applyLiveSeedPluck(bestItem, rotatedQuat, true);
+        }
+
+        return {
+          stateId: 'STATE_BERRY_POLISHED_COLLECTED',
+          isGoalAchieved: true,
+          autoCorrected: false,
+          conditionExpr: '(hitTarget === "berry" || hitTarget === "calyx") && visibleSeedCount >= 1 && (remainingSeeds - 1) === 0',
+          measured: {
+            hitTarget: hitTarget,
+            visibleSeedCount: visibleSeedCount,
+            pickedSeedId: bestItem.seed.id,
+            pickedFacingDot: Number(bestItem.facingDot.toFixed(3)),
+            crownDot: Number(vis.crownDot.toFixed(3))
+          },
+          structuralChanges: {
+            remainingSeeds: 0,
+            saucerTotalSeeds: nextTotalPlucked,
+            saucerDishCount: dishCountAfter,
+            spawnedNewSaucer: spawnedNewSaucer,
+            berrySkinMode: 'POLISHED_CANDY_GLAZE',
+            collectedBerriesCount: nextCollected,
+            cakeStandTierCount: nextStandTiers,
+            queuedNextBerryStage: nextSpec.stage,
+            queuedNextBerrySeeds: nextSpec.seedCount,
+            slipRippleVisible: false,
+            calyxBoingVisible: false,
+            tweezerStatus: 'CARRY_AND_CROWN_CELEBRATE'
+          },
+          nextExecutableActions: [
+            'DRAG_ROTATE_NEW_STAGE_BERRY',
+            'TAP_PLUCK_NEW_STAGE_SEED',
+            'TAP_SAUCER_CHIME',
+            'TAP_COLLECTED_BERRY_BOUNCE'
+          ]
+        };
+      }
+
+      const remainingHiddenOnly = nextRemaining <= HIDDEN_HINT_THRESHOLD && visibleSeedCount - 1 === 0;
+      if (applyLive) {
+        applyLiveSeedPluck(bestItem, rotatedQuat, false);
+      }
+
+      return {
+        stateId: 'STATE_SEED_PLUCKED_STACKED',
+        isGoalAchieved: true,
+        autoCorrected: false,
+        conditionExpr: '(hitTarget === "berry" || hitTarget === "calyx") && visibleSeedCount >= 1 && (remainingSeeds - 1) > 0',
+        measured: {
+          hitTarget: hitTarget,
+          visibleSeedCount: visibleSeedCount,
+          pickedSeedId: bestItem.seed.id,
+          pickedFacingDot: Number(bestItem.facingDot.toFixed(3))
+        },
+        structuralChanges: {
+          remainingSeeds: nextRemaining,
+          saucerTotalSeeds: nextTotalPlucked,
+          saucerDishCount: dishCountAfter,
+          spawnedNewSaucer: spawnedNewSaucer,
+          berrySkinMode: 'PARTIAL_SHEEN_PATCHED',
+          hiddenHintBeaconActive: remainingHiddenOnly,
+          slipRippleVisible: false,
+          calyxBoingVisible: false,
+          tweezerStatus: 'PINCH_CARRY_TO_SAUCER'
+        },
+        nextExecutableActions: remainingHiddenOnly
+          ? ['DRAG_ROTATE_TO_HIDDEN_BEACON', 'TAP_SAUCER_CHIME']
+          : ['TAP_PLUCK_NEXT_VISIBLE_SEED', 'DRAG_ROTATE_BERRY', 'TAP_SAUCER_CHIME']
+      };
+    }
+
+    // BRANCH 2 (UN-AUTOCORRECTED MISS #1): Bare smooth face tapped without rotating hidden seeds into view
+    if (hitTarget === 'berry' && visibleSeedCount === 0 && remainingBefore > 0) {
+      if (applyLive) {
+        applyLiveBareSlip(hitInfo.hitPoint, rotatedQuat);
+      }
+
+      return {
+        stateId: 'STATE_BARE_SLIP_MISS',
+        isGoalAchieved: false,
+        autoCorrected: false,
+        conditionExpr: 'hitTarget === "berry" && visibleSeedCount === 0 && remainingSeeds > 0',
+        measured: {
+          hitTarget: hitTarget,
+          visibleSeedCount: 0,
+          remainingHiddenSeeds: remainingBefore,
+          crownDot: Number(vis.crownDot.toFixed(3))
+        },
+        structuralChanges: {
+          remainingSeeds: remainingBefore,
+          saucerTotalSeeds: snapshot.totalPluckedSeeds,
+          saucerDishCount: snapshot.saucerDishCount,
+          berrySkinMode: 'BARE_FACE_WOBBLE',
+          slipRippleVisible: true,
+          calyxBoingVisible: false,
+          hiddenHintBeaconActive: true,
+          tweezerStatus: 'SLIP_OPEN_BOUNCE'
+        },
+        nextExecutableActions: [
+          'DRAG_ROTATE_BERRY_TO_EXPOSE_HIDDEN_FACE',
+          'TAP_SAUCER_CHIME'
+        ]
+      };
+    }
+
+    // BRANCH 3 (UN-AUTOCORRECTED MISS #2): Tilted top leafy calyx crown into view and pinched leaves
+    if (hitTarget === 'calyx' && visibleSeedCount === 0 && remainingBefore > 0) {
+      if (applyLive) {
+        applyLiveCalyxLeafBoing(hitInfo.hitPoint, rotatedQuat);
+      }
+
+      return {
+        stateId: 'STATE_CALYX_LEAF_BOING',
+        isGoalAchieved: false,
+        autoCorrected: false,
+        conditionExpr: 'hitTarget === "calyx" && visibleSeedCount === 0 && remainingSeeds > 0',
+        measured: {
+          hitTarget: hitTarget,
+          visibleSeedCount: 0,
+          remainingHiddenSeeds: remainingBefore,
+          crownDot: Number(vis.crownDot.toFixed(3))
+        },
+        structuralChanges: {
+          remainingSeeds: remainingBefore,
+          saucerTotalSeeds: snapshot.totalPluckedSeeds,
+          saucerDishCount: snapshot.saucerDishCount,
+          berrySkinMode: 'CALYX_CROWN_SPRUNG',
+          slipRippleVisible: false,
+          calyxBoingVisible: true,
+          hiddenHintBeaconActive: true,
+          tweezerStatus: 'LEAF_SPRING_REPELLED'
+        },
+        nextExecutableActions: [
+          'DRAG_PITCH_OPPOSITE_TO_EXPOSE_UNDERSIDE',
+          'TAP_SAUCER_CHIME'
+        ]
+      };
+    }
+
+    // BRANCH 4: Saucer seed mountain tap -> shake & chime!
+    if (hitTarget === 'saucer' && snapshot.totalPluckedSeeds > 0) {
+      if (applyLive) {
+        const sIdx = Math.max(0, Math.min(saucers.length - 1, hitInfo.saucerIndex));
+        saucers[sIdx].shakeTimer = 0.55;
+        spawnStarBurst(saucers[sIdx].slotPos.clone().add(new THREE.Vector3(0, 0.35, 0)), 0xffd026, 5);
+        Sound.playSaucerShakeChime();
+      }
+      return {
+        stateId: 'STATE_SAUCER_CHIME_SHAKEN',
+        isGoalAchieved: true,
+        autoCorrected: false,
+        conditionExpr: 'hitTarget === "saucer" && totalPluckedSeeds > 0',
+        measured: { hitTarget: 'saucer', totalPluckedSeeds: snapshot.totalPluckedSeeds },
+        structuralChanges: {
+          saucerShaking: true,
+          saucerTotalSeeds: snapshot.totalPluckedSeeds
+        },
+        nextExecutableActions: ['DRAG_ROTATE_BERRY', 'TAP_PLUCK_VISIBLE_SEED']
+      };
+    }
+
+    // BRANCH 5: Cake stand tap -> collected berries happy jelly bounce!
+    if (hitTarget === 'stand' && snapshot.collectedBerriesCount > 0) {
+      if (applyLive) {
+        collectedBerryEntries.forEach(function (entry, idx) {
+          entry.bounceTimer = 0.50 + (idx % 3) * 0.08;
+        });
+        spawnStarBurst(cakeStandGroup.position.clone().add(new THREE.Vector3(0, 1.0, 0)), 0xf26b8a, 6);
+        Sound.playJellyBounce();
+      }
+      return {
+        stateId: 'STATE_COLLECTION_JELLY_BOUNCE',
+        isGoalAchieved: true,
+        autoCorrected: false,
+        conditionExpr: 'hitTarget === "stand" && collectedBerriesCount > 0',
+        measured: { hitTarget: 'stand', collectedBerriesCount: snapshot.collectedBerriesCount },
+        structuralChanges: {
+          collectionBouncing: true,
+          collectedBerriesCount: snapshot.collectedBerriesCount
+        },
+        nextExecutableActions: ['DRAG_ROTATE_BERRY', 'TAP_PLUCK_VISIBLE_SEED']
+      };
+    }
+
+    return {
+      stateId: 'STATE_TABLE_IDLE_TOUCH',
+      isGoalAchieved: false,
+      autoCorrected: false,
+      conditionExpr: 'hitTarget === "table"',
+      measured: { hitTarget: hitTarget },
+      structuralChanges: { remainingSeeds: remainingBefore },
+      nextExecutableActions: ['DRAG_ROTATE_BERRY', 'TAP_PLUCK_VISIBLE_SEED']
+    };
+  }
+
+  // ===========================================================================
+  // 13. LIVE 3D MUTATIONS & >=2-STEP CROSS-ENTITY PROPAGATION EXECUTION
+  // ===========================================================================
+  function applyLiveSeedPluck(pickedItem, rotatedQuat, isFinalSeed) {
+    const ab = gameState.activeBerry;
+    if (!ab) return;
+
+    ab.rootGroup.quaternion.copy(rotatedQuat);
+    const seedEntry = pickedItem.seed;
+    seedEntry.plucked = true;
+    ab.remainingSeeds = Math.max(0, ab.remainingSeeds - 1);
+    gameState.totalPluckedSeeds += 1;
+
+    if (seedEntry.mesh) {
+      seedEntry.mesh.visible = false;
+    }
+    if (seedEntry.sheenPatch) {
+      seedEntry.sheenPatch.visible = true;
+      seedEntry.sheenPatch.material.opacity = 0.65;
+    }
+
+    const progress = 1.0 - ab.remainingSeeds / Math.max(1, ab.spec.seedCount);
+    ab.bodyMat.roughness = 0.26 - progress * 0.16;
+    ab.bodyMat.clearcoat = 0.48 + progress * 0.45;
+
+    gameState.berryJellyTimer = 0.36;
+    gameState.berryJellyAmp = 0.08;
+    slipFxGroup.visible = false;
+    calyxBoingFxGroup.visible = false;
+    spawnStarBurst(pickedItem.worldPos, ab.spec.seedColor, isFinalSeed ? 12 : 5);
+    Sound.playPluck(progress);
+
+    gameState.tweezerMode = 'PINCH_PLUCK';
+    gameState.tweezerAnimTimer = 0.34;
+    gameState.tweezerTargetWorld.copy(pickedItem.worldPos);
+
+    const activeDishPreview = saucers[saucers.length - 1];
+    const targetPreview = activeDishPreview
+      ? activeDishPreview.slotPos.clone().add(new THREE.Vector3(0, 0.24, 0))
+      : SAUCER_SLOTS[0].clone();
+
+    const flyMesh = new THREE.Mesh(
+      sharedSeedGeo,
+      new THREE.MeshPhysicalMaterial({
+        color: ab.spec.seedColor,
+        roughness: 0.14,
+        metalness: ab.spec.goldMetallicSeeds ? 0.75 : 0.08,
+        clearcoat: 1.0
+      })
+    );
+    flyMesh.scale.setScalar(ab.spec.seedScale * 1.15);
+    flyMesh.position.copy(pickedItem.worldPos);
+    flyMesh.castShadow = true;
+    scene.add(flyMesh);
+
+    flyingSeeds.push({
+      mesh: flyMesh,
+      startPos: pickedItem.worldPos.clone(),
+      endPos: targetPreview,
+      seedColor: ab.spec.seedColor,
+      goldMetallic: !!ab.spec.goldMetallicSeeds,
+      t: 0,
+      duration: 0.30
+    });
+
+    gameState.camParallaxOffset.x += (pickedItem.worldPos.x - BERRY_ANCHOR.x) * 0.18;
+    gameState.camParallaxOffset.y += 0.08;
+
+    if (isFinalSeed) {
+      gameState.phase = 'CELEBRATING_COMPLETE';
+      gameState.celebrateTimer = 0.0;
+      ab.bodyMat.roughness = 0.04;
+      ab.bodyMat.clearcoat = 1.0;
+      ab.bodyMat.clearcoatRoughness = 0.02;
+      hiddenBeaconGroup.visible = false;
+      Sound.playBerryCompleteFanfare();
+    }
+  }
+
+  function applyLiveBareSlip(hitWorldPos, rotatedQuat) {
+    const ab = gameState.activeBerry;
+    if (!ab) return;
+    ab.rootGroup.quaternion.copy(rotatedQuat);
+
+    gameState.tweezerMode = 'SLIP_BOUNCE';
+    gameState.tweezerAnimTimer = 0.40;
+    gameState.tweezerTargetWorld.copy(hitWorldPos);
+
+    gameState.berryJellyTimer = 0.42;
+    gameState.berryJellyAmp = 0.11;
+
+    calyxBoingFxGroup.visible = false;
+    slipFxGroup.position.copy(hitWorldPos).add(new THREE.Vector3(0, 0.05, 0.14));
+    slipFxGroup.lookAt(camera.position);
+    slipFxGroup.visible = true;
+    gameState.slipFxTimer = 0.52;
+
+    Sound.playBareSlip();
+  }
+
+  function applyLiveCalyxLeafBoing(hitWorldPos, rotatedQuat) {
+    const ab = gameState.activeBerry;
+    if (!ab) return;
+    ab.rootGroup.quaternion.copy(rotatedQuat);
+
+    gameState.tweezerMode = 'LEAF_REPELLED';
+    gameState.tweezerAnimTimer = 0.42;
+    gameState.tweezerTargetWorld.copy(hitWorldPos);
+
+    gameState.calyxBoingTimer = 0.55;
+    gameState.berryJellyTimer = 0.38;
+    gameState.berryJellyAmp = 0.09;
+
+    slipFxGroup.visible = false;
+    calyxBoingFxGroup.position.copy(hitWorldPos).add(new THREE.Vector3(0, 0.08, 0.10));
+    calyxBoingFxGroup.visible = true;
+    spawnStarBurst(hitWorldPos, 0x40c057, 5);
+
+    Sound.playLeafBoing();
+  }
+
+  function completeBerryCollectionAndAdvance() {
+    const ab = gameState.activeBerry;
+    if (!ab) return;
+
+    const slotGlobalIdx = gameState.collectedBerriesCount;
+    const tierIdx = Math.floor(slotGlobalIdx / STAND_SLOTS_PER_TIER);
+    const slotInTier = slotGlobalIdx % STAND_SLOTS_PER_TIER;
+    const tierObj = ensureCakeStandTier(tierIdx);
+
+    const miniBerry = createPolishedDisplayBerry(ab.spec);
+    const slotPos = tierObj.slotPositions[slotInTier];
+    const holder = new THREE.Group();
+    holder.position.copy(slotPos);
+    holder.rotation.y = (slotGlobalIdx * 0.85) % (Math.PI * 2);
+    holder.add(miniBerry);
+    tierObj.group.add(holder);
+
+    collectedBerryEntries.push({
+      mesh: holder,
+      baseY: slotPos.y,
+      tierIndex: tierIdx,
+      bounceTimer: 0.55
+    });
+    gameState.collectedBerriesCount += 1;
+
+    const worldStandPos = tierObj.group.localToWorld(slotPos.clone());
+    spawnStarBurst(worldStandPos, ab.spec.skinColor, 8);
+    Sound.playJellyBounce();
+
+    spawnActiveStrawberry(gameState.berryIndex + 1, false);
+  }
+
+  // ===========================================================================
+  // 14. UNIFIED TAP & DRAG INPUT HANDLER
+  // ===========================================================================
+  const pointerState = {
+    active: false,
+    pointerId: null,
+    mode: 'none',
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    totalMovePx: 0,
+    downTimeMs: 0,
+    spinVelYaw: 0,
+    spinVelPitch: 0
+  };
+
+  function clientToNdc(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      y: -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
+    };
+  }
+
+  function buildLiveSnapshot() {
+    const ab = gameState.activeBerry;
+    return {
+      isLiveScene: true,
+      berryIndex: gameState.berryIndex,
+      stage: gameState.stage,
+      berryQuaternion: ab ? ab.rootGroup.quaternion.clone() : new THREE.Quaternion(),
+      seeds: ab ? ab.seeds : [],
+      remainingSeeds: ab ? ab.remainingSeeds : 0,
+      totalPluckedSeeds: gameState.totalPluckedSeeds,
+      saucerDishCount: saucers.length,
+      collectedBerriesCount: gameState.collectedBerriesCount
+    };
+  }
+
+  canvas.addEventListener('pointerdown', function (e) {
+    if (pointerState.active) return;
+    Sound.unlock();
+    gameState.userHasInteracted = true;
+
+    pointerState.active = true;
+    pointerState.pointerId = e.pointerId;
+    pointerState.startX = e.clientX;
+    pointerState.startY = e.clientY;
+    pointerState.lastX = e.clientX;
+    pointerState.lastY = e.clientY;
+    pointerState.totalMovePx = 0;
+    pointerState.downTimeMs = performance.now();
+    pointerState.spinVelYaw = 0;
+    pointerState.spinVelPitch = 0;
+
+    const ndc = clientToNdc(e.clientX, e.clientY);
+    const berryNdc = BERRY_ANCHOR.clone().project(camera);
+    const distToBerry = Math.hypot(ndc.x - berryNdc.x, ndc.y - berryNdc.y);
+    pointerState.mode = distToBerry <= 0.56 ? 'berrySpin' : 'cameraOrbit';
+
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch (_) {}
+  });
+
+  canvas.addEventListener('pointermove', function (e) {
+    if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+
+    const dx = e.clientX - pointerState.lastX;
+    const dy = e.clientY - pointerState.lastY;
+    pointerState.lastX = e.clientX;
+    pointerState.lastY = e.clientY;
+    pointerState.totalMovePx += Math.hypot(dx, dy);
+
+    if (pointerState.totalMovePx < 5) return;
+
+    const minDim = Math.max(320, Math.min(window.innerWidth, window.innerHeight));
+
+    if (pointerState.mode === 'berrySpin' && gameState.activeBerry && gameState.phase === 'PLAYING') {
+      const yawDelta = (dx / minDim) * 4.4;
+      const pitchDelta = (dy / minDim) * 4.4;
+      const ab = gameState.activeBerry;
+
+      ab.rootGroup.quaternion.copy(
+        applyDragRotationToQuaternion(ab.rootGroup.quaternion, yawDelta, pitchDelta, camera)
+      );
+
+      coasterGroup.rotation.y += yawDelta * 0.65;
+      gameState.camParallaxOffset.x = Math.max(-0.55, Math.min(0.55, gameState.camParallaxOffset.x - yawDelta * 0.22));
+      gameState.camParallaxOffset.y = Math.max(-0.35, Math.min(0.35, gameState.camParallaxOffset.y + pitchDelta * 0.16));
+
+      pointerState.spinVelYaw = yawDelta * 14.0;
+      pointerState.spinVelPitch = pitchDelta * 14.0;
+      Sound.playSpinTick(Math.hypot(yawDelta, pitchDelta) * 20);
+    } else {
+      gameState.camOrbitAzimuth = Math.max(
+        -0.68,
+        Math.min(0.68, gameState.camOrbitAzimuth - (dx / minDim) * 2.1)
+      );
+      gameState.camOrbitElevation = Math.max(
+        0.26,
+        Math.min(0.88, gameState.camOrbitElevation + (dy / minDim) * 1.6)
+      );
+    }
+  });
+
+  function handlePointerRelease(e) {
+    if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+    pointerState.active = false;
+    try {
+      canvas.releasePointerCapture(e.pointerId);
+    } catch (_) {}
+
+    const elapsedMs = performance.now() - pointerState.downTimeMs;
+    const isTap = pointerState.totalMovePx < 16 && elapsedMs < 480;
+
+    if (isTap && gameState.phase === 'PLAYING') {
+      pointerState.spinVelYaw = 0;
+      pointerState.spinVelPitch = 0;
+      const ndc = clientToNdc(e.clientX, e.clientY);
+      const outcome = evaluateInteractionInput(
+        {
+          dragYawRad: 0,
+          dragPitchRad: 0,
+          tapNdcX: ndc.x,
+          tapNdcY: ndc.y
+        },
+        buildLiveSnapshot(),
+        { applyToLiveScene: true }
+      );
+      gameState.lastReachedStateId = outcome.stateId;
+    }
+  }
+
+  canvas.addEventListener('pointerup', handlePointerRelease);
+  canvas.addEventListener('pointercancel', function (e) {
+    if (pointerState.active && e.pointerId === pointerState.pointerId) {
+      pointerState.active = false;
+    }
+  });
+
+  // ===========================================================================
+  // 15. ANIMATION LOOP (60FPS CONTINUOUS AMBIENT & INTERACTIVE 3D MOTION)
+  // ===========================================================================
+  let lastFrameTime = performance.now();
+
+  function animate(nowMs) {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameTime) / 1000));
+    lastFrameTime = nowMs;
+    const tSec = nowMs * 0.001;
+
+    for (let i = 0; i < ambientLeaves.length; i++) {
+      ambientLeaves[i].rotation.z = Math.sin(tSec * 1.4 + i * 1.1) * 0.055;
+    }
+
+    const ab = gameState.activeBerry;
+    if (ab) {
+      if (ab.rootGroup.userData.spawnPop < 1.0) {
+        ab.rootGroup.userData.spawnPop = Math.min(1.0, ab.rootGroup.userData.spawnPop + dt * 4.2);
+        const s = ab.rootGroup.userData.spawnPop;
+        const overshoot = s < 1.0 ? Math.sin(s * Math.PI) * 0.14 : 0.0;
+        ab.rootGroup.scale.setScalar(s + overshoot);
+      }
+
+      if (gameState.phase === 'PLAYING') {
+        const hoverY = BERRY_ANCHOR.y + Math.sin(tSec * 2.2) * 0.045;
+        activeBerryAnchorGroup.position.set(BERRY_ANCHOR.x, hoverY, BERRY_ANCHOR.z);
+
+        if (!gameState.userHasInteracted) {
+          gameState.introTime += dt;
+          const rockYaw = Math.cos(gameState.introTime * 1.7) * 0.009;
+          ab.rootGroup.quaternion.copy(
+            applyDragRotationToQuaternion(ab.rootGroup.quaternion, rockYaw, 0, camera)
+          );
+        } else if (!pointerState.active) {
+          if (Math.abs(pointerState.spinVelYaw) > 0.002 || Math.abs(pointerState.spinVelPitch) > 0.002) {
+            ab.rootGroup.quaternion.copy(
+              applyDragRotationToQuaternion(
+                ab.rootGroup.quaternion,
+                pointerState.spinVelYaw * dt,
+                pointerState.spinVelPitch * dt,
+                camera
+              )
+            );
+            coasterGroup.rotation.y += pointerState.spinVelYaw * dt * 0.5;
+            const damp = Math.pow(0.06, dt);
+            pointerState.spinVelYaw *= damp;
+            pointerState.spinVelPitch *= damp;
+          }
+        }
+
+        if (gameState.berryJellyTimer > 0) {
+          gameState.berryJellyTimer = Math.max(0, gameState.berryJellyTimer - dt);
+          const w = Math.sin(gameState.berryJellyTimer * 36.0) * gameState.berryJellyAmp * (gameState.berryJellyTimer / 0.40);
+          const baseS = ab.rootGroup.userData.spawnPop >= 1 ? 1.0 : ab.rootGroup.userData.spawnPop;
+          ab.rootGroup.scale.set(baseS * (1.0 + w), baseS * (1.0 - w * 0.8), baseS * (1.0 + w));
+        } else if (ab.rootGroup.userData.spawnPop >= 1.0) {
+          ab.rootGroup.scale.setScalar(1.0);
+        }
+
+        if (gameState.calyxBoingTimer > 0) {
+          gameState.calyxBoingTimer = Math.max(0, gameState.calyxBoingTimer - dt);
+          const p = gameState.calyxBoingTimer / 0.55;
+          const flap = Math.sin((1.0 - p) * Math.PI * 5.0) * 0.42 * p;
+          const leaves = ab.crownGroup.userData.leaves || [];
+          for (let i = 0; i < leaves.length; i++) {
+            leaves[i].pivot.rotation.x = flap;
+          }
+          calyxBoingFxGroup.scale.setScalar(1.0 + (1.0 - p) * 0.85);
+          leafBoingRing.material.opacity = p * 0.9;
+          if (gameState.calyxBoingTimer <= 0) {
+            calyxBoingFxGroup.visible = false;
+          }
+        } else {
+          const leaves = ab.crownGroup.userData.leaves || [];
+          for (let i = 0; i < leaves.length; i++) {
+            leaves[i].pivot.rotation.x = Math.sin(tSec * 2.4 + i) * 0.025;
+          }
+        }
+
+        const vis = computeVisibleSeedsForOrientation(
+          ab.seeds,
+          ab.rootGroup.quaternion,
+          activeBerryAnchorGroup.position,
+          camera
+        );
+
+        for (let i = 0; i < vis.visible.length; i++) {
+          const item = vis.visible[i];
+          const pulse = 1.0 + Math.sin(tSec * 5.2 + item.seed.id) * 0.09;
+          item.seed.mesh.scale.setScalar(ab.spec.seedScale * pulse);
+        }
+        for (let i = 0; i < vis.hidden.length; i++) {
+          vis.hidden[i].seed.mesh.scale.setScalar(ab.spec.seedScale);
+        }
+
+        const showHiddenPeek = ab.remainingSeeds > 0 &&
+          ab.remainingSeeds <= HIDDEN_HINT_THRESHOLD &&
+          vis.visible.length === 0 &&
+          vis.hidden.length > 0;
+
+        hiddenBeaconGroup.visible = showHiddenPeek;
+        if (showHiddenPeek) {
+          const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+          const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+          const rimR = ab.spec.radius * 1.18;
+
+          for (let i = 0; i < beaconMarkers.length; i++) {
+            const marker = beaconMarkers[i];
+            if (i < vis.hidden.length) {
+              marker.group.visible = true;
+              const offset = vis.hidden[i].worldPos.clone().sub(activeBerryAnchorGroup.position);
+              let rx = offset.dot(camRight);
+              let ry = offset.dot(camUp);
+              const len = Math.hypot(rx, ry);
+              if (len < 0.05) {
+                rx = 1.0;
+                ry = 0.2;
+              } else {
+                rx /= len;
+                ry /= len;
+              }
+              const peekHop = rimR + Math.abs(Math.sin(tSec * 6.5 + i * 1.3)) * 0.20;
+              marker.group.position.copy(activeBerryAnchorGroup.position)
+                .addScaledVector(camRight, rx * peekHop)
+                .addScaledVector(camUp, ry * peekHop);
+              marker.group.lookAt(camera.position);
+              marker.star.rotation.z = tSec * 3.5;
+              const sPulse = 0.85 + Math.sin(tSec * 8.0 + i) * 0.24;
+              marker.ring.scale.setScalar(sPulse);
+            } else {
+              marker.group.visible = false;
+            }
+          }
+
+          gameState.idleHintSoundTimer += dt;
+          if (gameState.idleHintSoundTimer > 2.2) {
+            gameState.idleHintSoundTimer = 0;
+            Sound.playHintTwinkle();
+          }
+        } else {
+          gameState.idleHintSoundTimer = 0;
+        }
+      } else if (gameState.phase === 'CELEBRATING_COMPLETE') {
+        gameState.celebrateTimer += dt;
+        const p = Math.min(1.0, gameState.celebrateTimer / 1.15);
+
+        if (p < 0.62) {
+          const sub = p / 0.62;
+          activeBerryAnchorGroup.position.set(
+            BERRY_ANCHOR.x,
+            BERRY_ANCHOR.y + Math.sin(sub * Math.PI) * 0.72,
+            BERRY_ANCHOR.z
+          );
+          ab.rootGroup.rotation.y += dt * 9.5;
+          const crownBounce = 1.0 + Math.sin(sub * Math.PI * 2) * 0.16;
+          ab.crownGroup.scale.setScalar(crownBounce);
+          const jelly = 1.0 + Math.sin(sub * Math.PI * 4) * 0.08;
+          ab.rootGroup.scale.set(jelly, 2.0 - jelly, jelly);
+        } else {
+          const sub = (p - 0.62) / 0.38;
+          const tierIdx = Math.floor(gameState.collectedBerriesCount / STAND_SLOTS_PER_TIER);
+          const slotInTier = gameState.collectedBerriesCount % STAND_SLOTS_PER_TIER;
+          const tierObj = ensureCakeStandTier(tierIdx);
+          const standTargetWorld = tierObj.group.localToWorld(tierObj.slotPositions[slotInTier].clone());
+
+          activeBerryAnchorGroup.position.lerpVectors(BERRY_ANCHOR, standTargetWorld, sub);
+          activeBerryAnchorGroup.position.y += Math.sin(sub * Math.PI) * 1.15;
+          const shrink = 1.0 - sub * 0.68;
+          ab.rootGroup.scale.setScalar(Math.max(0.28, shrink));
+          ab.rootGroup.rotation.y += dt * 6.0;
+        }
+
+        if (gameState.celebrateTimer >= 1.15) {
+          activeBerryAnchorGroup.position.copy(BERRY_ANCHOR);
+          completeBerryCollectionAndAdvance();
+        }
+      }
+    }
+
+    if (gameState.slipFxTimer > 0) {
+      gameState.slipFxTimer = Math.max(0, gameState.slipFxTimer - dt);
+      const p = 1.0 - gameState.slipFxTimer / 0.52;
+      slipRingMesh.scale.setScalar(0.7 + p * 1.55);
+      slipRingMat.opacity = (1.0 - p) * 0.85;
+      sweatDropMesh.position.y = 0.24 - p * 0.22;
+      sweatDropMesh.material.opacity = (1.0 - p) * 0.92;
+      if (gameState.slipFxTimer <= 0) {
+        slipFxGroup.visible = false;
+      }
+    }
+
+    if (gameState.tweezerAnimTimer > 0) {
+      gameState.tweezerAnimTimer = Math.max(0, gameState.tweezerAnimTimer - dt);
+      const p = 1.0 - gameState.tweezerAnimTimer / 0.38;
+
+      if (gameState.tweezerMode === 'PINCH_PLUCK') {
+        if (p < 0.35) {
+          const k = p / 0.35;
+          tweezerGroup.position.lerpVectors(TWEEZER_HOME_POS, gameState.tweezerTargetWorld, k);
+          setTweezerPinch(k);
+        } else if (p < 0.72) {
+          const k = (p - 0.35) / 0.37;
+          const activeDish = saucers[Math.max(0, saucers.length - 1)];
+          const dropAbove = activeDish.slotPos.clone().add(new THREE.Vector3(0, 0.95, 0));
+          tweezerGroup.position.lerpVectors(gameState.tweezerTargetWorld, dropAbove, k);
+          tweezerGroup.position.y += Math.sin(k * Math.PI) * 0.35;
+          setTweezerPinch(1.0 - k * 0.7);
+        } else {
+          const k = (p - 0.72) / 0.28;
+          tweezerGroup.position.lerp(TWEEZER_HOME_POS, k);
+          setTweezerPinch(0.18);
+        }
+      } else if (gameState.tweezerMode === 'SLIP_BOUNCE' || gameState.tweezerMode === 'LEAF_REPELLED') {
+        if (p < 0.30) {
+          tweezerGroup.position.lerpVectors(TWEEZER_HOME_POS, gameState.tweezerTargetWorld, p / 0.30);
+          setTweezerPinch(0.7);
+        } else {
+          const k = (p - 0.30) / 0.70;
+          const recoil = gameState.tweezerTargetWorld.clone().add(new THREE.Vector3(0.45, 0.65, 0.35));
+          tweezerGroup.position.lerpVectors(recoil, TWEEZER_HOME_POS, k);
+          setTweezerPinch(-0.55 * (1.0 - k));
+        }
+      }
+    } else {
+      if (!gameState.userHasInteracted && ab && ab.seeds.length > 0) {
+        const greetPos = BERRY_ANCHOR.clone().add(new THREE.Vector3(0.82, 0.56, 0.68));
+        greetPos.y += Math.sin(tSec * 3.8) * 0.07;
+        tweezerGroup.position.lerp(greetPos, Math.min(1, dt * 6));
+        const paku = 0.25 + Math.max(0, Math.sin(tSec * 7.5)) * 0.65;
+        setTweezerPinch(paku);
+      } else {
+        const idleHome = TWEEZER_HOME_POS.clone();
+        idleHome.y += Math.sin(tSec * 2.5) * 0.05;
+        tweezerGroup.position.lerp(idleHome, Math.min(1, dt * 7));
+        setTweezerPinch(0.18);
+      }
+    }
+
+    for (let i = flyingSeeds.length - 1; i >= 0; i--) {
+      const fs = flyingSeeds[i];
+      fs.t += dt / fs.duration;
+      if (fs.t >= 1.0) {
+        scene.remove(fs.mesh);
+        const stacked = addSeedToSaucerPile(fs.seedColor, fs.goldMetallic);
+        Sound.playSaucerClink(stacked.dishSeedCount);
+        flyingSeeds.splice(i, 1);
+      } else {
+        fs.mesh.position.lerpVectors(fs.startPos, fs.endPos, fs.t);
+        fs.mesh.position.y += Math.sin(fs.t * Math.PI) * 0.95;
+        fs.mesh.rotation.x += dt * 11.0;
+        fs.mesh.rotation.z += dt * 8.0;
+      }
+    }
+
+    for (let i = 0; i < saucers.length; i++) {
+      const dish = saucers[i];
+      if (dish.popScale < 1.0) {
+        dish.popScale = Math.min(1.0, dish.popScale + dt * 3.8);
+        dish.group.scale.setScalar(dish.popScale);
+      }
+      if (dish.shakeTimer > 0) {
+        dish.shakeTimer = Math.max(0, dish.shakeTimer - dt);
+        const p = dish.shakeTimer / 0.55;
+        dish.group.rotation.z = Math.sin(tSec * 42.0) * 0.09 * p;
+        dish.group.rotation.x = Math.cos(tSec * 36.0) * 0.06 * p;
+        for (let k = 0; k < dish.seedMeshes.length; k++) {
+          const sm = dish.seedMeshes[k];
+          sm.position.y = sm.userData.baseY + Math.abs(Math.sin(tSec * 32.0 + k * 0.7)) * 0.075 * p;
+        }
+      } else {
+        dish.group.rotation.set(0, 0, 0);
+      }
+    }
+
+    for (let i = 0; i < standTiers.length; i++) {
+      const tier = standTiers[i];
+      if (tier.group.userData.popAnim < 1.0) {
+        tier.group.userData.popAnim = Math.min(1.0, tier.group.userData.popAnim + dt * 3.2);
+        tier.group.scale.setScalar(tier.group.userData.popAnim);
+      }
+    }
+    for (let i = 0; i < collectedBerryEntries.length; i++) {
+      const cb = collectedBerryEntries[i];
+      if (cb.bounceTimer > 0) {
+        cb.bounceTimer = Math.max(0, cb.bounceTimer - dt);
+        const p = cb.bounceTimer / 0.55;
+        const hop = Math.abs(Math.sin((1.0 - p) * Math.PI * 3.0)) * 0.16 * p;
+        cb.mesh.position.y = cb.baseY + hop;
+        const sq = 1.0 + Math.sin((1.0 - p) * Math.PI * 6.0) * 0.12 * p;
+        cb.mesh.scale.set(sq, 2.0 - sq, sq);
+      } else {
+        cb.mesh.position.y = cb.baseY;
+        cb.mesh.scale.set(1, 1, 1);
+      }
+    }
+
+    for (let i = starParticles.length - 1; i >= 0; i--) {
+      const sp = starParticles[i];
+      sp.life += dt;
+      if (sp.life >= sp.maxLife) {
+        scene.remove(sp.mesh);
+        starParticles.splice(i, 1);
+      } else {
+        const p = sp.life / sp.maxLife;
+        sp.mesh.position.addScaledVector(sp.vel, dt);
+        sp.vel.y -= 3.2 * dt;
+        sp.mesh.rotation.x += dt * 7.0;
+        sp.mesh.rotation.y += dt * 9.0;
+        sp.mesh.scale.setScalar(Math.max(0.01, 1.0 - p));
+        sp.mesh.material.opacity = 1.0 - p;
+      }
+    }
+
+    updatePerspectiveCamera(dt);
+    renderer.render(scene, camera);
+  }
+
+  function handleResize() {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  }
+  window.addEventListener('resize', handleResize);
+
+  // ===========================================================================
+  // 16. DETERMINISTIC INTERACTIVE STATE BRANCHING VERIFICATION HARNESS
+  // ===========================================================================
+  /*
+   * Verification Mapping of 3 Concrete Input Values -> Firing Conditions -> Reached State IDs -> Structural Changes
+   * Reference Snapshot: Stage 2 Large Strawberry (berryIndex = 2, 20 total seeds), 19 front/side seeds plucked,
+   * remainingSeeds = 1 (final seed #19 hidden on back-bottom face localNormal = (0, -0.447, -0.894)),
+   * totalPluckedSeeds = 43, saucerDishCount = 1, collectedBerriesCount = 2, identity orientation.
+   *
+   * 1) Input 1 (No rotation, front bare skin tap):
+   *    { dragYawRad: 0.0, dragPitchRad: 0.0, tapNdcX: 0.0, tapNdcY: 0.0 }
+   *    -> Condition: hitTarget === "berry" && visibleSeedCount === 0 && remainingSeeds > 0
+   *    -> State ID: STATE_BARE_SLIP_MISS (Un-autocorrected failure/slip state: 0 seeds plucked, 3D slip ripple & hidden hint beacon active)
+   *
+   * 2) Input 2 (Downward pitch drag tilting top calyx leaves into camera view + center tap):
+   *    { dragYawRad: 0.0, dragPitchRad: 1.18, tapNdcX: 0.0, tapNdcY: 0.04 }
+   *    -> Condition: hitTarget === "calyx" && visibleSeedCount === 0 && remainingSeeds > 0
+   *    -> State ID: STATE_CALYX_LEAF_BOING (Un-autocorrected leaf-crown spring repulsion state: 7 calyx leaves spring back, 0 seeds plucked)
+   *
+   * 3) Input 3 (Exploration yaw + upward pitch drag exposing back-bottom face + center tap):
+   *    { dragYawRad: 3.12, dragPitchRad: -0.38, tapNdcX: 0.0, tapNdcY: -0.02 }
+   *    -> Condition: (hitTarget === "berry" || hitTarget === "calyx") && visibleSeedCount >= 1 && (remainingSeeds - 1) === 0
+   *    -> State ID: STATE_BERRY_POLISHED_COLLECTED (Goal-achieved completion state: final seed stacked on saucer [43->44],
+   *       berry glazed candy-smooth & added to Cake Stand [2->3], next Stage 2 berry [20 seeds] queued)
+   */
+  window.__verifyInteractiveStates = function () {
+    const refSpec = getBerrySpec(2);
+    const mockSeeds = [];
+    for (let i = 0; i < 19; i++) {
+      mockSeeds.push({
+        id: i,
+        localPos: new THREE.Vector3(0, 0, 1.0),
+        localNormal: new THREE.Vector3(0, 0, 1.0),
+        underLeafCanopy: false,
+        plucked: true
+      });
+    }
+    const backNormal = new THREE.Vector3(0.0, -0.4472136, -0.8944272).normalize();
+    mockSeeds.push({
+      id: 19,
+      localPos: backNormal.clone().multiplyScalar(0.96),
+      localNormal: backNormal,
+      underLeafCanopy: false,
+      plucked: false
+    });
+
+    function makeRefSnapshot() {
+      return {
+        isLiveScene: false,
+        berryIndex: 2,
+        stage: refSpec.stage,
+        berryQuaternion: new THREE.Quaternion(0, 0, 0, 1),
+        seeds: mockSeeds.map(function (s) { return Object.assign({}, s); }),
+        remainingSeeds: 1,
+        totalPluckedSeeds: 43,
+        saucerDishCount: 1,
+        collectedBerriesCount: 2
+      };
+    }
+
+    const input1 = { dragYawRad: 0.0, dragPitchRad: 0.0, tapNdcX: 0.0, tapNdcY: 0.0 };
+    const input2 = { dragYawRad: 0.0, dragPitchRad: 1.18, tapNdcX: 0.0, tapNdcY: 0.04 };
+    const input3 = { dragYawRad: 3.12, dragPitchRad: -0.38, tapNdcX: 0.0, tapNdcY: -0.02 };
+
+    const res1 = evaluateInteractionInput(input1, makeRefSnapshot(), { applyToLiveScene: false });
+    const res2 = evaluateInteractionInput(input2, makeRefSnapshot(), { applyToLiveScene: false });
+    const res3 = evaluateInteractionInput(input3, makeRefSnapshot(), { applyToLiveScene: false });
+
+    const distinctIds = new Set([res1.stateId, res2.stateId, res3.stateId]);
+    const passed = (
+      distinctIds.size === 3 &&
+      res1.stateId === 'STATE_BARE_SLIP_MISS' &&
+      res1.isGoalAchieved === false &&
+      res1.structuralChanges.remainingSeeds === 1 &&
+      res2.stateId === 'STATE_CALYX_LEAF_BOING' &&
+      res2.isGoalAchieved === false &&
+      res2.structuralChanges.calyxBoingVisible === true &&
+      res3.stateId === 'STATE_BERRY_POLISHED_COLLECTED' &&
+      res3.isGoalAchieved === true &&
+      res3.structuralChanges.remainingSeeds === 0 &&
+      res3.structuralChanges.collectedBerriesCount === 3 &&
+      res3.structuralChanges.saucerTotalSeeds === 44
+    );
+
+    return {
+      allPassed: passed,
+      cases: [
+        { input: input1, result: res1 },
+        { input: input2, result: res2 },
+        { input: input3, result: res3 }
+      ]
+    };
+  };
+
+  window.__gameDebug = {
+    getState: function () {
+      return {
+        stage: gameState.stage,
+        berryIndex: gameState.berryIndex,
+        remainingSeeds: gameState.activeBerry ? gameState.activeBerry.remainingSeeds : 0,
+        totalPluckedSeeds: gameState.totalPluckedSeeds,
+        saucerCount: saucers.length,
+        collectedBerriesCount: gameState.collectedBerriesCount,
+        standTierCount: standTiers.length,
+        lastReachedStateId: gameState.lastReachedStateId
+      };
+    }
+  };
+
+  window.addEventListener('load', function () {
+    handleResize();
+    requestAnimationFrame(animate);
+  });
+})();
+</script>
+</body>
+</html>
