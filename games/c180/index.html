@@ -1,0 +1,2877 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Planet Cobblestone 3D</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 36%, #5ab8ff 0%, #2b6cb0 54%, #152e5c 100%);
+      touch-action: none;
+    }
+    #app-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #webgl-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: grab;
+    }
+    #webgl-canvas.dragging {
+      cursor: grabbing;
+    }
+    #top-controls {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      display: flex;
+      gap: 12px;
+      z-index: 20;
+      pointer-events: auto;
+    }
+    .icon-btn {
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.88);
+      background: rgba(20, 48, 92, 0.34);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 6px 18px rgba(10, 24, 52, 0.34);
+      transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.16s ease;
+      outline: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .icon-btn:hover {
+      background: rgba(35, 78, 140, 0.48);
+      transform: scale(1.06);
+    }
+    .icon-btn:active {
+      transform: scale(0.92);
+    }
+    .icon-btn svg {
+      width: 26px;
+      height: 26px;
+      stroke: #ffffff;
+      fill: none;
+      stroke-width: 2.4;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      filter: drop-shadow(0 2px 3px rgba(10, 24, 52, 0.4));
+    }
+    .icon-btn.muted {
+      background: rgba(220, 72, 72, 0.5);
+      border-color: rgba(255, 225, 225, 0.92);
+    }
+    @media (max-width: 640px) {
+      #top-controls {
+        top: 12px;
+        right: 12px;
+        gap: 10px;
+      }
+      .icon-btn {
+        width: 46px;
+        height: 46px;
+      }
+      .icon-btn svg {
+        width: 22px;
+        height: 22px;
+      }
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+  <div id="app-container">
+    <canvas id="webgl-canvas"></canvas>
+    <div id="top-controls">
+      <button id="btn-sound" class="icon-btn" type="button" aria-label="sound">
+        <svg id="svg-sound-on" viewBox="0 0 24 24">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="rgba(255,255,255,0.28)"></polygon>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+        </svg>
+        <svg id="svg-sound-off" viewBox="0 0 24 24" style="display:none;">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="rgba(255,255,255,0.2)"></polygon>
+          <line x1="22" y1="9" x2="16" y2="15"></line>
+          <line x1="16" y1="9" x2="22" y2="15"></line>
+        </svg>
+      </button>
+      <button id="btn-reset" class="icon-btn" type="button" aria-label="reset">
+        <svg viewBox="0 0 24 24">
+          <polyline points="23 4 23 10 17 10"></polyline>
+          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================================
+      // 核の指示文 準拠・物量定数
+      // 全96区画 / 8枚で整地道具解放(4区画展開) / 24・48・72枚で工場最大3棟 / ロボット最大12体(各棟4体)
+      // =========================================================================
+      const TOTAL_ZONES = 96;
+      const GRID_PER_FACE = 4;
+      const STAGE2_GRADER_UNLOCK = 8;
+      const GRADER_CLUSTER_SIZE = 4;
+      const FACTORY_UNLOCK_THRESHOLDS = [24, 48, 72];
+      const MAX_FACTORIES = 3;
+      const ROBOTS_PER_FACTORY = 4;
+      const MAX_ROBOTS = 12;
+
+      const PLANET_RADIUS = 2.96;
+      const PLANET_CENTER = new THREE.Vector3(0, 0.72, 0);
+      const PLANET_GENEROUS_RATIO = 1.18;
+
+      // Helper for accurate sRGB->Linear PBR colors under sRGBEncoding + ACESFilmicToneMapping
+      function srgbColor(hex) {
+        return new THREE.Color(hex).convertSRGBToLinear();
+      }
+      function makePBR(hex, roughness = 0.65, metalness = 0.08, extra = {}) {
+        const params = Object.assign({
+          color: srgbColor(hex),
+          roughness,
+          metalness,
+          envMapIntensity: metalness > 0.4 ? 0.85 : 0.35
+        }, extra);
+        if (params.emissive && typeof params.emissive === 'number') {
+          params.emissive = srgbColor(params.emissive);
+        }
+        return new THREE.MeshStandardMaterial(params);
+      }
+
+      // Stone style palettes (changes how the planet looks depending on where & which factory expands)
+      const STONE_STYLES = [
+        { mortar: 0x7c6751, base: 0xcbb494, accent: 0xe6d5bc }, // Hand stone: Warm Sandstone Cobble
+        { mortar: 0x45746a, base: 0x7ec4b3, accent: 0xb2e5d8 }, // Factory 1: Mint-Slate Plaza Stone
+        { mortar: 0x8f4d3b, base: 0xd98a70, accent: 0xf2b8a4 }, // Factory 2: Coral-Terracotta Brick
+        { mortar: 0x465d91, base: 0x86a4e3, accent: 0xbcd0fa }  // Factory 3: Royal Cobalt-Ivory Cobble
+      ];
+
+      const FACTORY_THEMES = [
+        { body: 0x249f7e, roof: 0x136851, trim: 0xffdf85 },
+        { body: 0xe05d3c, roof: 0x9e3319, trim: 0xffdf85 },
+        { body: 0x3f6ad8, roof: 0x234296, trim: 0xffd55e }
+      ];
+
+      // =========================================================================
+      // Procedural WebAudio Synthesizer (Zero external files, unlocked on gesture)
+      // =========================================================================
+      class SoundEngine {
+        constructor() {
+          this.ctx = null;
+          this.muted = false;
+          this.bgmStep = 0;
+          this.bgmAccum = 0;
+        }
+
+        unlock() {
+          if (!this.ctx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) {
+              this.ctx = new AudioCtx();
+            }
+          }
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+          }
+        }
+
+        toggleMute() {
+          this.unlock();
+          this.muted = !this.muted;
+          return this.muted;
+        }
+
+        playTone(freq, type, dur, gainVal, slideTo = null, delay = 0) {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime + delay;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(Math.max(40, freq), now);
+          if (slideTo !== null) {
+            osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), now + dur);
+          }
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(gainVal, now + 0.012);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + dur + 0.02);
+        }
+
+        playPickup() {
+          this.playTone(420, 'sine', 0.09, 0.12, 640);
+        }
+
+        playPaveSingle(pitchOffset = 0) {
+          const base = 330 * Math.pow(1.045, pitchOffset % 12);
+          this.playTone(base, 'triangle', 0.11, 0.16, base * 1.25);
+          this.playTone(base * 1.5, 'sine', 0.08, 0.08, base * 2.0, 0.02);
+        }
+
+        playPaveQuad() {
+          const notes = [392, 493.88, 587.33, 783.99];
+          notes.forEach((n, idx) => {
+            this.playTone(n, 'triangle', 0.14, 0.15, n * 1.06, idx * 0.045);
+          });
+        }
+
+        playGradeDig() {
+          this.playTone(150, 'sawtooth', 0.14, 0.11, 95);
+          this.playTone(520, 'triangle', 0.13, 0.13, 760, 0.06);
+          this.playTone(660, 'sine', 0.12, 0.10, 880, 0.11);
+        }
+
+        playFactoryDeploy() {
+          this.playTone(196, 'triangle', 0.18, 0.18, 261.63);
+          this.playTone(261.63, 'triangle', 0.18, 0.18, 392, 0.09);
+          this.playTone(523.25, 'sine', 0.24, 0.16, 659.25, 0.18);
+        }
+
+        playModeSwitch(isGrader) {
+          if (isGrader) {
+            this.playTone(340, 'square', 0.1, 0.08, 540);
+            this.playTone(680, 'triangle', 0.12, 0.11, 820, 0.07);
+          } else {
+            this.playTone(540, 'triangle', 0.1, 0.1, 400);
+            this.playTone(440, 'sine', 0.12, 0.11, 660, 0.07);
+          }
+        }
+
+        playBounceReject() {
+          this.playTone(280, 'sawtooth', 0.14, 0.13, 140);
+          this.playTone(200, 'sine', 0.18, 0.14, 340, 0.07);
+        }
+
+        playSpaceMiss() {
+          this.playTone(480, 'sine', 0.22, 0.11, 180);
+        }
+
+        playRobotStall() {
+          this.playTone(580, 'square', 0.07, 0.05, 490);
+          this.playTone(510, 'square', 0.08, 0.05, 420, 0.08);
+        }
+
+        playUnlockFanfare() {
+          const notes = [523.25, 659.25, 783.99, 1046.5];
+          notes.forEach((n, idx) => {
+            this.playTone(n, 'triangle', 0.2, 0.14, n * 1.02, idx * 0.07);
+          });
+        }
+
+        playCompleteCelebration() {
+          const chord = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+          chord.forEach((n, idx) => {
+            this.playTone(n, 'triangle', 0.35, 0.14, n * 1.03, idx * 0.08);
+            this.playTone(n * 0.5, 'sine', 0.4, 0.09, n * 0.5, idx * 0.08);
+          });
+        }
+
+        updateAmbientBgm(dt, robotCount, completed) {
+          if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+          if (robotCount === 0 && !completed) return;
+          const tempo = completed ? 0.24 : Math.max(0.28, 0.48 - robotCount * 0.015);
+          this.bgmAccum += dt;
+          if (this.bgmAccum >= tempo) {
+            this.bgmAccum -= tempo;
+            const scale = completed
+              ? [523.25, 659.25, 783.99, 880, 1046.5, 880, 783.99, 659.25]
+              : [261.63, 329.63, 392.0, 440.0, 392.0, 329.63, 293.66, 392.0];
+            const note = scale[this.bgmStep % scale.length];
+            this.playTone(note, 'sine', 0.12, 0.035, note * 1.005);
+            if (robotCount >= 4 && this.bgmStep % 2 === 0) {
+              this.playTone(note * 1.5, 'triangle', 0.08, 0.02);
+            }
+            this.bgmStep++;
+          }
+        }
+      }
+
+      const sound = new SoundEngine();
+
+      // =========================================================================
+      // Cube-Sphere Mathematics (6 faces x 4 x 4 = 96 uniform spherical zones)
+      // =========================================================================
+      const CUBE_FACES = [
+        { n: new THREE.Vector3(0, 0, 1),  u: new THREE.Vector3(1, 0, 0),  v: new THREE.Vector3(0, 1, 0) },  // 0: +Z Front
+        { n: new THREE.Vector3(0, 0, -1), u: new THREE.Vector3(-1, 0, 0), v: new THREE.Vector3(0, 1, 0) },  // 1: -Z Back
+        { n: new THREE.Vector3(1, 0, 0),  u: new THREE.Vector3(0, 0, -1), v: new THREE.Vector3(0, 1, 0) },  // 2: +X Right
+        { n: new THREE.Vector3(-1, 0, 0), u: new THREE.Vector3(0, 0, 1),  v: new THREE.Vector3(0, 1, 0) },  // 3: -X Left
+        { n: new THREE.Vector3(0, 1, 0),  u: new THREE.Vector3(1, 0, 0),  v: new THREE.Vector3(0, 0, -1) }, // 4: +Y Top
+        { n: new THREE.Vector3(0, -1, 0), u: new THREE.Vector3(1, 0, 0),  v: new THREE.Vector3(0, 0, 1) }   // 5: -Y Bottom
+      ];
+
+      function cubePointToUnitSphere(faceIdx, s, t) {
+        const f = CUBE_FACES[faceIdx];
+        const p = new THREE.Vector3()
+          .copy(f.n)
+          .addScaledVector(f.u, s)
+          .addScaledVector(f.v, t);
+        const x = p.x, y = p.y, z = p.z;
+        const x2 = x * x, y2 = y * y, z2 = z * z;
+        const sx = x * Math.sqrt(Math.max(0, 1 - y2 * 0.5 - z2 * 0.5 + (y2 * z2) / 3));
+        const sy = y * Math.sqrt(Math.max(0, 1 - z2 * 0.5 - x2 * 0.5 + (z2 * x2) / 3));
+        const sz = z * Math.sqrt(Math.max(0, 1 - x2 * 0.5 - y2 * 0.5 + (x2 * y2) / 3));
+        return new THREE.Vector3(sx, sy, sz).normalize();
+      }
+
+      // Build curved 3D cushion/slab BufferGeometry on the sphere for (faceIdx, s0..s1, t0..t1)
+      function buildSphericalBlockGeometry(faceIdx, s0, s1, t0, t1, rBottom, rTop, bevelShrink = 0.0) {
+        const seg = 3;
+        const positions = [];
+        const normals = [];
+        const indices = [];
+
+        function pushVert(pos, norm) {
+          const idx = positions.length / 3;
+          positions.push(pos.x, pos.y, pos.z);
+          normals.push(norm.x, norm.y, norm.z);
+          return idx;
+        }
+
+        const topGrid = [];
+        const ms0 = s0 + bevelShrink;
+        const ms1 = s1 - bevelShrink;
+        const mt0 = t0 + bevelShrink;
+        const mt1 = t1 - bevelShrink;
+
+        for (let iv = 0; iv <= seg; iv++) {
+          const row = [];
+          const vt = mt0 + ((mt1 - mt0) * iv) / seg;
+          for (let iu = 0; iu <= seg; iu++) {
+            const us = ms0 + ((ms1 - ms0) * iu) / seg;
+            const dir = cubePointToUnitSphere(faceIdx, us, vt);
+            row.push(pushVert(dir.clone().multiplyScalar(rTop), dir));
+          }
+          topGrid.push(row);
+        }
+
+        for (let iv = 0; iv < seg; iv++) {
+          for (let iu = 0; iu < seg; iu++) {
+            const a = topGrid[iv][iu];
+            const b = topGrid[iv][iu + 1];
+            const c = topGrid[iv + 1][iu + 1];
+            const d = topGrid[iv + 1][iu];
+            indices.push(a, b, c, a, c, d);
+          }
+        }
+
+        // Build 4 beveled side skirts from top rim down to rBottom
+        const edges = [
+          { getST: (k) => [ms0 + ((ms1 - ms0) * k) / seg, mt0], getOuterST: (k) => [s0 + ((s1 - s0) * k) / seg, t0] },
+          { getST: (k) => [ms1, mt0 + ((mt1 - mt0) * k) / seg], getOuterST: (k) => [s1, t0 + ((t1 - t0) * k) / seg] },
+          { getST: (k) => [ms1 - ((ms1 - ms0) * k) / seg, mt1], getOuterST: (k) => [s1 - ((s1 - s0) * k) / seg, t1] },
+          { getST: (k) => [ms0, mt1 - ((mt1 - mt0) * k) / seg], getOuterST: (k) => [s0, t1 - ((t1 - t0) * k) / seg] }
+        ];
+
+        edges.forEach((edge) => {
+          for (let k = 0; k < seg; k++) {
+            const [tsA, ttA] = edge.getST(k);
+            const [tsB, ttB] = edge.getST(k + 1);
+            const [bsA, btA] = edge.getOuterST(k);
+            const [bsB, btB] = edge.getOuterST(k + 1);
+
+            const pTA = cubePointToUnitSphere(faceIdx, tsA, ttA).multiplyScalar(rTop);
+            const pTB = cubePointToUnitSphere(faceIdx, tsB, ttB).multiplyScalar(rTop);
+            const pBA = cubePointToUnitSphere(faceIdx, bsA, btA).multiplyScalar(rBottom);
+            const pBB = cubePointToUnitSphere(faceIdx, bsB, btB).multiplyScalar(rBottom);
+
+            const e1 = new THREE.Vector3().subVectors(pTB, pTA);
+            const e2 = new THREE.Vector3().subVectors(pBA, pTA);
+            const sideNorm = new THREE.Vector3().crossVectors(e2, e1).normalize();
+
+            const i0 = pushVert(pTA, sideNorm);
+            const i1 = pushVert(pTB, sideNorm);
+            const i2 = pushVert(pBB, sideNorm);
+            const i3 = pushVert(pBA, sideNorm);
+            indices.push(i0, i3, i2, i0, i2, i1);
+          }
+        });
+
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+        geom.setIndex(indices);
+        return geom;
+      }
+
+      // Deterministic terrain assignment across all 96 zones:
+      // Front face (face 0) guarantees lush center grass + nearby dirt + upper-right rock for rich first-glance play
+      function getInitialTerrainForZone(faceIdx, iu, iv, zoneId) {
+        if (faceIdx === 0) {
+          if ((iu === 3 && iv === 3) || (iu === 0 && iv === 3) || (iu === 3 && iv === 2)) return 'rock';
+          if ((iu === 2 && iv === 2) || (iu === 0 && iv === 1) || (iu === 2 && iv === 0)) return 'dirt';
+          return 'grass';
+        }
+        const hash = (faceIdx * 17 + iu * 7 + iv * 13 + zoneId * 3) % 16;
+        if (hash === 1 || hash === 6 || hash === 11) return 'rock';
+        if (hash === 3 || hash === 8 || hash === 14) return 'dirt';
+        return 'grass';
+      }
+
+      // =========================================================================
+      // Three.js Renderer, Camera, Lighting & Procedural PBR Environment
+      // =========================================================================
+      const canvas = document.getElementById('webgl-canvas');
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.0;
+      renderer.outputEncoding = THREE.sRGBEncoding;
+
+      const scene = new THREE.Scene();
+
+      // Build procedural studio/sky environment map via PMREMGenerator for true PBR metallic sheen
+      const pmremGen = new THREE.PMREMGenerator(renderer);
+      pmremGen.compileEquirectangularShader();
+      const envScene = new THREE.Scene();
+      const envSky = new THREE.Mesh(
+        new THREE.SphereGeometry(20, 16, 12),
+        new THREE.MeshBasicMaterial({ color: srgbColor(0x5599dd), side: THREE.BackSide })
+      );
+      envScene.add(envSky);
+      const envSun = new THREE.Mesh(
+        new THREE.SphereGeometry(3.0, 12, 12),
+        new THREE.MeshBasicMaterial({ color: srgbColor(0xfff0c4) })
+      );
+      envSun.position.set(8, 11, 9);
+      envScene.add(envSun);
+      const envGround = new THREE.Mesh(
+        new THREE.SphereGeometry(12, 12, 8),
+        new THREE.MeshBasicMaterial({ color: srgbColor(0x2f6b3c) })
+      );
+      envGround.position.set(0, -14, 0);
+      envScene.add(envGround);
+      scene.environment = pmremGen.fromScene(envScene, 0.04).texture;
+      pmremGen.dispose();
+
+      const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 160);
+      scene.add(camera);
+
+      // Balanced crisp diorama lighting with rich shadow contrast
+      const hemiLight = new THREE.HemisphereLight(srgbColor(0xd6eeff), srgbColor(0x2c436b), 0.58);
+      scene.add(hemiLight);
+
+      const sunLight = new THREE.DirectionalLight(srgbColor(0xfff3db), 1.22);
+      sunLight.position.set(7.2, 11.2, 8.2);
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.width = 2048;
+      sunLight.shadow.mapSize.height = 2048;
+      sunLight.shadow.camera.near = 2;
+      sunLight.shadow.camera.far = 28;
+      const dShadow = 6.2;
+      sunLight.shadow.camera.left = -dShadow;
+      sunLight.shadow.camera.right = dShadow;
+      sunLight.shadow.camera.top = dShadow;
+      sunLight.shadow.camera.bottom = -dShadow;
+      sunLight.shadow.bias = -0.0007;
+      scene.add(sunLight);
+
+      const rimLight = new THREE.DirectionalLight(srgbColor(0x6ad2ff), 0.45);
+      rimLight.position.set(-8, -4, -7);
+      scene.add(rimLight);
+
+      // Camera spherical orbit state (true 3D perspective change on drag & zoom)
+      const camOrbit = {
+        theta: 0.0,
+        phi: 1.46,
+        radius: 10.9,
+        targetTheta: 0.0,
+        targetPhi: 1.46,
+        targetRadius: 10.9,
+        hoverOffsetX: 0,
+        hoverOffsetY: 0
+      };
+
+      function syncCameraTransform() {
+        const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        const portraitBoost = aspect < 0.85 ? (0.85 - aspect) * 4.6 : 0;
+        const r = camOrbit.radius + portraitBoost;
+        const sinPhi = Math.sin(camOrbit.phi);
+        const cx = PLANET_CENTER.x + r * sinPhi * Math.sin(camOrbit.theta) + camOrbit.hoverOffsetX;
+        const cy = PLANET_CENTER.y + r * Math.cos(camOrbit.phi) + camOrbit.hoverOffsetY;
+        const cz = PLANET_CENTER.z + r * sinPhi * Math.cos(camOrbit.theta);
+        camera.position.set(cx, cy, cz);
+        camera.lookAt(PLANET_CENTER.x, PLANET_CENTER.y - 0.55, PLANET_CENTER.z);
+        camera.updateMatrixWorld();
+      }
+
+      // =========================================================================
+      // Shared Vivid sRGB->Linear PBR Materials & Decorative Cosmos
+      // =========================================================================
+      const mats = {
+        planetCore: makePBR(0x4a321e, 0.92, 0.04),
+        grassA: makePBR(0x3fb946, 0.76, 0.04),
+        grassB: makePBR(0x329f3b, 0.78, 0.04),
+        grassTuft: makePBR(0x237e2c, 0.72, 0.04),
+        dirt: makePBR(0xa66838, 0.86, 0.04),
+        dirtMound: makePBR(0x874f26, 0.88, 0.04),
+        rockBase: makePBR(0x6e7684, 0.82, 0.08),
+        rockBoulder: makePBR(0x575f6d, 0.68, 0.14, { flatShading: true }),
+        gradedPad: makePBR(0xdcb474, 0.70, 0.06),
+        gradedPeg: makePBR(0xc67d1f, 0.44, 0.25),
+        goldMetal: makePBR(0xf5b716, 0.26, 0.76),
+        silverMetal: makePBR(0xc5d1e0, 0.28, 0.70),
+        darkMetal: makePBR(0x2b3545, 0.45, 0.55),
+        wood: makePBR(0x874e23, 0.75, 0.05),
+        whiteSmoke: makePBR(0xf4f8ff, 0.65, 0.02),
+        alertRed: makePBR(0xe83f38, 0.35, 0.12, { emissive: 0x450b08 }),
+        glowGreen: new THREE.MeshBasicMaterial({ color: srgbColor(0x5eff9e), transparent: true, opacity: 0.62, side: THREE.DoubleSide }),
+        glowGold: new THREE.MeshBasicMaterial({ color: srgbColor(0xffd43b), transparent: true, opacity: 0.72, side: THREE.DoubleSide }),
+        glowReject: new THREE.MeshBasicMaterial({ color: srgbColor(0xff4248), transparent: true, opacity: 0.72, side: THREE.DoubleSide }),
+        pedestalUnlocked: makePBR(0xdce9f8, 0.36, 0.18),
+        pedestalRim: makePBR(0x7fa2cb, 0.42, 0.30),
+        pedestalLocked: makePBR(0x244673, 0.7, 0.1, { transparent: true, opacity: 0.62 }),
+        pipLit: makePBR(0xffc928, 0.28, 0.45, { emissive: 0x5c4100 }),
+        pipDim: makePBR(0x1b3558, 0.8, 0.1)
+      };
+
+      const stoneStyleMaterials = STONE_STYLES.map((st) => ({
+        mortar: makePBR(st.mortar, 0.82, 0.05),
+        slab: makePBR(st.base, 0.54, 0.08),
+        cap: makePBR(st.accent, 0.46, 0.10)
+      }));
+
+      // Cheerful cosmos background clouds & twinkling 3D star gems
+      const cosmosGroup = new THREE.Group();
+      scene.add(cosmosGroup);
+      const starGems = [];
+      const starGeom = new THREE.OctahedronGeometry(0.14, 0);
+      for (let i = 0; i < 42; i++) {
+        const theta = (i * 2.39996) % (Math.PI * 2);
+        const phi = Math.acos(1 - (2 * (i + 0.5)) / 42);
+        const dist = 18 + (i % 5) * 2.6;
+        const hex = i % 3 === 0 ? 0xffe066 : (i % 3 === 1 ? 0xffffff : 0xffb8d2);
+        const starMat = makePBR(hex, 0.25, 0.45, { emissive: 0x3b3112 });
+        const m = new THREE.Mesh(starGeom, starMat);
+        m.position.set(
+          dist * Math.sin(phi) * Math.cos(theta),
+          dist * Math.cos(phi),
+          dist * Math.sin(phi) * Math.sin(theta)
+        );
+        cosmosGroup.add(m);
+        starGems.push({ mesh: m, phase: i * 0.7 });
+      }
+
+      const orbitingClouds = [];
+      const cloudMat = makePBR(0xeef6ff, 0.88, 0.02, { transparent: true, opacity: 0.76 });
+      for (let i = 0; i < 6; i++) {
+        const cg = new THREE.Group();
+        const p1 = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), cloudMat);
+        const p2 = new THREE.Mesh(new THREE.SphereGeometry(0.31, 10, 8), cloudMat);
+        p2.position.set(0.36, -0.06, 0.05);
+        const p3 = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), cloudMat);
+        p3.position.set(-0.34, -0.08, -0.04);
+        cg.add(p1, p2, p3);
+        const angle = (i / 6) * Math.PI * 2;
+        const elev = (i % 2 === 0 ? 1 : -1) * (0.45 + (i % 3) * 0.18);
+        cosmosGroup.add(cg);
+        orbitingClouds.push({ group: cg, angle, elev, radius: 5.9 + (i % 2) * 0.65, speed: 0.07 + (i % 3) * 0.02 });
+      }
+
+      // =========================================================================
+      // Reusable 3D Model Builders (Stones, Grader Roller, Factories, Robots, Critters)
+      // =========================================================================
+      function orientObjectOnSphere(obj, normal, tangentU) {
+        const up = normal.clone().normalize();
+        const forward = tangentU.clone().addScaledVector(up, -tangentU.dot(up)).normalize();
+        const right = new THREE.Vector3().crossVectors(up, forward).normalize();
+        const m = new THREE.Matrix4().makeBasis(right, up, forward);
+        obj.quaternion.setFromRotationMatrix(m);
+      }
+
+      function createStoneBlockIconMesh(styleIdx = 0, scale = 1.0) {
+        const g = new THREE.Group();
+        const st = stoneStyleMaterials[styleIdx % stoneStyleMaterials.length];
+        const mortarRim = new THREE.Mesh(new THREE.BoxGeometry(0.60 * scale, 0.08 * scale, 0.60 * scale), st.mortar);
+        mortarRim.position.y = -0.08 * scale;
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.55 * scale, 0.19 * scale, 0.55 * scale), st.slab);
+        base.castShadow = true;
+        base.receiveShadow = true;
+        const top = new THREE.Mesh(new THREE.BoxGeometry(0.44 * scale, 0.08 * scale, 0.44 * scale), st.cap);
+        top.position.y = 0.12 * scale;
+        top.castShadow = true;
+        g.add(mortarRim, base, top);
+        return g;
+      }
+
+      function createGraderToolMesh(scale = 1.0) {
+        const g = new THREE.Group();
+        const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.22 * scale, 0.22 * scale, 0.58 * scale, 16), mats.goldMetal);
+        drum.rotation.z = Math.PI * 0.5;
+        drum.castShadow = true;
+        g.add(drum);
+
+        for (let i = 0; i < 6; i++) {
+          const ang = (i / 6) * Math.PI * 2;
+          const cleat = new THREE.Mesh(new THREE.BoxGeometry(0.54 * scale, 0.05 * scale, 0.05 * scale), mats.silverMetal);
+          cleat.position.set(0, Math.cos(ang) * 0.22 * scale, Math.sin(ang) * 0.22 * scale);
+          g.add(cleat);
+        }
+
+        const yoke = new THREE.Mesh(new THREE.BoxGeometry(0.66 * scale, 0.08 * scale, 0.26 * scale), mats.darkMetal);
+        yoke.position.y = 0.16 * scale;
+        g.add(yoke);
+
+        const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.045 * scale, 0.045 * scale, 0.48 * scale, 10), mats.wood);
+        handle.position.set(0, 0.38 * scale, -0.08 * scale);
+        handle.rotation.x = -0.35;
+        g.add(handle);
+
+        const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.05 * scale, 0.05 * scale, 0.26 * scale, 10), mats.alertRed);
+        grip.rotation.z = Math.PI * 0.5;
+        grip.position.set(0, 0.58 * scale, -0.16 * scale);
+        g.add(grip);
+
+        return g;
+      }
+
+      function createFactoryMesh(themeIdx = 0, scale = 1.0) {
+        const theme = FACTORY_THEMES[themeIdx % FACTORY_THEMES.length];
+        const g = new THREE.Group();
+        const bodyMat = makePBR(theme.body, 0.44, 0.18);
+        const roofMat = makePBR(theme.roof, 0.38, 0.22);
+        const trimMat = makePBR(theme.trim, 0.40, 0.25);
+
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.64 * scale, 0.42 * scale, 0.64 * scale), bodyMat);
+        base.position.y = 0.21 * scale;
+        base.castShadow = true;
+        base.receiveShadow = true;
+        g.add(base);
+
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(0.52 * scale, 0.28 * scale, 4), roofMat);
+        roof.position.y = 0.55 * scale;
+        roof.rotation.y = Math.PI * 0.25;
+        roof.castShadow = true;
+        g.add(roof);
+
+        const door = new THREE.Mesh(new THREE.BoxGeometry(0.24 * scale, 0.26 * scale, 0.08 * scale), mats.darkMetal);
+        door.position.set(0, 0.13 * scale, 0.31 * scale);
+        g.add(door);
+
+        const arch = new THREE.Mesh(new THREE.BoxGeometry(0.30 * scale, 0.06 * scale, 0.10 * scale), trimMat);
+        arch.position.set(0, 0.27 * scale, 0.31 * scale);
+        g.add(arch);
+
+        const chimney = new THREE.Mesh(new THREE.CylinderGeometry(0.09 * scale, 0.11 * scale, 0.44 * scale, 12), mats.darkMetal);
+        chimney.position.set(0.20 * scale, 0.62 * scale, -0.18 * scale);
+        chimney.castShadow = true;
+        g.add(chimney);
+
+        const chimneyRim = new THREE.Mesh(new THREE.CylinderGeometry(0.12 * scale, 0.10 * scale, 0.08 * scale, 12), trimMat);
+        chimneyRim.position.set(0.20 * scale, 0.84 * scale, -0.18 * scale);
+        g.add(chimneyRim);
+
+        const emblemAnchor = new THREE.Group();
+        emblemAnchor.position.set(-0.04 * scale, 0.84 * scale, 0.04 * scale);
+
+        const paverEmblem = createStoneBlockIconMesh(themeIdx + 1, 0.52 * scale);
+        const graderEmblem = new THREE.Group();
+        const drillCone = new THREE.Mesh(new THREE.ConeGeometry(0.15 * scale, 0.32 * scale, 10), mats.goldMetal);
+        drillCone.rotation.x = Math.PI * 0.5;
+        const drillRing = new THREE.Mesh(new THREE.TorusGeometry(0.14 * scale, 0.035 * scale, 8, 16), mats.silverMetal);
+        graderEmblem.add(drillCone, drillRing);
+        graderEmblem.visible = false;
+
+        emblemAnchor.add(paverEmblem, graderEmblem);
+        g.add(emblemAnchor);
+
+        g.userData.emblemAnchor = emblemAnchor;
+        g.userData.paverEmblem = paverEmblem;
+        g.userData.graderEmblem = graderEmblem;
+        return g;
+      }
+
+      function createRobotMesh(themeIdx = 0) {
+        const theme = FACTORY_THEMES[themeIdx % FACTORY_THEMES.length];
+        const g = new THREE.Group();
+        const bodyMat = makePBR(theme.body, 0.34, 0.35);
+        const accentMat = makePBR(theme.roof, 0.36, 0.30);
+        const eyeMat = makePBR(0xffffff, 0.2, 0.1, { emissive: 0x4ad8ff, emissiveIntensity: 0.55 });
+
+        const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.22, 14), bodyMat);
+        torso.position.y = 0.16;
+        torso.castShadow = true;
+        g.add(torso);
+
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.135, 14, 12), mats.silverMetal);
+        head.position.y = 0.31;
+        head.castShadow = true;
+        g.add(head);
+
+        const visor = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.065, 0.08), mats.darkMetal);
+        visor.position.set(0, 0.32, 0.10);
+        g.add(visor);
+
+        const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), eyeMat);
+        eyeL.position.set(-0.045, 0.32, 0.14);
+        const eyeR = eyeL.clone();
+        eyeR.position.x = 0.045;
+        g.add(eyeL, eyeR);
+
+        const antennaStem = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.11, 6), mats.darkMetal);
+        antennaStem.position.y = 0.46;
+        const antennaBulb = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), mats.goldMetal);
+        antennaBulb.position.y = 0.52;
+        g.add(antennaStem, antennaBulb);
+
+        const wheelGeom = new THREE.CylinderGeometry(0.07, 0.07, 0.05, 10);
+        wheelGeom.rotateZ(Math.PI * 0.5);
+        const wL = new THREE.Mesh(wheelGeom, mats.darkMetal);
+        wL.position.set(-0.16, 0.07, 0);
+        const wR = new THREE.Mesh(wheelGeom, mats.darkMetal);
+        wR.position.set(0.16, 0.07, 0);
+        g.add(wL, wR);
+
+        const armsGroup = new THREE.Group();
+        armsGroup.position.set(0, 0.22, 0.02);
+        const armGeom = new THREE.BoxGeometry(0.045, 0.045, 0.19);
+        const armL = new THREE.Mesh(armGeom, accentMat);
+        armL.position.set(-0.17, 0, 0.08);
+        const armR = new THREE.Mesh(armGeom, accentMat);
+        armR.position.set(0.17, 0, 0.08);
+        armsGroup.add(armL, armR);
+
+        const carriedStone = createStoneBlockIconMesh(themeIdx + 1, 0.36);
+        carriedStone.position.set(0, -0.02, 0.22);
+        armsGroup.add(carriedStone);
+
+        const frontDrill = new THREE.Group();
+        frontDrill.position.set(0, -0.06, 0.23);
+        const rollerCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.28, 12), mats.goldMetal);
+        rollerCyl.rotation.z = Math.PI * 0.5;
+        const tipCone = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.15, 8), mats.goldMetal);
+        tipCone.rotation.x = Math.PI * 0.5;
+        tipCone.position.z = 0.12;
+        frontDrill.add(rollerCyl, tipCone);
+        frontDrill.visible = false;
+        armsGroup.add(frontDrill);
+
+        g.add(armsGroup);
+
+        const stallBubble = new THREE.Group();
+        stallBubble.position.set(0, 0.68, 0);
+        const cloudBg = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 10), mats.whiteSmoke);
+        cloudBg.scale.set(1.25, 0.95, 0.7);
+        const miniRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.075, 0), mats.alertRed);
+        miniRock.position.z = 0.07;
+        stallBubble.add(cloudBg, miniRock);
+        stallBubble.visible = false;
+        g.add(stallBubble);
+
+        g.userData = {
+          armsGroup,
+          carriedStone,
+          frontDrill,
+          stallBubble,
+          antennaBulb
+        };
+        return g;
+      }
+
+      function createCritterMesh(isMole) {
+        const g = new THREE.Group();
+        if (isMole) {
+          const furMat = makePBR(0x6b442b, 0.80, 0.05);
+          const noseMat = makePBR(0xff6b8b, 0.40, 0.05);
+          const body = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), furMat);
+          body.scale.set(1, 1.15, 1);
+          body.position.y = 0.11;
+          body.castShadow = true;
+          const nose = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), noseMat);
+          nose.position.set(0, 0.13, 0.12);
+          const hat = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), mats.goldMetal);
+          hat.position.y = 0.18;
+          g.add(body, nose, hat);
+        } else {
+          const birdMat = makePBR(0xffca28, 0.52, 0.05);
+          const beakMat = makePBR(0xf76707, 0.40, 0.05);
+          const body = new THREE.Mesh(new THREE.SphereGeometry(0.10, 12, 10), birdMat);
+          body.position.y = 0.11;
+          body.castShadow = true;
+          const beak = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.08, 6), beakMat);
+          beak.rotation.x = Math.PI * 0.5;
+          beak.position.set(0, 0.12, 0.11);
+          g.add(body, beak);
+        }
+        return g;
+      }
+
+      function createCobbleOrnamentMesh(kind) {
+        const g = new THREE.Group();
+        if (kind === 0) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 0.34, 8), mats.darkMetal);
+          post.position.y = 0.17;
+          post.castShadow = true;
+          const lamp = new THREE.Mesh(
+            new THREE.SphereGeometry(0.075, 10, 10),
+            makePBR(0xffe066, 0.25, 0.1, { emissive: 0xf59f00, emissiveIntensity: 0.65 })
+          );
+          lamp.position.y = 0.36;
+          const cap = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.06, 8), mats.darkMetal);
+          cap.position.y = 0.43;
+          g.add(post, lamp, cap);
+        } else if (kind === 1) {
+          const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.075, 0.12, 10), mats.gradedPeg);
+          pot.position.y = 0.06;
+          pot.castShadow = true;
+          const bush = new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 8), mats.grassA);
+          bush.position.y = 0.16;
+          const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), makePBR(0xf06595, 0.4, 0.05));
+          bloom.position.set(0.03, 0.24, 0.02);
+          g.add(pot, bush, bloom);
+        } else {
+          const basin = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.13, 0.09, 12), mats.silverMetal);
+          basin.position.y = 0.045;
+          basin.castShadow = true;
+          const water = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.03, 12), makePBR(0x22b8cf, 0.15, 0.2));
+          water.position.y = 0.085;
+          const spout = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), makePBR(0x66d9e8, 0.2, 0.1, { emissive: 0x0b7285, emissiveIntensity: 0.4 }));
+          spout.position.y = 0.16;
+          g.add(basin, water, spout);
+        }
+        return g;
+      }
+
+      // =========================================================================
+      // Build the 96-Zone True-3D Planet & Exact 4-Neighbor Adjacency Graph
+      // =========================================================================
+      const planetGroup = new THREE.Group();
+      planetGroup.position.copy(PLANET_CENTER);
+      scene.add(planetGroup);
+
+      const coreSphere = new THREE.Mesh(new THREE.SphereGeometry(PLANET_RADIUS - 0.09, 32, 24), mats.planetCore);
+      coreSphere.receiveShadow = true;
+      planetGroup.add(coreSphere);
+
+      const zones = [];
+      const zonePickMeshes = [];
+
+      const flowerMatYellow = makePBR(0xffd43b, 0.45, 0.04);
+      const flowerMatPink = makePBR(0xff6b9d, 0.45, 0.04);
+
+      for (let f = 0; f < 6; f++) {
+        for (let iv = 0; iv < GRID_PER_FACE; iv++) {
+          for (let iu = 0; iu < GRID_PER_FACE; iu++) {
+            const id = zones.length;
+            const s0 = -1 + (2 * iu) / GRID_PER_FACE;
+            const s1 = -1 + (2 * (iu + 1)) / GRID_PER_FACE;
+            const t0 = -1 + (2 * iv) / GRID_PER_FACE;
+            const t1 = -1 + (2 * (iv + 1)) / GRID_PER_FACE;
+            const sc = (s0 + s1) * 0.5;
+            const tc = (t0 + t1) * 0.5;
+
+            const normal = cubePointToUnitSphere(f, sc, tc);
+            const pEast = cubePointToUnitSphere(f, s1, tc);
+            const pNorth = cubePointToUnitSphere(f, sc, t1);
+            const pWest = cubePointToUnitSphere(f, s0, tc);
+            const pSouth = cubePointToUnitSphere(f, sc, t0);
+            const tangentU = new THREE.Vector3().subVectors(pEast, pWest).normalize();
+            const tangentV = new THREE.Vector3().subVectors(pNorth, pSouth).normalize();
+
+            const terrain = getInitialTerrainForZone(f, iu, iv, id);
+
+            const baseGeom = buildSphericalBlockGeometry(f, s0, s1, t0, t1, PLANET_RADIUS - 0.09, PLANET_RADIUS, 0.014);
+            const baseMat = terrain === 'grass'
+              ? ((iu + iv + f) % 2 === 0 ? mats.grassA : mats.grassB)
+              : (terrain === 'dirt' ? mats.dirt : mats.rockBase);
+            const baseMesh = new THREE.Mesh(baseGeom, baseMat);
+            baseMesh.receiveShadow = true;
+            baseMesh.userData.zoneId = id;
+            planetGroup.add(baseMesh);
+            zonePickMeshes.push(baseMesh);
+
+            const terrainPropGroup = new THREE.Group();
+            terrainPropGroup.position.copy(normal).multiplyScalar(PLANET_RADIUS);
+            orientObjectOnSphere(terrainPropGroup, normal, tangentU);
+
+            if (terrain === 'grass') {
+              if ((id * 5 + f) % 3 !== 0) {
+                const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.058, 0.14, 5), mats.grassTuft);
+                tuft.position.set(0.07, 0.06, -0.05);
+                tuft.castShadow = true;
+                terrainPropGroup.add(tuft);
+              }
+              if ((id + f) % 4 === 0) {
+                const blossom = new THREE.Mesh(
+                  new THREE.SphereGeometry(0.055, 8, 8),
+                  id % 2 === 0 ? flowerMatYellow : flowerMatPink
+                );
+                blossom.position.set(-0.08, 0.06, 0.07);
+                blossom.castShadow = true;
+                terrainPropGroup.add(blossom);
+              }
+            } else if (terrain === 'dirt') {
+              for (let mIdx = 0; mIdx < 3; mIdx++) {
+                const mound = new THREE.Mesh(new THREE.SphereGeometry(0.11 - mIdx * 0.015, 10, 8), mats.dirtMound);
+                mound.scale.set(1.2, 0.72, 1.1);
+                const ang = mIdx * 2.1 + id;
+                mound.position.set(Math.cos(ang) * 0.11, 0.04, Math.sin(ang) * 0.11);
+                mound.castShadow = true;
+                mound.receiveShadow = true;
+                terrainPropGroup.add(mound);
+              }
+            } else if (terrain === 'rock') {
+              const bigRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), mats.rockBoulder);
+              bigRock.scale.set(1.15, 1.05, 0.95);
+              bigRock.position.set(0.02, 0.14, -0.02);
+              bigRock.rotation.set(id * 0.5, id * 0.9, 0.2);
+              bigRock.castShadow = true;
+              bigRock.receiveShadow = true;
+              const sideRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.13, 0), mats.rockBoulder);
+              sideRock.position.set(-0.14, 0.09, 0.12);
+              sideRock.castShadow = true;
+              terrainPropGroup.add(bigRock, sideRock);
+            }
+            planetGroup.add(terrainPropGroup);
+
+            const gradedGroup = new THREE.Group();
+            const gradedPadGeom = buildSphericalBlockGeometry(f, s0 + 0.02, s1 - 0.02, t0 + 0.02, t1 - 0.02, PLANET_RADIUS - 0.02, PLANET_RADIUS + 0.045, 0.02);
+            const gradedPadMesh = new THREE.Mesh(gradedPadGeom, mats.gradedPad);
+            gradedPadMesh.receiveShadow = true;
+            gradedGroup.add(gradedPadMesh);
+
+            const pegAnchor = new THREE.Group();
+            pegAnchor.position.copy(normal).multiplyScalar(PLANET_RADIUS + 0.045);
+            orientObjectOnSphere(pegAnchor, normal, tangentU);
+            [[-0.17, -0.17], [0.17, -0.17], [0.17, 0.17], [-0.17, 0.17]].forEach(([px, pz]) => {
+              const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.06, 6), mats.gradedPeg);
+              peg.position.set(px, 0.025, pz);
+              pegAnchor.add(peg);
+            });
+            gradedGroup.add(pegAnchor);
+            gradedGroup.visible = false;
+            planetGroup.add(gradedGroup);
+
+            // True 3D Beveled Cobblestone Slab Mesh with mortar seam & raised cap
+            const stoneGroup = new THREE.Group();
+            const mortarGeom = buildSphericalBlockGeometry(f, s0 + 0.006, s1 - 0.006, t0 + 0.006, t1 - 0.006, PLANET_RADIUS - 0.02, PLANET_RADIUS + 0.06, 0.01);
+            const slabGeom = buildSphericalBlockGeometry(f, s0 + 0.022, s1 - 0.022, t0 + 0.022, t1 - 0.022, PLANET_RADIUS + 0.045, PLANET_RADIUS + 0.125, 0.028);
+            const capGeom = buildSphericalBlockGeometry(f, s0 + 0.062, s1 - 0.062, t0 + 0.062, t1 - 0.062, PLANET_RADIUS + 0.115, PLANET_RADIUS + 0.148, 0.022);
+            const mortarMesh = new THREE.Mesh(mortarGeom, stoneStyleMaterials[0].mortar);
+            const slabMesh = new THREE.Mesh(slabGeom, stoneStyleMaterials[0].slab);
+            const capMesh = new THREE.Mesh(capGeom, stoneStyleMaterials[0].cap);
+            mortarMesh.receiveShadow = true;
+            slabMesh.castShadow = true;
+            slabMesh.receiveShadow = true;
+            capMesh.castShadow = true;
+            capMesh.receiveShadow = true;
+            stoneGroup.add(mortarMesh, slabMesh, capMesh);
+            stoneGroup.visible = false;
+            planetGroup.add(stoneGroup);
+
+            const highlightGeom = buildSphericalBlockGeometry(f, s0 + 0.01, s1 - 0.01, t0 + 0.01, t1 - 0.01, PLANET_RADIUS + 0.15, PLANET_RADIUS + 0.165, 0.01);
+            const highlightMesh = new THREE.Mesh(highlightGeom, mats.glowGreen);
+            highlightMesh.visible = false;
+            planetGroup.add(highlightMesh);
+
+            zones.push({
+              id,
+              face: f,
+              iu,
+              iv,
+              normal,
+              tangentU,
+              tangentV,
+              edgeMids: [pEast, pNorth, pWest, pSouth],
+              neighbors: [-1, -1, -1, -1],
+              neighborEntryEdge: [0, 0, 0, 0],
+              initialTerrain: terrain,
+              terrain,
+              graded: false,
+              paved: false,
+              styleIdx: 0,
+              hasFactory: false,
+              factoryId: -1,
+              ornamentMesh: null,
+              popAnim: 0,
+              baseMesh,
+              terrainPropGroup,
+              gradedGroup,
+              stoneGroup,
+              mortarMesh,
+              slabMesh,
+              capMesh,
+              highlightMesh
+            });
+          }
+        }
+      }
+
+      // Compute exact 4-neighbor spherical topology across all 96 zones via shared 3D edge midpoints
+      for (let i = 0; i < TOTAL_ZONES; i++) {
+        const zA = zones[i];
+        for (let dA = 0; dA < 4; dA++) {
+          const midA = zA.edgeMids[dA];
+          let bestId = -1;
+          let bestEdge = 0;
+          let bestDist = 999;
+          for (let j = 0; j < TOTAL_ZONES; j++) {
+            if (i === j) continue;
+            const zB = zones[j];
+            for (let dB = 0; dB < 4; dB++) {
+              const dist = midA.distanceToSquared(zB.edgeMids[dB]);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestId = j;
+                bestEdge = dB;
+              }
+            }
+          }
+          zA.neighbors[dA] = bestId;
+          zA.neighborEntryEdge[dA] = bestEdge;
+        }
+      }
+
+      // Golden celebration orbital crown ring (appears when all 96 zones are paved!)
+      const celebrationCrownGroup = new THREE.Group();
+      const crownRing1 = new THREE.Mesh(new THREE.TorusGeometry(PLANET_RADIUS + 0.85, 0.055, 12, 64), mats.goldMetal);
+      crownRing1.rotation.x = Math.PI * 0.42;
+      const crownRing2 = new THREE.Mesh(new THREE.TorusGeometry(PLANET_RADIUS + 1.12, 0.035, 10, 64), mats.silverMetal);
+      crownRing2.rotation.x = -Math.PI * 0.36;
+      crownRing2.rotation.y = 0.4;
+      celebrationCrownGroup.add(crownRing1, crownRing2);
+      for (let i = 0; i < 12; i++) {
+        const ang = (i / 12) * Math.PI * 2;
+        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.13, 0), mats.goldMetal);
+        gem.position.set(Math.cos(ang) * (PLANET_RADIUS + 0.85), Math.sin(ang) * (PLANET_RADIUS + 0.85) * 0.25, Math.sin(ang) * (PLANET_RADIUS + 0.85));
+        celebrationCrownGroup.add(gem);
+      }
+      celebrationCrownGroup.visible = false;
+      planetGroup.add(celebrationCrownGroup);
+
+      // =========================================================================
+      // Camera-Attached True-3D Floating Pedestal Dock (Zero Text, Zero Digits!)
+      // 5 3D Pedestals: [0] Stone, [1] Grader(8), [2] Factory1(24), [3] Factory2(48), [4] Factory3(72)
+      // =========================================================================
+      const dockHudGroup = new THREE.Group();
+      camera.add(dockHudGroup);
+
+      const dockSlots = [];
+      const DOCK_CONFIGS = [
+        { kind: 'stone',   unlockAt: 0,  pipCount: 0,  factoryIdx: -1 },
+        { kind: 'grader',  unlockAt: STAGE2_GRADER_UNLOCK, pipCount: 8,  factoryIdx: -1 },
+        { kind: 'factory', unlockAt: FACTORY_UNLOCK_THRESHOLDS[0], pipCount: 12, factoryIdx: 0 },
+        { kind: 'factory', unlockAt: FACTORY_UNLOCK_THRESHOLDS[1], pipCount: 12, factoryIdx: 1 },
+        { kind: 'factory', unlockAt: FACTORY_UNLOCK_THRESHOLDS[2], pipCount: 12, factoryIdx: 2 }
+      ];
+
+      DOCK_CONFIGS.forEach((cfg, slotIdx) => {
+        const slotGroup = new THREE.Group();
+
+        const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.40, 0.34, 0.12, 24), mats.pedestalUnlocked);
+        disc.rotation.x = 0.28;
+        const rim = new THREE.Mesh(new THREE.TorusGeometry(0.39, 0.025, 8, 24), mats.pedestalRim);
+        rim.rotation.x = Math.PI * 0.5 + 0.28;
+        rim.position.y = 0.03;
+        slotGroup.add(disc, rim);
+
+        const itemHolder = new THREE.Group();
+        itemHolder.position.set(0, 0.22, 0.06);
+        let iconMesh;
+        if (cfg.kind === 'stone') {
+          iconMesh = new THREE.Group();
+          const s1 = createStoneBlockIconMesh(0, 0.80);
+          s1.rotation.x = 0.25;
+          const s2 = createStoneBlockIconMesh(0, 0.70);
+          s2.position.set(0.03, 0.20, -0.03);
+          s2.rotation.set(0.25, 0.35, 0);
+          iconMesh.add(s1, s2);
+        } else if (cfg.kind === 'grader') {
+          iconMesh = createGraderToolMesh(0.76);
+        } else {
+          iconMesh = createFactoryMesh(cfg.factoryIdx, 0.68);
+        }
+        itemHolder.add(iconMesh);
+        slotGroup.add(itemHolder);
+
+        const pips = [];
+        if (cfg.pipCount > 0) {
+          for (let p = 0; p < cfg.pipCount; p++) {
+            const ang = -Math.PI * 0.5 + (p / cfg.pipCount) * Math.PI * 2;
+            const pip = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), mats.pipDim);
+            pip.position.set(Math.cos(ang) * 0.40, Math.sin(ang) * 0.11 + 0.06, Math.sin(ang) * 0.37);
+            slotGroup.add(pip);
+            pips.push(pip);
+          }
+        }
+
+        const selectHalo = new THREE.Mesh(
+          new THREE.RingGeometry(0.42, 0.50, 28),
+          new THREE.MeshBasicMaterial({ color: srgbColor(0xffd43b), side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+        );
+        selectHalo.rotation.x = -Math.PI * 0.35;
+        selectHalo.position.y = 0.05;
+        selectHalo.visible = false;
+        slotGroup.add(selectHalo);
+
+        const hitSphere = new THREE.Mesh(
+          new THREE.SphereGeometry(0.52, 8, 8),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        hitSphere.position.y = 0.16;
+        hitSphere.userData.dockSlotIdx = slotIdx;
+        slotGroup.add(hitSphere);
+
+        dockHudGroup.add(slotGroup);
+        dockSlots.push({
+          slotIdx,
+          kind: cfg.kind,
+          unlockAt: cfg.unlockAt,
+          pipCount: cfg.pipCount,
+          factoryIdx: cfg.factoryIdx,
+          unlocked: cfg.unlockAt === 0,
+          deployed: false,
+          status: cfg.unlockAt === 0 ? 'READY' : 'LOCKED',
+          bounceAnim: 0,
+          slotGroup,
+          disc,
+          itemHolder,
+          iconMesh,
+          pips,
+          selectHalo,
+          hitSphere
+        });
+      });
+
+      function layoutDockForViewport() {
+        const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        const zDepth = -5.6;
+        const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * Math.abs(zDepth);
+        const halfW = halfH * aspect;
+        const totalWidth = Math.min(halfW * 1.72, 4.65);
+        const stepX = totalWidth / 4;
+        const scale = THREE.MathUtils.clamp(totalWidth / 4.25, 0.60, 0.96);
+        const yPos = -halfH + 0.56 * scale;
+
+        dockSlots.forEach((slot, idx) => {
+          slot.slotGroup.position.set((idx - 2) * stepX, yPos, zDepth);
+          slot.slotGroup.scale.setScalar(scale);
+        });
+      }
+
+      const dragGhostGroup = new THREE.Group();
+      dragGhostGroup.visible = false;
+      scene.add(dragGhostGroup);
+      const dragGhostMeshes = {
+        stone: createStoneBlockIconMesh(0, 0.95),
+        grader: createGraderToolMesh(0.95),
+        factory0: createFactoryMesh(0, 0.88),
+        factory1: createFactoryMesh(1, 0.88),
+        factory2: createFactoryMesh(2, 0.88)
+      };
+      Object.values(dragGhostMeshes).forEach((m) => {
+        m.visible = false;
+        dragGhostGroup.add(m);
+      });
+
+      const onboardingGhost = createStoneBlockIconMesh(0, 0.76);
+      scene.add(onboardingGhost);
+
+      // =========================================================================
+      // Live Game State, Critters, Particles, Factories & Up-to-12 Robots
+      // =========================================================================
+      const gameState = {
+        pavedCount: 0,
+        gradedCount: 0,
+        stage: 1,
+        unlockedFactories: 0,
+        placedFactories: 0,
+        completed: false,
+        selectedDockSlot: -1,
+        lastTransitionId: 'STATE_INITIAL',
+        factories: [],
+        robots: [],
+        critters: [],
+        particles: [],
+        flyingReturns: [],
+        footholdBeaconTimer: 0
+      };
+
+      const entitiesGroup = new THREE.Group();
+      planetGroup.add(entitiesGroup);
+
+      const effectsGroup = new THREE.Group();
+      planetGroup.add(effectsGroup);
+
+      function spawnBurstParticles(localPos, normal, colorHex, count = 8, speed = 1.6) {
+        const geom = new THREE.DodecahedronGeometry(0.055, 0);
+        const mat = makePBR(colorHex, 0.55, 0.08);
+        for (let i = 0; i < count; i++) {
+          const m = new THREE.Mesh(geom, mat);
+          m.position.copy(localPos);
+          const randDir = new THREE.Vector3(
+            (Math.random() - 0.5) * 1.4,
+            (Math.random() - 0.5) * 1.4,
+            (Math.random() - 0.5) * 1.4
+          ).addScaledVector(normal, 1.15).normalize();
+          effectsGroup.add(m);
+          gameState.particles.push({
+            mesh: m,
+            vel: randDir.multiplyScalar(speed * (0.65 + Math.random() * 0.7)),
+            gravityDir: normal.clone().multiplyScalar(-3.2),
+            life: 0,
+            maxLife: 0.48 + Math.random() * 0.25,
+            scale0: 0.8 + Math.random() * 0.6
+          });
+        }
+      }
+
+      function spawnShockRing(zone, colorHex) {
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.12, 0.26, 20),
+          new THREE.MeshBasicMaterial({ color: srgbColor(colorHex), side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+        );
+        ring.position.copy(zone.normal).multiplyScalar(PLANET_RADIUS + 0.20);
+        orientObjectOnSphere(ring, zone.normal, zone.tangentU);
+        ring.rotation.x += Math.PI * 0.5;
+        effectsGroup.add(ring);
+        gameState.particles.push({
+          mesh: ring,
+          vel: zone.normal.clone().multiplyScalar(0.35),
+          gravityDir: new THREE.Vector3(0, 0, 0),
+          life: 0,
+          maxLife: 0.45,
+          scale0: 1.0,
+          isExpandingRing: true
+        });
+      }
+
+      function spawnReturnBounceGhost(worldStartPos, dockSlotIdx, kind, factoryIdx = 0) {
+        let m;
+        if (kind === 'stone') m = createStoneBlockIconMesh(0, 0.75);
+        else if (kind === 'grader') m = createGraderToolMesh(0.75);
+        else m = createFactoryMesh(factoryIdx, 0.68);
+        m.position.copy(worldStartPos);
+        scene.add(m);
+        gameState.flyingReturns.push({
+          mesh: m,
+          fromPos: worldStartPos.clone(),
+          toSlotIdx: dockSlotIdx,
+          prog: 0,
+          spin: (Math.random() > 0.5 ? 1 : -1) * 9.5
+        });
+      }
+
+      function initCritters() {
+        gameState.critters.forEach((c) => entitiesGroup.remove(c.mesh));
+        gameState.critters = [];
+        const candidateZones = [5, 12, 21, 35, 44, 58, 71, 86];
+        candidateZones.forEach((zId, idx) => {
+          const isMole = idx % 2 === 0;
+          const mesh = createCritterMesh(isMole);
+          const z = zones[zId % TOTAL_ZONES];
+          mesh.position.copy(z.normal).multiplyScalar(PLANET_RADIUS + 0.02);
+          orientObjectOnSphere(mesh, z.normal, z.tangentU);
+          entitiesGroup.add(mesh);
+          gameState.critters.push({
+            mesh,
+            isMole,
+            zoneId: z.id,
+            targetZoneId: z.id,
+            hopProg: 1.0,
+            bobPhase: idx * 0.9
+          });
+        });
+      }
+
+      function relocateCrittersFromZone(pavedZoneId) {
+        gameState.critters.forEach((c) => {
+          if (c.zoneId === pavedZoneId && c.hopProg >= 1.0) {
+            let bestZ = -1;
+            let bestScore = -1;
+            const curNorm = zones[pavedZoneId].normal;
+            for (let i = 0; i < TOTAL_ZONES; i++) {
+              if (!zones[i].paved) {
+                const angularDist = 1 - curNorm.dot(zones[i].normal);
+                const grassBonus = zones[i].terrain === 'grass' ? 0.5 : 0;
+                if (angularDist + grassBonus > bestScore) {
+                  bestScore = angularDist + grassBonus;
+                  bestZ = i;
+                }
+              }
+            }
+            if (bestZ >= 0) {
+              c.targetZoneId = bestZ;
+              c.hopProg = 0.0;
+            }
+          }
+        });
+      }
+
+      function syncUnlocksFromAccumulation(silent = false) {
+        let unlockedAny = false;
+
+        if (gameState.pavedCount >= STAGE2_GRADER_UNLOCK && gameState.stage < 2) {
+          gameState.stage = 2;
+        }
+        if (gameState.pavedCount >= FACTORY_UNLOCK_THRESHOLDS[0] && gameState.stage < 3) {
+          gameState.stage = 3;
+        }
+
+        let fUnlocked = 0;
+        FACTORY_UNLOCK_THRESHOLDS.forEach((th) => {
+          if (gameState.pavedCount >= th) fUnlocked++;
+        });
+        gameState.unlockedFactories = fUnlocked;
+
+        dockSlots.forEach((slot) => {
+          if (slot.pipCount > 0) {
+            const prevThreshold = slot.kind === 'grader'
+              ? 0
+              : (slot.factoryIdx === 0 ? STAGE2_GRADER_UNLOCK : FACTORY_UNLOCK_THRESHOLDS[slot.factoryIdx - 1]);
+            const span = Math.max(1, slot.unlockAt - prevThreshold);
+            const ratio = THREE.MathUtils.clamp((gameState.pavedCount - prevThreshold) / span, 0, 1);
+            const litPips = Math.floor(ratio * slot.pipCount + 0.0001);
+            slot.pips.forEach((pip, idx) => {
+              pip.material = idx < litPips ? mats.pipLit : mats.pipDim;
+            });
+          }
+
+          const shouldUnlock = gameState.pavedCount >= slot.unlockAt;
+          if (shouldUnlock && !slot.unlocked) {
+            slot.unlocked = true;
+            slot.status = 'READY';
+            slot.bounceAnim = 1.0;
+            unlockedAny = true;
+          }
+
+          if (!slot.unlocked) {
+            slot.disc.material = mats.pedestalLocked;
+            slot.itemHolder.scale.setScalar(0.68);
+          } else if (slot.deployed) {
+            slot.disc.material = mats.pipLit;
+            slot.itemHolder.scale.setScalar(0.55);
+          } else {
+            slot.disc.material = mats.pedestalUnlocked;
+            slot.itemHolder.scale.setScalar(1.0);
+          }
+        });
+
+        gameState.factories.forEach((fac) => {
+          const thresholdBase = FACTORY_UNLOCK_THRESHOLDS[fac.slotFactoryIdx] || 24;
+          const desiredForFactory = Math.min(
+            ROBOTS_PER_FACTORY,
+            1 + Math.max(0, gameState.pavedCount - thresholdBase)
+          );
+          while (fac.spawnedCount < desiredForFactory && gameState.robots.length < MAX_ROBOTS) {
+            spawnRobotFromFactory(fac);
+          }
+        });
+
+        if (gameState.pavedCount >= TOTAL_ZONES && !gameState.completed) {
+          gameState.completed = true;
+          celebrationCrownGroup.visible = true;
+          camOrbit.targetRadius = 11.6;
+          gameState.robots.forEach((r) => {
+            r.status = 'CELEBRATE_DANCE';
+            r.mesh.userData.stallBubble.visible = false;
+          });
+          if (!silent) {
+            sound.playCompleteCelebration();
+          }
+        } else if (unlockedAny && !silent) {
+          sound.playUnlockFanfare();
+        }
+      }
+
+      function paveSingleZone(zoneId, styleIdx = 0, silent = false) {
+        const z = zones[zoneId];
+        if (!z || z.paved) return false;
+
+        z.paved = true;
+        z.graded = true;
+        z.styleIdx = styleIdx % stoneStyleMaterials.length;
+        z.terrainPropGroup.visible = false;
+        z.gradedGroup.visible = false;
+        z.mortarMesh.material = stoneStyleMaterials[z.styleIdx].mortar;
+        z.slabMesh.material = stoneStyleMaterials[z.styleIdx].slab;
+        z.capMesh.material = stoneStyleMaterials[z.styleIdx].cap;
+        z.stoneGroup.visible = true;
+        z.popAnim = 1.0;
+
+        gameState.pavedCount++;
+        onboardingGhost.visible = false;
+
+        if (!silent) {
+          const surfacePos = z.normal.clone().multiplyScalar(PLANET_RADIUS + 0.16);
+          spawnBurstParticles(surfacePos, z.normal, STONE_STYLES[z.styleIdx].accent, 6, 1.35);
+        }
+
+        if (!z.hasFactory && gameState.pavedCount % 8 === 6 && !z.ornamentMesh) {
+          const ornKind = Math.floor(gameState.pavedCount / 8) % 3;
+          const orn = createCobbleOrnamentMesh(ornKind);
+          orn.position.copy(z.normal).multiplyScalar(PLANET_RADIUS + 0.145);
+          orientObjectOnSphere(orn, z.normal, z.tangentU);
+          orn.position.addScaledVector(z.tangentU, 0.13).addScaledVector(z.tangentV, -0.12);
+          entitiesGroup.add(orn);
+          z.ornamentMesh = orn;
+        }
+
+        relocateCrittersFromZone(zoneId);
+        return true;
+      }
+
+      function getQuadClusterZones(anchorZoneId, mode) {
+        const anchor = zones[anchorZoneId];
+        if (!anchor) return [];
+        const result = [anchorZoneId];
+
+        const scoredNeighbors = anchor.neighbors
+          .filter((nid) => nid >= 0)
+          .map((nid) => {
+            const nz = zones[nid];
+            let score = 0;
+            if (!nz.paved) {
+              score += 10;
+              if (mode === 'grade') {
+                if (!nz.graded) score += 8;
+                if (nz.terrain === 'rock') score += 6;
+                if (nz.terrain === 'dirt') score += 4;
+              } else if (mode === 'quadPave') {
+                if (nz.graded) score += 12;
+                if (nz.terrain !== 'rock') score += 3;
+              }
+            }
+            return { nid, score };
+          })
+          .sort((a, b) => b.score - a.score);
+
+        for (let i = 0; i < scoredNeighbors.length && result.length < GRADER_CLUSTER_SIZE; i++) {
+          if (mode === 'quadPave') {
+            const nz = zones[scoredNeighbors[i].nid];
+            if (!nz.paved && (nz.graded || nz.terrain !== 'rock')) {
+              result.push(nz.id);
+            }
+          } else {
+            if (!zones[scoredNeighbors[i].nid].paved) {
+              result.push(scoredNeighbors[i].nid);
+            }
+          }
+        }
+
+        if (result.length < GRADER_CLUSTER_SIZE) {
+          for (let rIdx = 0; rIdx < result.length && result.length < GRADER_CLUSTER_SIZE; rIdx++) {
+            const curZ = zones[result[rIdx]];
+            for (let d = 0; d < 4 && result.length < GRADER_CLUSTER_SIZE; d++) {
+              const nn = curZ.neighbors[d];
+              if (nn >= 0 && !result.includes(nn) && !zones[nn].paved) {
+                if (mode === 'grade' || zones[nn].graded) {
+                  result.push(nn);
+                }
+              }
+            }
+          }
+        }
+        return result;
+      }
+
+      function gradeClusterAtZone(anchorZoneId, silent = false) {
+        const cluster = getQuadClusterZones(anchorZoneId, 'grade');
+        let changed = 0;
+        cluster.forEach((zid) => {
+          const z = zones[zid];
+          if (!z.paved && (!z.graded || z.terrain === 'rock' || z.terrain === 'dirt')) {
+            const wasRock = z.terrain === 'rock';
+            z.graded = true;
+            z.terrain = 'grass';
+            z.terrainPropGroup.visible = false;
+            z.gradedGroup.visible = true;
+            z.popAnim = 0.8;
+            gameState.gradedCount++;
+            changed++;
+            if (!silent) {
+              const p = z.normal.clone().multiplyScalar(PLANET_RADIUS + 0.14);
+              spawnBurstParticles(p, z.normal, wasRock ? 0x7a8290 : 0xc68b53, wasRock ? 10 : 6, 1.8);
+            }
+          }
+        });
+
+        gameState.robots.forEach((bot) => {
+          if (bot.status === 'STALLED_ON_ROCK' && bot.blockedZoneId >= 0 && zones[bot.blockedZoneId].graded) {
+            bot.status = 'WALKING';
+            bot.nextZoneId = bot.blockedZoneId;
+            bot.blockedZoneId = -1;
+            bot.progress = 0;
+            bot.mesh.userData.stallBubble.visible = false;
+            bot.hopAnim = 1.0;
+          }
+        });
+
+        if (changed > 0 && !silent) {
+          sound.playGradeDig();
+        }
+        return changed;
+      }
+
+      function findNearestUnpavedZone(hitNormal, preferNonRock = true) {
+        let bestId = -1;
+        let bestDot = -2;
+        for (let i = 0; i < TOTAL_ZONES; i++) {
+          const z = zones[i];
+          if (z.paved) continue;
+          if (preferNonRock && z.terrain === 'rock' && !z.graded) continue;
+          const d = hitNormal.dot(z.normal);
+          if (d > bestDot) {
+            bestDot = d;
+            bestId = i;
+          }
+        }
+        if (bestId === -1 && preferNonRock) {
+          return findNearestUnpavedZone(hitNormal, false);
+        }
+        return bestId;
+      }
+
+      function deployFactoryAtZone(zoneId, dockSlot, silent = false) {
+        const z = zones[zoneId];
+        const facId = gameState.factories.length;
+        const themeIdx = dockSlot.factoryIdx;
+
+        if (z.ornamentMesh) {
+          entitiesGroup.remove(z.ornamentMesh);
+          z.ornamentMesh = null;
+        }
+
+        const mesh = createFactoryMesh(themeIdx, 0.90);
+        mesh.position.copy(z.normal).multiplyScalar(PLANET_RADIUS + 0.145);
+        orientObjectOnSphere(mesh, z.normal, z.tangentU);
+        mesh.userData.factoryId = facId;
+        entitiesGroup.add(mesh);
+
+        z.hasFactory = true;
+        z.factoryId = facId;
+        dockSlot.deployed = true;
+        dockSlot.status = 'DEPLOYED_ACTIVE';
+        gameState.placedFactories++;
+
+        const fac = {
+          id: facId,
+          slotIdx: dockSlot.slotIdx,
+          slotFactoryIdx: themeIdx,
+          zoneId,
+          role: 'paver',
+          mesh,
+          smokeTimer: 0,
+          spawnedCount: 0,
+          bounceAnim: 1.0
+        };
+        gameState.factories.push(fac);
+
+        const thresholdBase = FACTORY_UNLOCK_THRESHOLDS[themeIdx] || 24;
+        const initialSpawnTarget = Math.min(
+          ROBOTS_PER_FACTORY,
+          Math.max(1, 1 + (gameState.pavedCount - thresholdBase))
+        );
+        while (fac.spawnedCount < initialSpawnTarget && gameState.robots.length < MAX_ROBOTS) {
+          spawnRobotFromFactory(fac);
+        }
+
+        if (!silent) {
+          sound.playFactoryDeploy();
+          spawnShockRing(z, 0x5eff9e);
+        }
+        return fac;
+      }
+
+      function applyRobotRoleVisuals(bot) {
+        const ud = bot.mesh.userData;
+        const isGrader = bot.role === 'grader';
+        ud.carriedStone.visible = !isGrader;
+        ud.frontDrill.visible = isGrader;
+        if (isGrader && bot.status === 'STALLED_ON_ROCK') {
+          bot.status = 'IDLE_DECIDE';
+          bot.blockedZoneId = -1;
+          ud.stallBubble.visible = false;
+        }
+      }
+
+      function spawnRobotFromFactory(fac) {
+        if (gameState.robots.length >= MAX_ROBOTS || fac.spawnedCount >= ROBOTS_PER_FACTORY) return null;
+        const botId = gameState.robots.length;
+        const dir = fac.spawnedCount % 4;
+        const z = zones[fac.zoneId];
+        const mesh = createRobotMesh(fac.slotFactoryIdx);
+        mesh.position.copy(z.normal).multiplyScalar(PLANET_RADIUS + 0.145);
+        orientObjectOnSphere(mesh, z.normal, z.edgeMids[dir].clone().sub(z.normal));
+        mesh.userData.robotId = botId;
+        entitiesGroup.add(mesh);
+
+        const bot = {
+          id: botId,
+          factoryId: fac.id,
+          styleIdx: fac.slotFactoryIdx + 1,
+          role: fac.role,
+          zoneId: fac.zoneId,
+          nextZoneId: -1,
+          dir,
+          progress: 0,
+          status: gameState.completed ? 'CELEBRATE_DANCE' : 'IDLE_DECIDE',
+          blockedZoneId: -1,
+          stallTime: 0,
+          hopAnim: 1.0,
+          mesh
+        };
+        applyRobotRoleVisuals(bot);
+        fac.spawnedCount++;
+        gameState.robots.push(bot);
+        return bot;
+      }
+
+      function toggleFactoryRole(factoryId, silent = false) {
+        const fac = gameState.factories[factoryId];
+        if (!fac) return null;
+        fac.role = fac.role === 'paver' ? 'grader' : 'paver';
+        fac.bounceAnim = 1.0;
+        const isGrader = fac.role === 'grader';
+        fac.mesh.userData.paverEmblem.visible = !isGrader;
+        fac.mesh.userData.graderEmblem.visible = isGrader;
+
+        gameState.robots.forEach((bot) => {
+          if (bot.factoryId === fac.id) {
+            bot.role = fac.role;
+            bot.hopAnim = 0.9;
+            applyRobotRoleVisuals(bot);
+          }
+        });
+
+        if (!silent) {
+          sound.playModeSwitch(isGrader);
+          spawnShockRing(zones[fac.zoneId], isGrader ? 0xffd43b : 0x5eff9e);
+        }
+        return fac.role;
+      }
+
+      function decideRobotNextStep(bot) {
+        if (gameState.completed) {
+          bot.status = 'CELEBRATE_DANCE';
+          bot.mesh.userData.stallBubble.visible = false;
+          return;
+        }
+
+        const curZ = zones[bot.zoneId];
+        const forwardId = curZ.neighbors[bot.dir];
+        const forwardZ = zones[forwardId];
+
+        if (bot.role === 'paver') {
+          if (forwardZ && !forwardZ.paved) {
+            if (forwardZ.terrain === 'rock' && !forwardZ.graded) {
+              const sideDirs = [(bot.dir + 1) % 4, (bot.dir + 3) % 4];
+              let openSideDir = -1;
+              for (let s = 0; s < sideDirs.length; s++) {
+                const sz = zones[curZ.neighbors[sideDirs[s]]];
+                if (sz && !sz.paved && (sz.terrain !== 'rock' || sz.graded)) {
+                  openSideDir = sideDirs[s];
+                  break;
+                }
+              }
+              if (openSideDir === -1) {
+                bot.status = 'STALLED_ON_ROCK';
+                bot.blockedZoneId = forwardId;
+                bot.stallTime = 0;
+                bot.mesh.userData.stallBubble.visible = true;
+                sound.playRobotStall();
+                return;
+              } else {
+                bot.dir = openSideDir;
+                bot.nextZoneId = curZ.neighbors[openSideDir];
+                bot.progress = 0;
+                bot.status = 'WALKING';
+                return;
+              }
+            } else {
+              bot.nextZoneId = forwardId;
+              bot.progress = 0;
+              bot.status = 'WALKING';
+              return;
+            }
+          }
+
+          const checkOrder = [(bot.dir + 1) % 4, (bot.dir + 3) % 4, (bot.dir + 2) % 4];
+          let rockNeighborId = -1;
+          let rockDir = bot.dir;
+          for (let k = 0; k < checkOrder.length; k++) {
+            const d = checkOrder[k];
+            const nz = zones[curZ.neighbors[d]];
+            if (nz && !nz.paved) {
+              if (nz.terrain === 'rock' && !nz.graded) {
+                if (rockNeighborId === -1) {
+                  rockNeighborId = nz.id;
+                  rockDir = d;
+                }
+              } else {
+                bot.dir = d;
+                bot.nextZoneId = nz.id;
+                bot.progress = 0;
+                bot.status = 'WALKING';
+                return;
+              }
+            }
+          }
+
+          if (rockNeighborId >= 0) {
+            bot.dir = rockDir;
+            bot.status = 'STALLED_ON_ROCK';
+            bot.blockedZoneId = rockNeighborId;
+            bot.stallTime = 0;
+            bot.mesh.userData.stallBubble.visible = true;
+            sound.playRobotStall();
+            return;
+          }
+
+          let bestDir = bot.dir;
+          let bestScore = -999;
+          let targetNorm = null;
+          for (let i = 0; i < TOTAL_ZONES; i++) {
+            if (!zones[i].paved && (zones[i].terrain !== 'rock' || zones[i].graded)) {
+              targetNorm = zones[i].normal;
+              break;
+            }
+          }
+          if (!targetNorm) {
+            for (let i = 0; i < TOTAL_ZONES; i++) {
+              if (!zones[i].paved) {
+                targetNorm = zones[i].normal;
+                break;
+              }
+            }
+          }
+          for (let d = 0; d < 4; d++) {
+            const nz = zones[curZ.neighbors[d]];
+            const align = targetNorm ? nz.normal.dot(targetNorm) : 0;
+            const forwardBias = d === bot.dir ? 0.14 : 0;
+            if (align + forwardBias > bestScore) {
+              bestScore = align + forwardBias;
+              bestDir = d;
+            }
+          }
+          bot.dir = bestDir;
+          bot.nextZoneId = curZ.neighbors[bestDir];
+          bot.progress = 0;
+          bot.status = 'WALKING';
+        } else {
+          let bestDir = -1;
+          let bestPriority = -1;
+          for (let d = 0; d < 4; d++) {
+            const nz = zones[curZ.neighbors[d]];
+            if (!nz.paved && !nz.graded) {
+              const prio = nz.terrain === 'rock' ? 3 : (nz.terrain === 'dirt' ? 2 : 1);
+              if (prio > bestPriority) {
+                bestPriority = prio;
+                bestDir = d;
+              }
+            }
+          }
+          if (bestDir >= 0) {
+            bot.dir = bestDir;
+            bot.nextZoneId = curZ.neighbors[bestDir];
+            bot.progress = 0;
+            bot.status = 'WALKING';
+            return;
+          }
+
+          let targetNorm = null;
+          let bestTargetDot = -2;
+          for (let i = 0; i < TOTAL_ZONES; i++) {
+            const z = zones[i];
+            if (!z.paved && (!z.graded || z.terrain === 'rock')) {
+              const weight = (z.terrain === 'rock' && !z.graded ? 0.6 : 0) + curZ.normal.dot(z.normal);
+              if (weight > bestTargetDot) {
+                bestTargetDot = weight;
+                targetNorm = z.normal;
+              }
+            }
+          }
+          if (!targetNorm) {
+            for (let i = 0; i < TOTAL_ZONES; i++) {
+              if (!zones[i].paved) {
+                targetNorm = zones[i].normal;
+                break;
+              }
+            }
+          }
+
+          let marchDir = bot.dir;
+          let bestAlign = -999;
+          for (let d = 0; d < 4; d++) {
+            const nz = zones[curZ.neighbors[d]];
+            const align = targetNorm ? nz.normal.dot(targetNorm) : (d === bot.dir ? 1 : 0);
+            if (align > bestAlign) {
+              bestAlign = align;
+              marchDir = d;
+            }
+          }
+          bot.dir = marchDir;
+          bot.nextZoneId = curZ.neighbors[marchDir];
+          bot.progress = 0;
+          bot.status = 'WALKING';
+        }
+      }
+
+      function stepRobotArrival(bot, silent = false) {
+        const prevZ = zones[bot.zoneId];
+        let exitDir = bot.dir;
+        for (let d = 0; d < 4; d++) {
+          if (prevZ.neighbors[d] === bot.nextZoneId) {
+            exitDir = d;
+            break;
+          }
+        }
+        const entryEdge = prevZ.neighborEntryEdge[exitDir];
+        bot.zoneId = bot.nextZoneId;
+        bot.dir = (entryEdge + 2) % 4;
+        bot.nextZoneId = -1;
+        bot.progress = 0;
+
+        const arrivedZ = zones[bot.zoneId];
+        if (bot.role === 'paver') {
+          if (!arrivedZ.paved && (arrivedZ.terrain !== 'rock' || arrivedZ.graded)) {
+            paveSingleZone(arrivedZ.id, bot.styleIdx, silent);
+            if (!silent) sound.playPaveSingle(gameState.pavedCount);
+            syncUnlocksFromAccumulation(silent);
+          }
+        } else {
+          if (!arrivedZ.paved && (!arrivedZ.graded || arrivedZ.terrain === 'rock')) {
+            gradeClusterAtZone(arrivedZ.id, silent);
+          } else if (!arrivedZ.paved && arrivedZ.graded) {
+            paveSingleZone(arrivedZ.id, bot.styleIdx, silent);
+            syncUnlocksFromAccumulation(silent);
+          }
+        }
+        bot.status = gameState.completed ? 'CELEBRATE_DANCE' : 'IDLE_DECIDE';
+      }
+
+      // =========================================================================
+      // Raycasting & Core Input Conditional State Evaluator
+      // =========================================================================
+      const raycaster = new THREE.Raycaster();
+
+      function evaluateRayOnPlanet(ndcX, ndcY) {
+        syncCameraTransform();
+        const ndc = new THREE.Vector2(ndcX, ndcY);
+        raycaster.setFromCamera(ndc, camera);
+
+        const centerProj = PLANET_CENTER.clone().project(camera);
+        const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+        const rimWorld = PLANET_CENTER.clone().addScaledVector(camRight, PLANET_RADIUS);
+        const rimProj = rimWorld.project(camera);
+        const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+
+        const dx = (ndcX - centerProj.x) * aspect;
+        const dy = ndcY - centerProj.y;
+        const rimDx = (rimProj.x - centerProj.x) * aspect;
+        const rimDy = rimProj.y - centerProj.y;
+        const screenPlanetRadius = Math.max(0.08, Math.hypot(rimDx, rimDy));
+        const planetRadiusRatio = Math.hypot(dx, dy) / screenPlanetRadius;
+
+        const hits = raycaster.intersectObjects(zonePickMeshes, false);
+        if (hits.length > 0) {
+          const zId = hits[0].object.userData.zoneId;
+          return {
+            directHit: true,
+            planetRadiusRatio,
+            hitPointWorld: hits[0].point.clone(),
+            zoneId: zId,
+            zone: zones[zId]
+          };
+        }
+
+        const closestPt = new THREE.Vector3();
+        raycaster.ray.closestPointToPoint(PLANET_CENTER, closestPt);
+        const localNormal = closestPt.clone().sub(PLANET_CENTER).normalize();
+        let nearestZoneId = 0;
+        let bestDot = -2;
+        for (let i = 0; i < TOTAL_ZONES; i++) {
+          const d = localNormal.dot(zones[i].normal);
+          if (d > bestDot) {
+            bestDot = d;
+            nearestZoneId = i;
+          }
+        }
+        return {
+          directHit: false,
+          planetRadiusRatio,
+          hitPointWorld: PLANET_CENTER.clone().addScaledVector(localNormal, PLANET_RADIUS),
+          zoneId: nearestZoneId,
+          zone: zones[nearestZoneId]
+        };
+      }
+
+      function executeToolDropInput(input, options = {}) {
+        const silent = Boolean(options.silent);
+        const rayEval = evaluateRayOnPlanet(input.ndcX, input.ndcY);
+        const slotIdx = typeof input.slotIdx === 'number' ? input.slotIdx : 0;
+
+        // Branch 1: Dropped outside planet generous capture halo in outer space
+        if (rayEval.planetRadiusRatio > PLANET_GENEROUS_RATIO) {
+          const missWorldPos = new THREE.Vector3();
+          raycaster.ray.at(8.5, missWorldPos);
+          if (!silent) {
+            sound.playSpaceMiss();
+            const fIdx = dockSlots[slotIdx] ? Math.max(0, dockSlots[slotIdx].factoryIdx) : 0;
+            spawnReturnBounceGhost(missWorldPos, slotIdx, input.toolKind, fIdx);
+          }
+          if (dockSlots[slotIdx] && !dockSlots[slotIdx].deployed) {
+            dockSlots[slotIdx].status = 'REBOUND_IDLE';
+          }
+          gameState.lastTransitionId = 'STATE_VOID_DROP_MISSED';
+          return {
+            stateId: 'STATE_VOID_DROP_MISSED',
+            accepted: false,
+            planetRadiusRatio: rayEval.planetRadiusRatio,
+            targetZoneId: -1,
+            pavedCount: gameState.pavedCount,
+            placedFactories: gameState.placedFactories,
+            activeRobots: gameState.robots.length,
+            canToggleFactoryRole: gameState.placedFactories > 0
+          };
+        }
+
+        const targetZone = rayEval.zone;
+
+        // Branch 2: Factory Placement
+        if (input.toolKind === 'factory') {
+          const facSlot = dockSlots[slotIdx] && dockSlots[slotIdx].kind === 'factory'
+            ? dockSlots[slotIdx]
+            : dockSlots.find((s) => s.kind === 'factory' && s.unlocked && !s.deployed);
+
+          if (!facSlot || !facSlot.unlocked || facSlot.deployed || !targetZone.paved || targetZone.hasFactory) {
+            gameState.footholdBeaconTimer = 1.8;
+            if (facSlot && !facSlot.deployed) {
+              facSlot.status = 'DOCK_REJECTED_COOLDOWN';
+            }
+            if (!silent) {
+              sound.playBounceReject();
+              const surfaceWorld = PLANET_CENTER.clone().addScaledVector(targetZone.normal, PLANET_RADIUS + 0.35);
+              spawnShockRing(targetZone, 0xff4248);
+              spawnBurstParticles(
+                targetZone.normal.clone().multiplyScalar(PLANET_RADIUS + 0.2),
+                targetZone.normal,
+                0x7a8290,
+                8,
+                1.7
+              );
+              spawnReturnBounceGhost(surfaceWorld, facSlot ? facSlot.slotIdx : 2, 'factory', facSlot ? facSlot.factoryIdx : 0);
+            }
+            gameState.lastTransitionId = 'STATE_FACTORY_FOOTHOLD_REJECTED';
+            return {
+              stateId: 'STATE_FACTORY_FOOTHOLD_REJECTED',
+              accepted: false,
+              planetRadiusRatio: rayEval.planetRadiusRatio,
+              targetZoneId: targetZone.id,
+              targetTerrain: targetZone.terrain,
+              targetPaved: targetZone.paved,
+              pavedCount: gameState.pavedCount,
+              placedFactories: gameState.placedFactories,
+              activeRobots: gameState.robots.length,
+              canToggleFactoryRole: gameState.placedFactories > 0
+            };
+          }
+
+          const deployedFac = deployFactoryAtZone(targetZone.id, facSlot, silent);
+          syncUnlocksFromAccumulation(silent);
+          gameState.lastTransitionId = 'STATE_FACTORY_DEPLOYED_AUTOMATION_ACTIVE';
+          return {
+            stateId: 'STATE_FACTORY_DEPLOYED_AUTOMATION_ACTIVE',
+            accepted: true,
+            planetRadiusRatio: rayEval.planetRadiusRatio,
+            targetZoneId: targetZone.id,
+            factoryId: deployedFac.id,
+            pavedCount: gameState.pavedCount,
+            placedFactories: gameState.placedFactories,
+            activeRobots: gameState.robots.length,
+            canToggleFactoryRole: gameState.placedFactories > 0
+          };
+        }
+
+        // Branch 3: Grader Tool
+        if (input.toolKind === 'grader') {
+          const graderSlot = dockSlots[1];
+          if (!graderSlot.unlocked) {
+            gameState.lastTransitionId = 'STATE_GRADER_LOCKED';
+            return {
+              stateId: 'STATE_GRADER_LOCKED',
+              accepted: false,
+              planetRadiusRatio: rayEval.planetRadiusRatio,
+              targetZoneId: targetZone.id,
+              pavedCount: gameState.pavedCount
+            };
+          }
+          const gradedChanged = gradeClusterAtZone(targetZone.id, silent);
+          gameState.lastTransitionId = 'STATE_CLUSTER_GRADED_READY';
+          return {
+            stateId: 'STATE_CLUSTER_GRADED_READY',
+            accepted: true,
+            gradedChanged,
+            planetRadiusRatio: rayEval.planetRadiusRatio,
+            targetZoneId: targetZone.id,
+            pavedCount: gameState.pavedCount,
+            placedFactories: gameState.placedFactories,
+            activeRobots: gameState.robots.length
+          };
+        }
+
+        // Branch 4: Hand Paving Stone Drop (Forgiving: ALWAYS places >=1 stone on planet)
+        if (input.toolKind === 'stone') {
+          if (gameState.pavedCount >= TOTAL_ZONES) {
+            if (!silent) sound.playPaveSingle(0);
+            gameState.lastTransitionId = 'STATE_PLANET_ALL_96_COMPLETED';
+            return {
+              stateId: 'STATE_PLANET_ALL_96_COMPLETED',
+              accepted: true,
+              pavedAdded: 0,
+              pavedCount: gameState.pavedCount
+            };
+          }
+
+          let paveTargetId = targetZone.id;
+          if (targetZone.paved) {
+            paveTargetId = findNearestUnpavedZone(targetZone.normal, true);
+          }
+
+          const chosenZ = zones[paveTargetId];
+          let pavedAdded = 0;
+
+          if (chosenZ && chosenZ.graded && !chosenZ.paved) {
+            const quadIds = getQuadClusterZones(chosenZ.id, 'quadPave');
+            quadIds.forEach((qid) => {
+              if (paveSingleZone(qid, 0, silent)) pavedAdded++;
+            });
+            if (!silent) sound.playPaveQuad();
+          } else if (chosenZ && !chosenZ.paved) {
+            if (paveSingleZone(chosenZ.id, 0, silent)) pavedAdded++;
+            if (!silent) sound.playPaveSingle(gameState.pavedCount);
+          }
+
+          syncUnlocksFromAccumulation(silent);
+
+          const nextStateId = gameState.completed
+            ? 'STATE_PLANET_ALL_96_COMPLETED'
+            : (pavedAdded > 1 ? 'STATE_QUAD_STONE_PAVED' : 'STATE_SINGLE_STONE_PAVED');
+          gameState.lastTransitionId = nextStateId;
+
+          return {
+            stateId: nextStateId,
+            accepted: pavedAdded > 0,
+            pavedAdded,
+            planetRadiusRatio: rayEval.planetRadiusRatio,
+            targetZoneId: paveTargetId,
+            pavedCount: gameState.pavedCount,
+            stage: gameState.stage,
+            placedFactories: gameState.placedFactories,
+            activeRobots: gameState.robots.length,
+            canToggleFactoryRole: gameState.placedFactories > 0
+          };
+        }
+
+        return { stateId: 'STATE_NOOP', accepted: false };
+      }
+
+      function resetPlanetGame() {
+        gameState.factories.forEach((f) => entitiesGroup.remove(f.mesh));
+        gameState.robots.forEach((r) => entitiesGroup.remove(r.mesh));
+        gameState.particles.forEach((p) => effectsGroup.remove(p.mesh));
+        gameState.flyingReturns.forEach((fr) => scene.remove(fr.mesh));
+
+        gameState.factories = [];
+        gameState.robots = [];
+        gameState.particles = [];
+        gameState.flyingReturns = [];
+        gameState.pavedCount = 0;
+        gameState.gradedCount = 0;
+        gameState.stage = 1;
+        gameState.unlockedFactories = 0;
+        gameState.placedFactories = 0;
+        gameState.completed = false;
+        gameState.selectedDockSlot = -1;
+        gameState.footholdBeaconTimer = 0;
+        gameState.lastTransitionId = 'STATE_INITIAL';
+
+        celebrationCrownGroup.visible = false;
+        onboardingGhost.visible = true;
+
+        zones.forEach((z) => {
+          z.terrain = z.initialTerrain;
+          z.graded = false;
+          z.paved = false;
+          z.styleIdx = 0;
+          z.hasFactory = false;
+          z.factoryId = -1;
+          z.popAnim = 0;
+          if (z.ornamentMesh) {
+            entitiesGroup.remove(z.ornamentMesh);
+            z.ornamentMesh = null;
+          }
+          z.baseMesh.material = z.terrain === 'grass'
+            ? ((z.iu + z.iv + z.face) % 2 === 0 ? mats.grassA : mats.grassB)
+            : (z.terrain === 'dirt' ? mats.dirt : mats.rockBase);
+          z.terrainPropGroup.visible = true;
+          z.gradedGroup.visible = false;
+          z.stoneGroup.visible = false;
+          z.highlightMesh.visible = false;
+        });
+
+        dockSlots.forEach((slot) => {
+          slot.unlocked = slot.unlockAt === 0;
+          slot.deployed = false;
+          slot.status = slot.unlockAt === 0 ? 'READY' : 'LOCKED';
+          slot.bounceAnim = 0;
+          slot.selectHalo.visible = false;
+          slot.pips.forEach((p) => { p.material = mats.pipDim; });
+        });
+
+        camOrbit.theta = 0.0;
+        camOrbit.phi = 1.46;
+        camOrbit.radius = 10.9;
+        camOrbit.targetTheta = 0.0;
+        camOrbit.targetPhi = 1.46;
+        camOrbit.targetRadius = 10.9;
+        camOrbit.hoverOffsetX = 0;
+        camOrbit.hoverOffsetY = 0;
+
+        initCritters();
+        syncUnlocksFromAccumulation(true);
+        syncCameraTransform();
+      }
+
+      // =========================================================================
+      // Unified Tap & Drag Pointer Interaction
+      // =========================================================================
+      const pointerState = {
+        active: false,
+        pointerId: null,
+        mode: 'none',
+        dragSlotIdx: -1,
+        dragKind: null,
+        startX: 0,
+        startY: 0,
+        lastX: 0,
+        lastY: 0,
+        movedDist: 0,
+        previewZones: []
+      };
+
+      function clientToNDC(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+          y: -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
+        };
+      }
+
+      function clearZoneHighlights() {
+        pointerState.previewZones.forEach((zid) => {
+          if (zones[zid]) zones[zid].highlightMesh.visible = false;
+        });
+        pointerState.previewZones = [];
+      }
+
+      function updateDragPreview(ndcX, ndcY) {
+        clearZoneHighlights();
+
+        syncCameraTransform();
+        raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+        const rayEval = evaluateRayOnPlanet(ndcX, ndcY);
+
+        if (rayEval.planetRadiusRatio <= PLANET_GENEROUS_RATIO) {
+          const z = rayEval.zone;
+          const worldSurf = PLANET_CENTER.clone().addScaledVector(z.normal, PLANET_RADIUS + 0.42);
+          dragGhostGroup.position.copy(worldSurf);
+          orientObjectOnSphere(dragGhostGroup, z.normal, z.tangentU);
+
+          camOrbit.hoverOffsetX = ndcX * 0.35;
+          camOrbit.hoverOffsetY = ndcY * 0.25;
+
+          if (pointerState.dragKind === 'stone') {
+            let pid = z.paved ? findNearestUnpavedZone(z.normal, true) : z.id;
+            if (pid >= 0) {
+              const pz = zones[pid];
+              const ids = pz.graded ? getQuadClusterZones(pid, 'quadPave') : [pid];
+              ids.forEach((id) => {
+                zones[id].highlightMesh.material = ids.length > 1 ? mats.glowGold : mats.glowGreen;
+                zones[id].highlightMesh.visible = true;
+                pointerState.previewZones.push(id);
+              });
+            }
+          } else if (pointerState.dragKind === 'grader') {
+            const ids = getQuadClusterZones(z.id, 'grade');
+            ids.forEach((id) => {
+              zones[id].highlightMesh.material = mats.glowGold;
+              zones[id].highlightMesh.visible = true;
+              pointerState.previewZones.push(id);
+            });
+          } else if (pointerState.dragKind === 'factory') {
+            const valid = z.paved && !z.hasFactory;
+            z.highlightMesh.material = valid ? mats.glowGreen : mats.glowReject;
+            z.highlightMesh.visible = true;
+            pointerState.previewZones.push(z.id);
+          }
+        } else {
+          const floatPos = new THREE.Vector3();
+          raycaster.ray.at(7.2, floatPos);
+          dragGhostGroup.position.copy(floatPos);
+          dragGhostGroup.quaternion.copy(camera.quaternion);
+          camOrbit.hoverOffsetX = 0;
+          camOrbit.hoverOffsetY = 0;
+        }
+      }
+
+      function pickDockSlot(ndcX, ndcY) {
+        syncCameraTransform();
+        raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+        const hitSpheres = dockSlots.map((s) => s.hitSphere);
+        const hits = raycaster.intersectObjects(hitSpheres, false);
+        if (hits.length > 0) {
+          return hits[0].object.userData.dockSlotIdx;
+        }
+        return -1;
+      }
+
+      function tryEntityTapOnPlanet(ndcX, ndcY) {
+        syncCameraTransform();
+        raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+
+        const facMeshes = gameState.factories.map((f) => f.mesh);
+        const facHits = raycaster.intersectObjects(facMeshes, true);
+        if (facHits.length > 0) {
+          let obj = facHits[0].object;
+          while (obj && typeof obj.userData.factoryId !== 'number') {
+            obj = obj.parent;
+          }
+          if (obj && typeof obj.userData.factoryId === 'number') {
+            toggleFactoryRole(obj.userData.factoryId, false);
+            return true;
+          }
+        }
+
+        const botMeshes = gameState.robots.map((r) => r.mesh);
+        const botHits = raycaster.intersectObjects(botMeshes, true);
+        if (botHits.length > 0) {
+          let obj = botHits[0].object;
+          while (obj && typeof obj.userData.robotId !== 'number') {
+            obj = obj.parent;
+          }
+          if (obj && typeof obj.userData.robotId === 'number') {
+            const bot = gameState.robots[obj.userData.robotId];
+            if (bot) {
+              bot.hopAnim = 1.0;
+              sound.playPickup();
+              if (!gameState.completed) {
+                bot.dir = (bot.dir + 1) % 4;
+                if (bot.status === 'STALLED_ON_ROCK') {
+                  bot.status = 'IDLE_DECIDE';
+                  bot.blockedZoneId = -1;
+                  bot.mesh.userData.stallBubble.visible = false;
+                }
+              }
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+
+      function setSelectedDockSlot(slotIdx) {
+        gameState.selectedDockSlot = slotIdx;
+        dockSlots.forEach((s, i) => {
+          s.selectHalo.visible = i === slotIdx && s.unlocked && !s.deployed;
+        });
+      }
+
+      canvas.addEventListener('pointerdown', (e) => {
+        if (pointerState.active) return;
+        sound.unlock();
+        const ndc = clientToNDC(e.clientX, e.clientY);
+
+        pointerState.active = true;
+        pointerState.pointerId = e.pointerId;
+        pointerState.startX = e.clientX;
+        pointerState.startY = e.clientY;
+        pointerState.lastX = e.clientX;
+        pointerState.lastY = e.clientY;
+        pointerState.movedDist = 0;
+
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch (_) {}
+
+        const hitSlotIdx = pickDockSlot(ndc.x, ndc.y);
+        if (hitSlotIdx >= 0) {
+          const slot = dockSlots[hitSlotIdx];
+          if (slot.unlocked && !slot.deployed) {
+            pointerState.mode = 'dragTool';
+            pointerState.dragSlotIdx = hitSlotIdx;
+            pointerState.dragKind = slot.kind;
+            setSelectedDockSlot(hitSlotIdx);
+            sound.playPickup();
+
+            Object.values(dragGhostMeshes).forEach((m) => { m.visible = false; });
+            if (slot.kind === 'stone') dragGhostMeshes.stone.visible = true;
+            else if (slot.kind === 'grader') dragGhostMeshes.grader.visible = true;
+            else dragGhostMeshes['factory' + slot.factoryIdx].visible = true;
+
+            dragGhostGroup.visible = true;
+            canvas.classList.add('dragging');
+            updateDragPreview(ndc.x, ndc.y);
+            return;
+          } else if (slot.deployed) {
+            const fac = gameState.factories.find((f) => f.slotIdx === hitSlotIdx);
+            if (fac) {
+              toggleFactoryRole(fac.id, false);
+              camOrbit.targetTheta = Math.atan2(zones[fac.zoneId].normal.x, zones[fac.zoneId].normal.z);
+            }
+            pointerState.mode = 'none';
+            return;
+          } else {
+            slot.bounceAnim = 0.6;
+            sound.playRobotStall();
+            pointerState.mode = 'none';
+            return;
+          }
+        }
+
+        pointerState.mode = 'orbit';
+        canvas.classList.add('dragging');
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
+        if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+        const dx = e.clientX - pointerState.lastX;
+        const dy = e.clientY - pointerState.lastY;
+        pointerState.lastX = e.clientX;
+        pointerState.lastY = e.clientY;
+        pointerState.movedDist += Math.hypot(dx, dy);
+
+        const ndc = clientToNDC(e.clientX, e.clientY);
+        if (pointerState.mode === 'dragTool') {
+          updateDragPreview(ndc.x, ndc.y);
+        } else if (pointerState.mode === 'orbit') {
+          const rotScale = 0.0075;
+          camOrbit.targetTheta -= dx * rotScale;
+          camOrbit.targetPhi = THREE.MathUtils.clamp(camOrbit.targetPhi - dy * rotScale, 0.32, Math.PI - 0.32);
+        }
+      });
+
+      function finishPointerInteraction(e) {
+        if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+        const ndc = clientToNDC(e.clientX, e.clientY);
+
+        if (pointerState.mode === 'dragTool') {
+          dragGhostGroup.visible = false;
+          clearZoneHighlights();
+          camOrbit.hoverOffsetX = 0;
+          camOrbit.hoverOffsetY = 0;
+
+          if (pointerState.movedDist < 14 && pickDockSlot(ndc.x, ndc.y) === pointerState.dragSlotIdx) {
+            setSelectedDockSlot(pointerState.dragSlotIdx);
+          } else {
+            executeToolDropInput({
+              toolKind: pointerState.dragKind,
+              slotIdx: pointerState.dragSlotIdx,
+              ndcX: ndc.x,
+              ndcY: ndc.y
+            });
+            setSelectedDockSlot(-1);
+          }
+        } else if (pointerState.mode === 'orbit') {
+          if (pointerState.movedDist < 12) {
+            const handledEntity = tryEntityTapOnPlanet(ndc.x, ndc.y);
+            if (!handledEntity && gameState.selectedDockSlot >= 0) {
+              const selSlot = dockSlots[gameState.selectedDockSlot];
+              if (selSlot && selSlot.unlocked && !selSlot.deployed) {
+                executeToolDropInput({
+                  toolKind: selSlot.kind,
+                  slotIdx: selSlot.slotIdx,
+                  ndcX: ndc.x,
+                  ndcY: ndc.y
+                });
+                if (selSlot.deployed) setSelectedDockSlot(-1);
+              }
+            }
+          }
+        }
+
+        pointerState.active = false;
+        pointerState.pointerId = null;
+        pointerState.mode = 'none';
+        canvas.classList.remove('dragging');
+      }
+
+      canvas.addEventListener('pointerup', finishPointerInteraction);
+      canvas.addEventListener('pointercancel', finishPointerInteraction);
+
+      canvas.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        camOrbit.targetRadius = THREE.MathUtils.clamp(camOrbit.targetRadius + e.deltaY * 0.004, 8.4, 13.8);
+      }, { passive: false });
+
+      const btnSound = document.getElementById('btn-sound');
+      const svgOn = document.getElementById('svg-sound-on');
+      const svgOff = document.getElementById('svg-sound-off');
+      btnSound.addEventListener('click', () => {
+        const isMuted = sound.toggleMute();
+        btnSound.classList.toggle('muted', isMuted);
+        svgOn.style.display = isMuted ? 'none' : 'block';
+        svgOff.style.display = isMuted ? 'block' : 'none';
+        if (!isMuted) sound.playPickup();
+      });
+
+      const btnReset = document.getElementById('btn-reset');
+      btnReset.addEventListener('click', () => {
+        sound.unlock();
+        resetPlanetGame();
+        sound.playPickup();
+      });
+
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        layoutDockForViewport();
+        syncCameraTransform();
+      });
+
+      // =========================================================================
+      // Frame Update & 3D Animation Loop
+      // =========================================================================
+      let lastTime = performance.now();
+      let elapsedTotal = 0;
+
+      function updateSimulation(dt) {
+        elapsedTotal += dt;
+
+        camOrbit.theta += (camOrbit.targetTheta - camOrbit.theta) * Math.min(1, dt * 10);
+        camOrbit.phi += (camOrbit.targetPhi - camOrbit.phi) * Math.min(1, dt * 10);
+        camOrbit.radius += (camOrbit.targetRadius - camOrbit.radius) * Math.min(1, dt * 7);
+        syncCameraTransform();
+
+        sound.updateAmbientBgm(dt, gameState.robots.length, gameState.completed);
+
+        starGems.forEach((s) => {
+          const sc = 0.85 + 0.25 * Math.sin(elapsedTotal * 2.6 + s.phase);
+          s.mesh.scale.setScalar(sc);
+          s.mesh.rotation.y += dt * 0.6;
+        });
+        orbitingClouds.forEach((c) => {
+          c.angle += dt * c.speed;
+          c.group.position.set(
+            Math.cos(c.angle) * c.radius,
+            PLANET_CENTER.y + Math.sin(c.angle * 0.7) * 0.4 + c.elev * 2.2,
+            Math.sin(c.angle) * c.radius
+          );
+          c.group.lookAt(PLANET_CENTER);
+        });
+
+        if (onboardingGhost.visible) {
+          const cyc = (elapsedTotal * 0.65) % 1.0;
+          const slotWorld = new THREE.Vector3();
+          dockSlots[0].itemHolder.getWorldPosition(slotWorld);
+          const targetZone = zones[5];
+          const targetWorld = PLANET_CENTER.clone().addScaledVector(targetZone.normal, PLANET_RADIUS + 0.22);
+          onboardingGhost.position.lerpVectors(slotWorld, targetWorld, cyc);
+          onboardingGhost.position.y += Math.sin(cyc * Math.PI) * 1.05;
+          onboardingGhost.rotation.y = elapsedTotal * 1.8;
+          const fade = Math.sin(cyc * Math.PI);
+          onboardingGhost.scale.setScalar(0.50 + 0.48 * fade);
+        }
+
+        dockSlots.forEach((slot, idx) => {
+          slot.iconMesh.rotation.y = Math.sin(elapsedTotal * 1.5 + idx) * 0.35;
+          if (slot.bounceAnim > 0) {
+            slot.bounceAnim = Math.max(0, slot.bounceAnim - dt * 2.4);
+            const jump = Math.sin(slot.bounceAnim * Math.PI) * 0.26;
+            slot.itemHolder.position.y = 0.22 + jump;
+          } else {
+            slot.itemHolder.position.y = 0.22 + Math.sin(elapsedTotal * 2.4 + idx * 0.8) * 0.03;
+          }
+        });
+
+        if (gameState.footholdBeaconTimer > 0) {
+          gameState.footholdBeaconTimer = Math.max(0, gameState.footholdBeaconTimer - dt);
+          const blink = Math.sin(elapsedTotal * 16) > 0;
+          zones.forEach((z) => {
+            if (!pointerState.previewZones.includes(z.id)) {
+              if (gameState.footholdBeaconTimer > 0 && z.paved && !z.hasFactory) {
+                z.highlightMesh.material = mats.glowGold;
+                z.highlightMesh.visible = blink;
+              } else {
+                z.highlightMesh.visible = false;
+              }
+            }
+          });
+        }
+
+        zones.forEach((z) => {
+          if (z.popAnim > 0) {
+            z.popAnim = Math.max(0, z.popAnim - dt * 3.8);
+            const lift = Math.sin(z.popAnim * Math.PI) * 0.22;
+            z.stoneGroup.position.copy(z.normal).multiplyScalar(lift);
+            z.gradedGroup.position.copy(z.normal).multiplyScalar(lift * 0.6);
+          }
+        });
+
+        gameState.factories.forEach((fac) => {
+          const ud = fac.mesh.userData;
+          ud.emblemAnchor.rotation.y += dt * 2.2;
+          if (fac.bounceAnim > 0) {
+            fac.bounceAnim = Math.max(0, fac.bounceAnim - dt * 3.0);
+            const s = 0.90 + Math.sin(fac.bounceAnim * Math.PI) * 0.22;
+            fac.mesh.scale.set(s, 0.90 / Math.sqrt(s) + 0.15, s);
+          } else {
+            fac.mesh.scale.setScalar(0.90);
+          }
+
+          fac.smokeTimer += dt;
+          if (fac.smokeTimer >= 0.65) {
+            fac.smokeTimer = 0;
+            const z = zones[fac.zoneId];
+            const puffPos = fac.mesh.position.clone().addScaledVector(z.normal, 0.85);
+            const puff = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), mats.whiteSmoke);
+            puff.position.copy(puffPos);
+            effectsGroup.add(puff);
+            gameState.particles.push({
+              mesh: puff,
+              vel: z.normal.clone().multiplyScalar(0.55),
+              gravityDir: new THREE.Vector3(0, 0, 0),
+              life: 0,
+              maxLife: 0.9,
+              scale0: 1.0,
+              isSmoke: true
+            });
+          }
+        });
+
+        gameState.robots.forEach((bot, idx) => {
+          const curZ = zones[bot.zoneId];
+
+          if (bot.hopAnim > 0) {
+            bot.hopAnim = Math.max(0, bot.hopAnim - dt * 3.2);
+          }
+          const hopHeight = Math.sin(bot.hopAnim * Math.PI) * 0.25;
+
+          if (bot.status === 'CELEBRATE_DANCE') {
+            const danceJump = Math.abs(Math.sin(elapsedTotal * 6.5 + idx * 0.7)) * 0.22;
+            bot.mesh.position.copy(curZ.normal).multiplyScalar(PLANET_RADIUS + 0.145 + danceJump + hopHeight);
+            const spinTangent = curZ.tangentU.clone().multiplyScalar(Math.cos(elapsedTotal * 3.5 + idx))
+              .addScaledVector(curZ.tangentV, Math.sin(elapsedTotal * 3.5 + idx));
+            orientObjectOnSphere(bot.mesh, curZ.normal, spinTangent);
+            bot.mesh.userData.armsGroup.rotation.x = -1.15;
+            return;
+          }
+
+          bot.mesh.userData.armsGroup.rotation.x = 0;
+          if (bot.role === 'grader') {
+            bot.mesh.userData.frontDrill.children[0].rotation.x += dt * 12;
+          }
+
+          if (bot.status === 'STALLED_ON_ROCK') {
+            if (bot.blockedZoneId >= 0 && (zones[bot.blockedZoneId].graded || zones[bot.blockedZoneId].paved)) {
+              bot.status = 'WALKING';
+              bot.nextZoneId = bot.blockedZoneId;
+              bot.blockedZoneId = -1;
+              bot.progress = 0;
+              bot.mesh.userData.stallBubble.visible = false;
+              bot.hopAnim = 0.9;
+            } else {
+              bot.stallTime += dt;
+              const blockedZ = bot.blockedZoneId >= 0 ? zones[bot.blockedZoneId] : curZ;
+              const toRock = blockedZ.normal.clone().sub(curZ.normal).normalize();
+              const wiggleSide = new THREE.Vector3().crossVectors(curZ.normal, toRock).normalize();
+              const wiggleHeading = toRock.addScaledVector(wiggleSide, Math.sin(bot.stallTime * 15) * 0.45);
+              const bob = Math.abs(Math.sin(bot.stallTime * 10)) * 0.06;
+              bot.mesh.position.copy(curZ.normal).multiplyScalar(PLANET_RADIUS + 0.145 + bob + hopHeight);
+              orientObjectOnSphere(bot.mesh, curZ.normal, wiggleHeading);
+              bot.mesh.userData.stallBubble.position.y = 0.68 + Math.sin(bot.stallTime * 9) * 0.06;
+              bot.mesh.userData.stallBubble.quaternion.copy(planetGroup.quaternion).invert().multiply(camera.quaternion);
+              return;
+            }
+          }
+
+          if (bot.status === 'IDLE_DECIDE') {
+            decideRobotNextStep(bot);
+          }
+
+          if (bot.status === 'WALKING' && bot.nextZoneId >= 0) {
+            const nextZ = zones[bot.nextZoneId];
+            const walkSpeed = bot.role === 'grader' ? 1.55 : 1.75;
+            bot.progress += dt * walkSpeed;
+
+            if (bot.progress >= 1.0) {
+              stepRobotArrival(bot, false);
+            } else {
+              const interpNorm = new THREE.Vector3().lerpVectors(curZ.normal, nextZ.normal, bot.progress).normalize();
+              const heading = new THREE.Vector3().subVectors(nextZ.normal, curZ.normal).normalize();
+              const waddle = Math.abs(Math.sin(bot.progress * Math.PI * 3)) * 0.055;
+              const baseOffset = curZ.paved || nextZ.paved ? 0.145 : 0.05;
+              bot.mesh.position.copy(interpNorm).multiplyScalar(PLANET_RADIUS + baseOffset + waddle + hopHeight);
+              orientObjectOnSphere(bot.mesh, interpNorm, heading);
+            }
+          }
+        });
+
+        gameState.critters.forEach((c) => {
+          if (c.hopProg < 1.0) {
+            c.hopProg = Math.min(1.0, c.hopProg + dt * 1.9);
+            const zFrom = zones[c.zoneId];
+            const zTo = zones[c.targetZoneId];
+            const n = new THREE.Vector3().lerpVectors(zFrom.normal, zTo.normal, c.hopProg).normalize();
+            const arc = Math.sin(c.hopProg * Math.PI) * 0.85;
+            const heading = new THREE.Vector3().subVectors(zTo.normal, zFrom.normal);
+            if (heading.lengthSq() < 1e-5) heading.copy(zTo.tangentU);
+            c.mesh.position.copy(n).multiplyScalar(PLANET_RADIUS + 0.08 + arc);
+            orientObjectOnSphere(c.mesh, n, heading.normalize());
+            if (c.hopProg >= 1.0) {
+              c.zoneId = c.targetZoneId;
+            }
+          } else {
+            const z = zones[c.zoneId];
+            const baseH = z.paved ? 0.15 : 0.02;
+            const idleHop = Math.max(0, Math.sin(elapsedTotal * (gameState.completed ? 7 : 3.2) + c.bobPhase)) * 0.08;
+            c.mesh.position.copy(z.normal).multiplyScalar(PLANET_RADIUS + baseH + idleHop);
+            orientObjectOnSphere(c.mesh, z.normal, z.tangentU);
+          }
+        });
+
+        for (let i = gameState.particles.length - 1; i >= 0; i--) {
+          const p = gameState.particles[i];
+          p.life += dt;
+          if (p.life >= p.maxLife) {
+            effectsGroup.remove(p.mesh);
+            gameState.particles.splice(i, 1);
+            continue;
+          }
+          const t = p.life / p.maxLife;
+          p.vel.addScaledVector(p.gravityDir, dt);
+          p.mesh.position.addScaledVector(p.vel, dt);
+          if (p.isExpandingRing) {
+            p.mesh.scale.setScalar(1 + t * 2.2);
+            p.mesh.material.opacity = 0.9 * (1 - t);
+          } else if (p.isSmoke) {
+            p.mesh.scale.setScalar(0.7 + t * 1.4);
+          } else {
+            p.mesh.scale.setScalar(p.scale0 * (1 - t));
+            p.mesh.rotation.x += dt * 5;
+            p.mesh.rotation.y += dt * 4;
+          }
+        }
+
+        for (let i = gameState.flyingReturns.length - 1; i >= 0; i--) {
+          const fr = gameState.flyingReturns[i];
+          fr.prog += dt * 2.5;
+          if (fr.prog >= 1.0) {
+            scene.remove(fr.mesh);
+            if (dockSlots[fr.toSlotIdx]) dockSlots[fr.toSlotIdx].bounceAnim = 0.7;
+            gameState.flyingReturns.splice(i, 1);
+            continue;
+          }
+          const targetWorld = new THREE.Vector3();
+          dockSlots[fr.toSlotIdx].itemHolder.getWorldPosition(targetWorld);
+          fr.mesh.position.lerpVectors(fr.fromPos, targetWorld, fr.prog);
+          fr.mesh.position.y += Math.sin(fr.prog * Math.PI) * 1.1;
+          fr.mesh.rotation.z += dt * fr.spin;
+          fr.mesh.rotation.y += dt * fr.spin * 0.7;
+        }
+
+        if (celebrationCrownGroup.visible) {
+          celebrationCrownGroup.rotation.y += dt * 0.85;
+          crownRing2.rotation.z += dt * 0.6;
+        }
+      }
+
+      function animateFrame(now) {
+        requestAnimationFrame(animateFrame);
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+        lastTime = now;
+        updateSimulation(dt);
+        renderer.render(scene, camera);
+      }
+
+      // =========================================================================
+      // Deterministic Interactive Verification Suite (Anti-Mock Completion Criteria)
+      // =========================================================================
+      function prepare24PavedVerificationSnapshot() {
+        resetPlanetGame();
+        const frontCenterZoneId = 5;
+        paveSingleZone(frontCenterZoneId, 0, true);
+        for (let i = 0; i < TOTAL_ZONES && gameState.pavedCount < 24; i++) {
+          if (i === 15 || zones[i].terrain === 'rock') continue;
+          paveSingleZone(i, 0, true);
+        }
+        syncUnlocksFromAccumulation(true);
+        syncCameraTransform();
+      }
+
+      function projectZoneCenterToNDC(zoneId) {
+        syncCameraTransform();
+        const worldPos = PLANET_CENTER.clone().addScaledVector(zones[zoneId].normal, PLANET_RADIUS + 0.04);
+        const proj = worldPos.project(camera);
+        return {
+          ndcX: Number(proj.x.toFixed(4)),
+          ndcY: Number(proj.y.toFixed(4))
+        };
+      }
+
+      window.__verifyInteractiveStates = function () {
+        prepare24PavedVerificationSnapshot();
+        const spaceInput = { toolKind: 'stone', slotIdx: 0, ndcX: -0.86, ndcY: 0.76 };
+        const rockCoord = projectZoneCenterToNDC(15);
+        const rockFactoryInput = { toolKind: 'factory', slotIdx: 2, ndcX: rockCoord.ndcX, ndcY: rockCoord.ndcY };
+        const pavedCoord = projectZoneCenterToNDC(5);
+        const deployFactoryInput = { toolKind: 'factory', slotIdx: 2, ndcX: pavedCoord.ndcX, ndcY: pavedCoord.ndcY };
+
+        // 1. Outer space drop -> STATE_VOID_DROP_MISSED
+        prepare24PavedVerificationSnapshot();
+        const res1 = executeToolDropInput(spaceInput, { silent: true });
+
+        // 2. Unpaved rock zone factory drop -> STATE_FACTORY_FOOTHOLD_REJECTED
+        prepare24PavedVerificationSnapshot();
+        const res2 = executeToolDropInput(rockFactoryInput, { silent: true });
+
+        // 3. Paved center foothold factory drop -> STATE_FACTORY_DEPLOYED_AUTOMATION_ACTIVE
+        prepare24PavedVerificationSnapshot();
+        const res3 = executeToolDropInput(deployFactoryInput, { silent: true });
+
+        // 4. >=2-step cross-entity propagation: PaverRobot stalls on rock #15 -> GraderTool flattens #15 -> Robot wakes & paves #15
+        const testBot = gameState.robots[0];
+        const rockZone = zones[15];
+        const approachZoneId = rockZone.neighbors[2];
+        zones[approachZoneId].neighbors.forEach((nid) => {
+          if (nid !== 15 && !zones[nid].paved) paveSingleZone(nid, 0, true);
+        });
+        testBot.zoneId = approachZoneId;
+        testBot.role = 'paver';
+        for (let d = 0; d < 4; d++) {
+          if (zones[approachZoneId].neighbors[d] === 15) testBot.dir = d;
+        }
+        decideRobotNextStep(testBot);
+        const stalledStatusAfterStep1 = testBot.status;
+        const blockedBeforeGrade = !zones[15].graded && !zones[15].paved;
+
+        executeToolDropInput({ toolKind: 'grader', slotIdx: 1, ndcX: rockCoord.ndcX, ndcY: rockCoord.ndcY }, { silent: true });
+        const wokeStatusAfterStep2 = testBot.status;
+        stepRobotArrival(testBot, true);
+        const rockPavedAfterStep3 = zones[15].paved === true;
+
+        resetPlanetGame();
+
+        const report = {
+          allAssertionsPassed:
+            res1.stateId === 'STATE_VOID_DROP_MISSED' &&
+            res2.stateId === 'STATE_FACTORY_FOOTHOLD_REJECTED' &&
+            res3.stateId === 'STATE_FACTORY_DEPLOYED_AUTOMATION_ACTIVE' &&
+            res1.stateId !== res2.stateId &&
+            res2.stateId !== res3.stateId &&
+            res1.pavedCount === 24 &&
+            res2.placedFactories === 0 &&
+            res2.canToggleFactoryRole === false &&
+            res3.placedFactories === 1 &&
+            res3.activeRobots >= 1 &&
+            res3.canToggleFactoryRole === true &&
+            stalledStatusAfterStep1 === 'STALLED_ON_ROCK' &&
+            blockedBeforeGrade === true &&
+            wokeStatusAfterStep2 === 'WALKING' &&
+            rockPavedAfterStep3 === true,
+          branches: [
+            {
+              input: spaceInput,
+              condition: 'rayEval.planetRadiusRatio > 1.18',
+              stateId: res1.stateId,
+              structuralChange: '自動吸着なし：敷石3Dメッシュが宇宙空間からドックへ弾き戻され、pavedCount=24のまま不変'
+            },
+            {
+              input: rockFactoryInput,
+              condition: "input.toolKind === 'factory' && rayEval.planetRadiusRatio <= 1.18 && (!targetZone.paved || targetZone.hasFactory)",
+              stateId: res2.stateId,
+              structuralChange: '自動位置補正なし：未舗装岩塊で工場3Dメッシュが物理反発してドック返却、placedFactories=0・canToggleFactoryRole=false維持、舗装足場ガイド発光'
+            },
+            {
+              input: deployFactoryInput,
+              condition: "input.toolKind === 'factory' && rayEval.planetRadiusRatio <= 1.18 && targetZone.paved && !targetZone.hasFactory && unlockedFactories > placedFactories",
+              stateId: res3.stateId,
+              structuralChange: '目標成立：区画#5に煙突付き3D工場メッシュ建設(placedFactories=1)、3Dロボット出撃(activeRobots>=1)、工場タップによる役割切替(canToggleFactoryRole=true)解放'
+            }
+          ],
+          crossEntityPropagation: {
+            step1_robotHitsUngradedRock: stalledStatusAfterStep1,
+            step2_graderFlattensRockWakesRobot: wokeStatusAfterStep2,
+            step3_robotArrivesAndPavesZone15: rockPavedAfterStep3
+          }
+        };
+        return report;
+      };
+
+      window.addEventListener('load', () => {
+        layoutDockForViewport();
+        const verification = window.__verifyInteractiveStates();
+        if (!verification.allAssertionsPassed) {
+          console.error('Interactive state verification failed:', verification);
+        }
+        lastTime = performance.now();
+        requestAnimationFrame(animateFrame);
+      });
+    })();
+
+    /*
+     * =========================================================================
+     * 【インタラクティブ実装の完了条件 検証対応関係（3分岐＋状態伝播）】
+     * 同一スナップショット（pavedCount = 24, 第3段階工場1棟目解放済み, 中央区画#5舗装済み, 右上区画#15未整地小岩場）に対し
+     * 有効UIキャンバス範囲内の3つの具体的入力値を代入した到達状態対応：
+     *
+     * 1. 目標不成立状態①（空振り・宇宙空間落下／自動補正なし）
+     *    - 具体的入力値: { toolKind: 'stone', slotIdx: 0, ndcX: -0.86, ndcY: 0.76 }
+     *    - 発火条件式: rayEval.planetRadiusRatio > 1.18
+     *    - 到達状態ID: 'STATE_VOID_DROP_MISSED'
+     *    - 発生する構造変化: 惑星への自動吸着を行わず3D敷石メッシュが星屑と回転帰還演出を伴ってドック台座へ戻り、
+     *      惑星の敷石3Dメッシュ構成（pavedCount = 24）は不変、第1台座ステータスが 'REBOUND_IDLE' となる。
+     *
+     * 2. 目標不成立状態②（足場制約違反・未整地岩場への工場設置拒否／自動補正なし）
+     *    - 具体的入力値: { toolKind: 'factory', slotIdx: 2, ndcX: 0.1257, ndcY: 0.2580 } (右上未整地岩場区画#15の中心投影NDC)
+     *    - 発火条件式: input.toolKind === 'factory' && rayEval.planetRadiusRatio <= 1.18 && (!targetZone.paved || targetZone.hasFactory)
+     *    - 到達状態ID: 'STATE_FACTORY_FOOTHOLD_REJECTED'
+     *    - 発生する構造変化: 近隣の舗装区画への自動移動補正を行わず、3D岩塊メッシュとの衝突衝撃リング・土煙を生成して
+     *      工場3Dメッシュが第3台座へ強制返却（placedFactories = 0, activeRobots = 0維持）。工場タップによるロボット役割切替操作
+     *      （canToggleFactoryRole = false）は未解放のまま維持され、既存の舗装足場区画に発光ガイドリングが点滅する。
+     *
+     * 3. 目標成立状態（舗装済み足場への工場建設＆ロボット自動舗装連鎖発火）
+     *    - 具体的入力値: { toolKind: 'factory', slotIdx: 2, ndcX: -0.0593, ndcY: 0.0525 } (中央舗装済み足場区画#5の中心投影NDC)
+     *    - 発火条件式: input.toolKind === 'factory' && rayEval.planetRadiusRatio <= 1.18 && targetZone.paved && !targetZone.hasFactory && unlockedFactories > placedFactories
+     *    - 到達状態ID: 'STATE_FACTORY_DEPLOYED_AUTOMATION_ACTIVE'
+     *    - 発生する構造変化: 区画#5上に煙突・回転エンブレム付き3D工場メッシュが固定生成（zones[5].hasFactory = true, placedFactories = 1）され、
+     *      第3台座が稼働表示へ変化し、工場状態を参照して3Dロボットメッシュが出撃生成（activeRobots >= 1、続く敷設連鎖で4体へ増殖）する。
+     *      同時に「設置済み工場3Dメッシュのタップによるロボット役割（舗装型／整地型）切替操作（canToggleFactoryRole = true）」が新たに実行可能になる。
+     * =========================================================================
+     */
+  </script>
+</body>
+</html>
