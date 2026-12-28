@@ -1,0 +1,2561 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>🌊⭐🚩</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #7ec8f8;
+    touch-action: none;
+  }
+  #canvas-container {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* 完全ノーテキスト視覚誘導オーバーレイ（文字・数字ゼロ、純粋な図形と手シルエットのみ） */
+  #gesture-layer {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 10;
+  }
+  .gesture-hint {
+    position: absolute;
+    width: 84px;
+    height: 84px;
+    transform: translate(-50%, -50%);
+    opacity: 0;
+    transition: opacity 0.25s ease;
+    filter: drop-shadow(0 6px 14px rgba(10, 40, 80, 0.28));
+  }
+  .gesture-hint.visible {
+    opacity: 0.92;
+  }
+  /* ドラッグ引き絞りアニメーション（右から左後方へ引いて離す） */
+  @keyframes dragPullAnim {
+    0%   { transform: translate(-20%, -50%) scale(1.08); opacity: 0.0; }
+    15%  { transform: translate(-20%, -50%) scale(0.92); opacity: 0.95; }
+    62%  { transform: translate(-155%, -25%) scale(0.92); opacity: 0.95; }
+    78%  { transform: translate(-155%, -25%) scale(1.18); opacity: 0.85; }
+    100% { transform: translate(-155%, -25%) scale(1.28); opacity: 0.0; }
+  }
+  @keyframes dragTrailAnim {
+    0%, 15% { width: 12px; opacity: 0; }
+    60%     { width: 112px; opacity: 0.75; }
+    85%, 100% { width: 112px; opacity: 0; }
+  }
+  #drag-hint-wrap {
+    position: absolute;
+    left: 30%;
+    top: 56%;
+    width: 160px;
+    height: 90px;
+    transform: translate(-50%, -50%);
+    opacity: 0;
+    transition: opacity 0.3s ease;
+  }
+  #drag-hint-wrap.visible {
+    opacity: 1;
+  }
+  #drag-trail-bar {
+    position: absolute;
+    right: 48px;
+    top: 44px;
+    height: 12px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(255,230,100,0.9), rgba(255,255,255,0.2));
+    transform-origin: right center;
+    transform: rotate(-12deg);
+    animation: dragTrailAnim 2.1s infinite ease-in-out;
+  }
+  #drag-hand-svg {
+    position: absolute;
+    right: 12px;
+    top: 46px;
+    width: 64px;
+    height: 64px;
+    animation: dragPullAnim 2.1s infinite ease-in-out;
+  }
+
+  /* 単発タップ誘導＆2連タップ（目覚ましリカバリー）誘導 */
+  @keyframes singleTapAnim {
+    0%, 100% { transform: translate(-50%, -50%) scale(1.12); }
+    45%      { transform: translate(-50%, -42%) scale(0.86); }
+  }
+  @keyframes doubleTapAnim {
+    0%, 100% { transform: translate(-50%, -50%) scale(1.12); }
+    20%      { transform: translate(-50%, -42%) scale(0.84); }
+    38%      { transform: translate(-50%, -50%) scale(1.06); }
+    58%      { transform: translate(-50%, -42%) scale(0.84); }
+    78%      { transform: translate(-50%, -50%) scale(1.12); }
+  }
+  @keyframes pulseRipple {
+    0%   { transform: translate(-50%, -50%) scale(0.45); opacity: 0.9; }
+    100% { transform: translate(-50%, -50%) scale(1.75); opacity: 0.0; }
+  }
+  #tap-hint-wrap {
+    position: absolute;
+    left: 50%;
+    top: 52%;
+    width: 120px;
+    height: 120px;
+    transform: translate(-50%, -50%);
+    opacity: 0;
+    transition: opacity 0.22s ease;
+  }
+  #tap-hint-wrap.visible {
+    opacity: 1;
+  }
+  .tap-ripple {
+    position: absolute;
+    left: 50%;
+    top: 44%;
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    border: 4px solid rgba(255, 255, 255, 0.92);
+    animation: pulseRipple 1.25s infinite ease-out;
+  }
+  .tap-ripple.second {
+    animation-delay: 0.35s;
+    border-color: rgba(255, 210, 80, 0.95);
+  }
+  #tap-hand-svg {
+    position: absolute;
+    left: 54%;
+    top: 62%;
+    width: 62px;
+    height: 62px;
+    animation: singleTapAnim 1.1s infinite ease-in-out;
+  }
+  #tap-hint-wrap.double-mode #tap-hand-svg {
+    animation: doubleTapAnim 1.35s infinite ease-in-out;
+  }
+  #tap-hint-wrap.double-mode .tap-ripple {
+    border-color: rgba(255, 145, 50, 0.95);
+  }
+
+  /* 画面上部の純粋アイコン進捗バー（文字・数字ゼロ：旗シルエット、星シルエット、タワー段階ドットのみ） */
+  #icon-hud {
+    position: fixed;
+    top: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 8px 18px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.24);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1.5px solid rgba(255, 255, 255, 0.48);
+    box-shadow: 0 8px 24px rgba(14, 65, 115, 0.16);
+    pointer-events: none;
+    z-index: 12;
+  }
+  .stage-pillars {
+    display: flex;
+    align-items: flex-end;
+    gap: 5px;
+    height: 26px;
+    padding-right: 8px;
+    border-right: 1.5px solid rgba(255,255,255,0.45);
+  }
+  .stage-bar {
+    width: 9px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.35);
+    transition: background 0.4s ease, transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.4s ease;
+  }
+  .stage-bar.s1 { height: 10px; }
+  .stage-bar.s2 { height: 15px; }
+  .stage-bar.s3 { height: 20px; }
+  .stage-bar.s4 { height: 26px; }
+  .stage-bar.active {
+    background: linear-gradient(180deg, #ffe66d, #ff9f1c);
+    box-shadow: 0 0 10px rgba(255, 210, 60, 0.85);
+    transform: scaleY(1.08);
+  }
+  .accum-pips {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 220px;
+    flex-wrap: wrap;
+  }
+  .pip-flag {
+    width: 12px;
+    height: 14px;
+    position: relative;
+    animation: popIn 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .pip-flag::before {
+    content: "";
+    position: absolute;
+    left: 1px;
+    top: 1px;
+    bottom: 1px;
+    width: 2px;
+    background: #ffffff;
+    border-radius: 1px;
+  }
+  .pip-flag::after {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 1px;
+    width: 8px;
+    height: 6px;
+    background: var(--flag-color, #ff5964);
+    clip-path: polygon(0 0, 100% 50%, 0 100%);
+  }
+  .pip-star {
+    width: 11px;
+    height: 11px;
+    background: linear-gradient(135deg, #fff38a, #ffb703);
+    clip-path: polygon(50% 0%, 63% 35%, 100% 38%, 71% 60%, 82% 96%, 50% 75%, 18% 96%, 29% 60%, 0% 38%, 37% 35%);
+    animation: popIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  @keyframes popIn {
+    0%   { transform: scale(0); }
+    100% { transform: scale(1); }
+  }
+</style>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <!-- 文字・数字を一切含まない純粋図形インジケーター -->
+  <div id="icon-hud" aria-hidden="true">
+    <div class="stage-pillars" id="hud-stages">
+      <div class="stage-bar s1 active"></div>
+      <div class="stage-bar s2"></div>
+      <div class="stage-bar s3"></div>
+      <div class="stage-bar s4"></div>
+    </div>
+    <div class="accum-pips" id="hud-flags"></div>
+    <div class="accum-pips" id="hud-stars"></div>
+  </div>
+
+  <!-- 文字を一切使わない操作サイン（指シルエットのみ） -->
+  <div id="gesture-layer" aria-hidden="true">
+    <div id="drag-hint-wrap" class="visible">
+      <div id="drag-trail-bar"></div>
+      <svg id="drag-hand-svg" viewBox="0 0 64 64" fill="none">
+        <circle cx="24" cy="18" r="11" stroke="rgba(255,255,255,0.85)" stroke-width="3" stroke-dasharray="4 4"/>
+        <path d="M24 16C24 13.2 26.2 11 29 11C31.8 11 34 13.2 34 16V29.5L43.5 31.8C47.5 32.8 50 36.6 49.4 40.8L47.5 51.5C46.9 55.2 43.7 58 39.9 58H26.5C22.8 58 19.5 55.9 17.8 52.6L11.8 41.2C10.5 38.7 11.4 35.7 13.9 34.4C16.1 33.2 18.9 33.9 20.3 36L24 41.5V16Z"
+              fill="white" stroke="#1b4965" stroke-width="3" stroke-linejoin="round"/>
+      </svg>
+    </div>
+
+    <div id="tap-hint-wrap">
+      <div class="tap-ripple"></div>
+      <div class="tap-ripple second"></div>
+      <svg id="tap-hand-svg" viewBox="0 0 64 64" fill="none">
+        <path d="M25 14C25 11.2 27.2 9 30 9C32.8 9 35 11.2 35 14V28.5L44.5 30.8C48.5 31.8 51 35.6 50.4 39.8L48.5 50.5C47.9 54.2 44.7 57 40.9 57H27.5C23.8 57 20.5 54.9 18.8 51.6L12.8 40.2C11.5 37.7 12.4 34.7 14.9 33.4C17.1 32.2 19.9 32.9 21.3 35L25 40.5V14Z"
+              fill="white" stroke="#1b4965" stroke-width="3" stroke-linejoin="round"/>
+      </svg>
+    </div>
+  </div>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ============================================================================
+ * 1. 核の指示文に基づく数値定数・物量定義
+ * ============================================================================ */
+const CONFIG = Object.freeze({
+  CORE_FACTORS_COUNT: 2,              // 核の2点: (1)離すタイミング/引き量, (2)空中タップによる追加回転
+  MIN_REQUIRED_STAGES: 3,             // 核の3段階 (低い台 -> 高い台 -> 空中タップ解禁)
+  TOTAL_STAGES: 4,                    // 実装段階数: 4段階 (第4段階: 成層圏ツインリボン台)
+  STAGE_HEIGHTS: [7.0, 14.5, 23.0, 33.0],     // 各段階の飛び込み台の高さ (m)
+  STAGE_REQUIRED_FLAGS: [0, 2, 4, 7],         // 段階昇格に必要な累積エネルギー充填数(旗連鎖数)
+  RAD_PER_FULL_SPIN: Math.PI * 2,             // 1回転 = 2π rad ごとにリボン確定＆星生成
+  PERSISTENT_STARS_PER_SPIN: 1,               // 1回転ごとに空に残る恒久3Dスターオーブ 1個
+  BURST_STARS_PER_SPIN: 6,                    // 1回転ごとに弾ける3Dスパークル星 6個
+  MAX_PERSISTENT_RIBBONS: 60,                 // 空に重なって残る3Dリボン軌跡の最大本数 60本
+  MAX_RIBBON_SEGMENTS: 150,                   // 1ジャンプあたりの立体リボン分割数 150セグメント
+  MAX_PERSISTENT_STAR_ORBS: 160,              // 空に蓄積する恒久3D星オーブ最大数 160個
+  MAX_PERSISTENT_FLAGS: 50,                   // 海面に立ち並ぶ3D浮き旗の最大本数 50本
+  SPLASH_DROPLET_MIN: 18,                     // 水しぶき3D粒子の最小物量 18個
+  SPLASH_DROPLET_MAX: 90,                     // 水しぶき3D粒子の最大物量 90個
+  PULL_THRESHOLD_MIN: 0.20,                   // 飛び出し成立の最小正規化引き量 (未満は台上空振り)
+  PULL_THRESHOLD_OVERLOAD: 0.85,              // バネ過負荷暴発の閾値 (超過は過回転きりもみ破綻)
+  AIR_TAP_SPIN_BOOST: 6.2,                    // 空中タップ1回あたりの追加回転角速度 (rad/s)
+  AIR_TAP_LIFT_IMPULSE: 3.35,                 // 空中タップ1回あたりのコミカル浮揚インパルス
+  AIR_TAP_FORWARD_IMPULSE: 1.45,              // 空中タップ1回あたりの前方推進インパルス
+  AIR_TAP_HEAT_INCREMENT: 0.27,               // 空中タップ1回あたりのスピン過負荷熱加算
+  AIR_TAP_HEAT_DECAY: 0.19,                   // スピン過負荷熱の毎秒減衰量
+  RAFT_RECOVERY_TAPS: 2                       // 過負荷アヒル救命いかだからの復帰に必要なタップ回数
+});
+
+/* 排他的到達状態ID */
+const OUTCOME_STATES = Object.freeze({
+  SHORT_FIZZLE: 'OUTCOME_SHORT_FIZZLE',             // 目標不成立(自動補正なし): 引き不足による台上ぽよん空振り
+  CLEAN_FLAG_DIVE: 'OUTCOME_CLEAN_FLAG_DIVE',       // 目標成立: クリーン回転着水＆浮き旗建立
+  CROWN_STAR_DIVE: 'OUTCOME_CROWN_STAR_DIVE',       // 目標成立(上位): ジャストしなり同期＆多回転クラウン旗建立
+  OVERSPIN_RAFT_CRASH: 'OUTCOME_OVERSPIN_RAFT_CRASH'// 目標不成立(過負荷破綻): 引きすぎ/過剰連打によるアヒル救命いかだ不発着水
+});
+
+/* ゲームフェーズ */
+const PHASES = Object.freeze({
+  IDLE_ON_BOARD: 'IDLE_ON_BOARD',
+  AIMING_DRAG: 'AIMING_DRAG',
+  AIRBORNE: 'AIRBORNE',
+  OUTCOME_SHORT_FIZZLE: OUTCOME_STATES.SHORT_FIZZLE,
+  OUTCOME_CLEAN_FLAG_DIVE: OUTCOME_STATES.CLEAN_FLAG_DIVE,
+  OUTCOME_CROWN_STAR_DIVE: OUTCOME_STATES.CROWN_STAR_DIVE,
+  OUTCOME_OVERSPIN_RAFT_CRASH: OUTCOME_STATES.OVERSPIN_RAFT_CRASH,
+  RETURNING_BUBBLE: 'RETURNING_BUBBLE',
+  TOWER_UPGRADING: 'TOWER_UPGRADING'
+});
+
+/* ============================================================================
+ * 2. 入力変数を直接評価する純粋状態遷移判定関数（完了条件1, 2, 4対応）
+ * ============================================================================ */
+function evaluateOutcomeTransition(metrics) {
+  const {
+    pullRatio,
+    releaseFlexSync = 0.5,
+    peakSpinHeat = 0.0,
+    completedSpins = 0,
+    overloadedAtLaunch = false
+  } = metrics;
+
+  // 分岐1: 最小側 / 引き不足または逆方向ドラッグ -> 自動補正なしの台上空振り不成立状態
+  if (pullRatio < CONFIG.PULL_THRESHOLD_MIN) {
+    return {
+      outcomeId: OUTCOME_STATES.SHORT_FIZZLE,
+      goalAchieved: false,
+      characterLogicalStatus: 'STALLED_ON_BOARD',
+      spawnedElements: { flagType: 'NONE', persistentRibbon: false, stallRing3D: true, rescueDuckRaft: false },
+      nextAllowedAction: 'DIRECT_DRAG_FROM_BOARD',
+      energyOrbsToTower: 0
+    };
+  }
+
+  // 分岐2: 最大側 / バネ過負荷引きすぎ または 空中過剰タップ連打 -> きりもみ過負荷破綻状態
+  if (pullRatio > CONFIG.PULL_THRESHOLD_OVERLOAD || overloadedAtLaunch || peakSpinHeat >= 1.0) {
+    return {
+      outcomeId: OUTCOME_STATES.OVERSPIN_RAFT_CRASH,
+      goalAchieved: false,
+      characterLogicalStatus: 'DIZZY_LOCKED_ON_RAFT',
+      spawnedElements: { flagType: 'NONE', persistentRibbon: false, stallRing3D: false, rescueDuckRaft: true, dizzyOrbitStars: 3 },
+      nextAllowedAction: 'DOUBLE_TAP_WAKE_SHAKE',
+      energyOrbsToTower: 0
+    };
+  }
+
+  // 分岐3 (目標成立・上位): 適正引き量 + ジャストしなり同期 + 4回転以上 -> 黄金クラウン記念旗
+  if (completedSpins >= 4 && releaseFlexSync >= 0.72) {
+    return {
+      outcomeId: OUTCOME_STATES.CROWN_STAR_DIVE,
+      goalAchieved: true,
+      characterLogicalStatus: 'FLOATING_CROWN_BUOY',
+      spawnedElements: { flagType: 'GOLDEN_CROWN_FLAG', persistentRibbon: true, stallRing3D: false, rescueDuckRaft: false },
+      nextAllowedAction: 'SINGLE_TAP_BUBBLE_RETURN',
+      energyOrbsToTower: 2
+    };
+  }
+
+  // 分岐4 (目標成立・標準): 適正引き量でのクリーン回転ダイブ -> 浮き旗建立
+  return {
+    outcomeId: OUTCOME_STATES.CLEAN_FLAG_DIVE,
+    goalAchieved: true,
+    characterLogicalStatus: 'FLOATING_VICTORY_BUOY',
+    spawnedElements: { flagType: 'STANDARD_COLOR_FLAG', persistentRibbon: true, stallRing3D: false, rescueDuckRaft: false },
+    nextAllowedAction: 'SINGLE_TAP_BUBBLE_RETURN',
+    energyOrbsToTower: 1
+  };
+}
+
+/* ============================================================================
+ * 3. Web Audio API プロシージャルサウンドエンジン（文字なしで手触りと意味を伝達）
+ * ============================================================================ */
+class SoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.lastStretchTick = 0;
+  }
+  unlock() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  playTone(freq, endFreq, duration, type = 'sine', gainVal = 0.14, delay = 0) {
+    if (!this.ctx) return;
+    const t0 = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(30, freq), t0);
+    if (endFreq && endFreq !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(30, endFreq), t0 + duration);
+    }
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(gainVal, t0 + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + duration + 0.02);
+  }
+  playStretch(pullRatio, isGoldenSync) {
+    if (!this.ctx) return;
+    const now = performance.now();
+    if (now - this.lastStretchTick < 110) return;
+    this.lastStretchTick = now;
+    if (pullRatio > CONFIG.PULL_THRESHOLD_OVERLOAD) {
+      this.playTone(150, 115, 0.08, 'sawtooth', 0.07);
+    } else {
+      const base = 240 + pullRatio * 340;
+      this.playTone(base, base * 1.06, 0.06, 'triangle', 0.06);
+      if (isGoldenSync && pullRatio >= CONFIG.PULL_THRESHOLD_MIN) {
+        this.playTone(880, 1174, 0.09, 'sine', 0.05);
+      }
+    }
+  }
+  playLaunch(isOverloaded, isGolden) {
+    if (isOverloaded) {
+      this.playTone(420, 130, 0.35, 'sawtooth', 0.14);
+      this.playTone(290, 95, 0.42, 'square', 0.08, 0.05);
+    } else {
+      this.playTone(220, 680, 0.26, 'sine', 0.16);
+      if (isGolden) {
+        this.playTone(587.3, 1174.6, 0.28, 'triangle', 0.12, 0.05);
+      }
+    }
+  }
+  playFizzleBounce() {
+    this.playTone(240, 135, 0.18, 'triangle', 0.14);
+    this.playTone(170, 110, 0.22, 'sine', 0.12, 0.14);
+  }
+  playSpinStar(spinIndex) {
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.5];
+    const f = scale[Math.min(spinIndex - 1, scale.length - 1)] || 1318.5;
+    this.playTone(f, f * 1.5, 0.22, 'sine', 0.13);
+    this.playTone(f * 2, f * 2.02, 0.16, 'triangle', 0.06, 0.03);
+  }
+  playAirTap(heat) {
+    if (heat >= 1.0) {
+      this.playTone(500, 140, 0.35, 'sawtooth', 0.16);
+    } else {
+      const f = 440 + heat * 420;
+      this.playTone(f, f * 1.35, 0.12, 'triangle', 0.12);
+    }
+  }
+  playSplash(intensity, isSuccess, isCrown) {
+    if (!this.ctx) return;
+    // ホワイトノイズで水しぶき音を生成
+    const dur = 0.28 + intensity * 0.42;
+    const bufferSize = Math.floor(this.ctx.sampleRate * dur);
+    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.35));
+    }
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(520 + intensity * 380, this.ctx.currentTime);
+    filter.Q.value = 0.9;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.22 + intensity * 0.15, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + dur);
+    noise.connect(filter).connect(gain).connect(this.ctx.destination);
+    noise.start();
+
+    if (isSuccess) {
+      const chord = isCrown ? [523.25, 659.25, 783.99, 1046.5] : [523.25, 659.25, 783.99];
+      chord.forEach((f, idx) => this.playTone(f, f * 1.01, 0.32, 'triangle', 0.11, 0.08 + idx * 0.06));
+    } else {
+      // アヒル救命いかだの「ぷっぷー」コミカルホーン
+      this.playTone(340, 270, 0.18, 'sawtooth', 0.10, 0.08);
+      this.playTone(280, 210, 0.24, 'sawtooth', 0.10, 0.24);
+    }
+  }
+  playFlagRelay(stepIdx) {
+    const base = 587.33 * Math.pow(1.08, Math.min(stepIdx, 10));
+    this.playTone(base, base * 1.25, 0.14, 'sine', 0.09);
+  }
+  playStageUpgrade() {
+    const notes = [392.0, 523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, i) => this.playTone(f, f * 1.02, 0.36, 'triangle', 0.13, i * 0.09));
+  }
+  playBubbleReturn() {
+    this.playTone(320, 760, 0.25, 'sine', 0.12);
+  }
+  playWakeTap(remaining) {
+    this.playTone(remaining === 1 ? 420 : 640, remaining === 1 ? 510 : 880, 0.14, 'triangle', 0.13);
+  }
+}
+
+const sfx = new SoundEngine();
+
+/* ============================================================================
+ * 4. Three.js 本格3Dシーン初期化（PBR, IBL環境光, 影, ACESトーンマッピング）
+ * ============================================================================ */
+const container = document.getElementById('canvas-container');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x9be0ff, 0.0024);
+
+// 透視投影カメラ（固定カメラ禁止：フェーズ・位置・遠近に応じてダイナミックに追従・回り込み）
+const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.4, 900);
+camera.position.set(-14, 12, 24);
+
+// 手続き型IBL環境マップ生成（外部HDRファイル依存ゼロで確実なPBR鏡面反射を実現）
+function buildProceduralIBL() {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  const skyGeo = new THREE.SphereGeometry(60, 32, 16);
+  const count = skyGeo.attributes.position.count;
+  const colors = new Float32Array(count * 3);
+  const cTop = new THREE.Color(0x2b8cff);
+  const cMid = new THREE.Color(0xb8ecff);
+  const cBot = new THREE.Color(0x16b5c9);
+  const tmp = new THREE.Color();
+  for (let i = 0; i < count; i++) {
+    const y = skyGeo.attributes.position.getY(i) / 60;
+    if (y >= 0) {
+      tmp.copy(cMid).lerp(cTop, Math.pow(y, 0.65));
+    } else {
+      tmp.copy(cMid).lerp(cBot, Math.min(1, -y * 1.6));
+    }
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+  }
+  skyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+  envScene.add(new THREE.Mesh(skyGeo, skyMat));
+
+  const sunSphere = new THREE.Mesh(
+    new THREE.SphereGeometry(5, 16, 16),
+    new THREE.MeshBasicMaterial({ color: 0xfff5cc })
+  );
+  sunSphere.position.set(25, 36, -24);
+  envScene.add(sunSphere);
+
+  const envRT = pmrem.fromScene(envScene, 0.03);
+  scene.environment = envRT.texture;
+  scene.background = new THREE.Color(0x8cd7ff);
+  pmrem.dispose();
+}
+buildProceduralIBL();
+
+// ライティング（環境光 + 半球光 + シャドウ付き太陽光）
+const hemiLight = new THREE.HemisphereLight(0xdff5ff, 0x1ca3b8, 0.85);
+scene.add(hemiLight);
+
+const sunLight = new THREE.DirectionalLight(0xfff6e0, 2.35);
+sunLight.position.set(-22, 48, 32);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 2;
+sunLight.shadow.camera.far = 190;
+sunLight.shadow.camera.left = -55;
+sunLight.shadow.camera.right = 95;
+sunLight.shadow.camera.top = 55;
+sunLight.shadow.camera.bottom = -30;
+sunLight.shadow.bias = -0.0005;
+scene.add(sunLight);
+
+/* ============================================================================
+ * 5. 3Dワールド構築（実在3Dメッシュの海・海底・島・雲・太陽）
+ * ============================================================================ */
+const RIBBON_PALETTE = [0xff4d6d, 0xffbe0b, 0x06d6a0, 0x3a86ff, 0xfb5607, 0x9b5de5, 0x00bbf9];
+
+// スカイドーム
+const worldSkyGeo = new THREE.SphereGeometry(420, 32, 20);
+{
+  const cnt = worldSkyGeo.attributes.position.count;
+  const cols = new Float32Array(cnt * 3);
+  const topC = new THREE.Color(0x3a96ff);
+  const horC = new THREE.Color(0xc9f0ff);
+  const tmp = new THREE.Color();
+  for (let i = 0; i < cnt; i++) {
+    const y = Math.max(0, worldSkyGeo.attributes.position.getY(i) / 420);
+    tmp.copy(horC).lerp(topC, Math.pow(y, 0.55));
+    cols[i * 3] = tmp.r;
+    cols[i * 3 + 1] = tmp.g;
+    cols[i * 3 + 2] = tmp.b;
+  }
+  worldSkyGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+}
+const worldSky = new THREE.Mesh(worldSkyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false }));
+scene.add(worldSky);
+
+// 海底砂地メッシュ（浅瀬〜遠洋の奥行き感）
+const seabedGeo = new THREE.PlaneGeometry(620, 360, 24, 16);
+seabedGeo.rotateX(-Math.PI / 2);
+const seabedMat = new THREE.MeshStandardMaterial({ color: 0xf4d58d, roughness: 0.9, metalness: 0.0 });
+const seabed = new THREE.Mesh(seabedGeo, seabedMat);
+seabed.position.set(140, -3.6, 0);
+seabed.receiveShadow = true;
+scene.add(seabed);
+
+// リアルタイム3D波メッシュ（PBR PhysicalMaterial + Clearcoat）
+const seaGeo = new THREE.PlaneGeometry(620, 360, 128, 72);
+seaGeo.rotateX(-Math.PI / 2);
+const seaBasePos = seaGeo.attributes.position.array.slice();
+const seaMat = new THREE.MeshPhysicalMaterial({
+  color: 0x10b6d6,
+  emissive: 0x053a52,
+  emissiveIntensity: 0.22,
+  roughness: 0.16,
+  metalness: 0.08,
+  clearcoat: 0.85,
+  clearcoatRoughness: 0.14,
+  transparent: true,
+  opacity: 0.88
+});
+const seaMesh = new THREE.Mesh(seaGeo, seaMat);
+seaMesh.position.set(140, 0, 0);
+seaMesh.receiveShadow = true;
+scene.add(seaMesh);
+
+function getWaveHeight(worldX, worldZ, t) {
+  return (
+    Math.sin(worldX * 0.14 + t * 2.1) * 0.22 +
+    Math.cos(worldZ * 0.18 + t * 1.65) * 0.16 +
+    Math.sin((worldX + worldZ) * 0.07 - t * 1.2) * 0.14
+  );
+}
+
+function updateSeaWaves(t) {
+  const pos = seaGeo.attributes.position;
+  const arr = pos.array;
+  for (let i = 0; i < arr.length; i += 3) {
+    const lx = seaBasePos[i];
+    const lz = seaBasePos[i + 2];
+    const wx = lx + seaMesh.position.x;
+    const wz = lz + seaMesh.position.z;
+    arr[i + 1] = getWaveHeight(wx, wz, t);
+  }
+  pos.needsUpdate = true;
+  seaGeo.computeVertexNormals();
+}
+
+// 飛び込み台の土台となるスタート小島と遠景の立体島々（遠近ランドマーク）
+function createIsland(x, z, radius, height, hasPalm = true) {
+  const g = new THREE.Group();
+  const sand = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius * 0.72, radius, height, 24),
+    new THREE.MeshStandardMaterial({ color: 0xffe19c, roughness: 0.82 })
+  );
+  sand.position.y = height * 0.35 - 0.5;
+  sand.castShadow = true;
+  sand.receiveShadow = true;
+  g.add(sand);
+
+  const grass = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius * 0.62, radius * 0.73, height * 0.45, 24),
+    new THREE.MeshStandardMaterial({ color: 0x57cc99, roughness: 0.65 })
+  );
+  grass.position.y = height * 0.72 - 0.45;
+  grass.castShadow = true;
+  grass.receiveShadow = true;
+  g.add(grass);
+
+  if (hasPalm) {
+    const trunk = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.36, 3.8, 10),
+      new THREE.MeshStandardMaterial({ color: 0xb57c4a, roughness: 0.85 })
+    );
+    trunk.position.set(-radius * 0.25, height + 1.1, -radius * 0.2);
+    trunk.rotation.z = 0.16;
+    trunk.castShadow = true;
+    g.add(trunk);
+
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x38b000, roughness: 0.55 });
+    for (let k = 0; k < 5; k++) {
+      const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.65, 2.3, 6), leafMat);
+      const ang = (k / 5) * Math.PI * 2;
+      leaf.position.set(
+        trunk.position.x - 0.3 + Math.cos(ang) * 0.9,
+        trunk.position.y + 1.85,
+        trunk.position.z + Math.sin(ang) * 0.9
+      );
+      leaf.rotation.z = -Math.cos(ang) * 1.15;
+      leaf.rotation.x = Math.sin(ang) * 1.15;
+      leaf.castShadow = true;
+      g.add(leaf);
+    }
+  }
+  g.position.set(x, 0, z);
+  scene.add(g);
+  return g;
+}
+
+createIsland(-2.5, 0, 6.2, 2.2, true);
+createIsland(38, -28, 9.5, 3.4, true);
+createIsland(85, 34, 13.0, 4.5, true);
+createIsland(145, -36, 18.0, 6.0, true);
+
+// 立体モコモコ雲メッシュ群（高い台に昇格した際にすぐ横を流れる立体雲）
+const clouds = [];
+function createCloudCluster(x, y, z, scale) {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.0 });
+  const offsets = [
+    [0, 0, 0, 2.4],
+    [2.0, -0.3, 0.3, 1.8],
+    [-2.0, -0.35, -0.2, 1.7],
+    [0.8, 0.75, -0.4, 1.6],
+    [-0.9, 0.55, 0.5, 1.5]
+  ];
+  offsets.forEach(([ox, oy, oz, r]) => {
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 14), mat);
+    puff.position.set(ox, oy, oz);
+    puff.castShadow = false;
+    g.add(puff);
+  });
+  g.position.set(x, y, z);
+  g.scale.setScalar(scale);
+  scene.add(g);
+  clouds.push({ mesh: g, baseX: x, speed: 0.35 + Math.random() * 0.45 });
+}
+createCloudCluster(18, 19, -24, 1.2);
+createCloudCluster(52, 26, 26, 1.5);
+createCloudCluster(88, 22, -20, 1.35);
+createCloudCluster(124, 32, 18, 1.7);
+createCloudCluster(-18, 28, -28, 1.3);
+createCloudCluster(36, 36, -15, 1.15);
+
+/* ============================================================================
+ * 6. 共通3Dジオメトリ（立体五芒星 ExtrudeGeometry など）
+ * ============================================================================ */
+function createStarGeometry(outerR = 0.65, innerR = 0.30, depth = 0.22) {
+  const shape = new THREE.Shape();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) shape.moveTo(x, y);
+    else shape.lineTo(x, y);
+  }
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.05,
+    bevelSegments: 2
+  });
+  geo.center();
+  return geo;
+}
+const sharedStarOrbGeo = createStarGeometry(0.62, 0.28, 0.20);
+const sharedSmallStarGeo = createStarGeometry(0.28, 0.13, 0.10);
+
+/* ============================================================================
+ * 7. 要素C: 飛び込み台タワー＆しなる飛び込み板＆過負荷バネ＆段階クリスタルリング
+ * ============================================================================ */
+class DivingTowerController {
+  constructor() {
+    this.group = new THREE.Group();
+    scene.add(this.group);
+
+    this.stageIndex = 0; // 0:第1段階(低い台), 1:第2段階(高い台), 2:第3段階(空中タップ解禁), 3:第4段階(成層圏台)
+    this.currentHeight = CONFIG.STAGE_HEIGHTS[0];
+    this.targetHeight = CONFIG.STAGE_HEIGHTS[0];
+    this.energyUnits = 0;
+
+    // メインタワー支柱（高さに応じて伸縮）
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0xf8f9fa, roughness: 0.32, metalness: 0.18 });
+    this.mainPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.25, 1, 20), pillarMat);
+    this.mainPillar.castShadow = true;
+    this.mainPillar.receiveShadow = true;
+    this.group.add(this.mainPillar);
+
+    // 背面ラダー支柱
+    const accentMat = new THREE.MeshStandardMaterial({ color: 0x0096c7, roughness: 0.35, metalness: 0.25 });
+    this.backPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.35, 1, 12), accentMat);
+    this.backPillar.position.set(-1.6, 0, 0);
+    this.backPillar.castShadow = true;
+    this.group.add(this.backPillar);
+
+    // 支柱に嵌まるエネルギー蓄積クリスタルリング（7個：段階閾値 2, 4, 7 を文字なしで視覚化）
+    this.energyRings = [];
+    for (let i = 0; i < 7; i++) {
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: 0x90a4ae,
+        emissive: 0x000000,
+        emissiveIntensity: 0.0,
+        roughness: 0.22,
+        metalness: 0.55
+      });
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.22, 0.17, 12, 28), ringMat);
+      ring.rotation.x = Math.PI / 2;
+      this.group.add(ring);
+      this.energyRings.push({ mesh: ring, charged: false, pulse: 0 });
+    }
+
+    // 上部デッキグループ
+    this.deckGroup = new THREE.Group();
+    this.group.add(this.deckGroup);
+
+    const platformMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(2.3, 1.6, 0.8, 20),
+      new THREE.MeshStandardMaterial({ color: 0xffb703, roughness: 0.35, metalness: 0.15 })
+    );
+    platformMesh.position.set(-1.0, -0.4, 0);
+    platformMesh.castShadow = true;
+    platformMesh.receiveShadow = true;
+    this.deckGroup.add(platformMesh);
+
+    // 実際に3Dで弓なりにしなる5セグメント連接飛び込み板
+    this.boardSegments = [];
+    const boardMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25, metalness: 0.1 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0x00b4d8, roughness: 0.3 });
+    let parentNode = this.deckGroup;
+    for (let s = 0; s < 5; s++) {
+      const pivot = new THREE.Group();
+      pivot.position.set(s === 0 ? -0.4 : 1.05, s === 0 ? 0.12 : 0, 0);
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.18, 1.55), boardMat);
+      seg.position.set(0.54, 0, 0);
+      seg.castShadow = true;
+      seg.receiveShadow = true;
+      pivot.add(seg);
+
+      if (s % 2 === 1) {
+        const st = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.19, 1.57), stripeMat);
+        st.position.set(0.54, 0, 0);
+        pivot.add(st);
+      }
+      parentNode.add(pivot);
+      this.boardSegments.push(pivot);
+      parentNode = pivot;
+    }
+
+    // 板先端のゴールデンタイミング・クリスタル（しなりがピークの瞬間に金色発光）
+    this.tipCrystalMat = new THREE.MeshPhysicalMaterial({
+      color: 0x48cae4,
+      emissive: 0x0077b6,
+      emissiveIntensity: 0.3,
+      roughness: 0.1,
+      metalness: 0.2,
+      clearcoat: 1.0
+    });
+    this.tipCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 0), this.tipCrystalMat);
+    this.tipCrystal.position.set(1.15, 0.28, 0);
+    parentNode.add(this.tipCrystal);
+    this.boardTipNode = parentNode;
+
+    // 台後端の過負荷バネストッパー（引きすぎると真っ赤に膨張して震える視覚警告）
+    this.stopperGroup = new THREE.Group();
+    this.stopperGroup.position.set(-2.35, 0.65, 0);
+    this.deckGroup.add(this.stopperGroup);
+    this.stopperMat = new THREE.MeshStandardMaterial({
+      color: 0xff595e,
+      emissive: 0x550000,
+      emissiveIntensity: 0.2,
+      roughness: 0.3,
+      metalness: 0.3
+    });
+    for (let c = 0; c < 3; c++) {
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.11, 10, 20), this.stopperMat);
+      coil.rotation.y = Math.PI / 2;
+      coil.position.x = c * 0.22;
+      this.stopperGroup.add(coil);
+    }
+    const bumperPad = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.18, 18), this.stopperMat);
+    bumperPad.rotation.z = Math.PI / 2;
+    bumperPad.position.x = 0.62;
+    this.stopperGroup.add(bumperPad);
+
+    // Stage 3解禁でデッキ上に点灯する「空中タップ波紋オーブ彫刻」（文字なしで解禁を表現）
+    this.airTapTotem = new THREE.Group();
+    this.airTapTotem.position.set(-1.3, 1.35, -1.35);
+    this.airTapTotem.visible = false;
+    const totemOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.32, 16, 16),
+      new THREE.MeshStandardMaterial({ color: 0x00f5d4, emissive: 0x00bbf9, emissiveIntensity: 0.8, roughness: 0.15 })
+    );
+    const totemRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.58, 0.06, 10, 24),
+      new THREE.MeshStandardMaterial({ color: 0xfee440, emissive: 0xffbe0b, emissiveIntensity: 0.7 })
+    );
+    this.airTapTotem.add(totemOrb, totemRing);
+    this.deckGroup.add(this.airTapTotem);
+
+    this.flexPhase = 0;
+    this.recoilOsc = 0;
+    this.recoilAmp = 0;
+    this.updateGeometryLayout(0);
+  }
+
+  updateGeometryLayout(t) {
+    const h = this.currentHeight;
+    this.mainPillar.scale.set(1, h, 1);
+    this.mainPillar.position.set(-1.0, h * 0.5, 0);
+    this.backPillar.scale.set(1, h, 1);
+    this.backPillar.position.set(-2.3, h * 0.5, 0);
+    this.deckGroup.position.set(0, h, 0);
+
+    // リングを柱に沿って均等配置
+    for (let i = 0; i < this.energyRings.length; i++) {
+      const rObj = this.energyRings[i];
+      const frac = (i + 1) / (this.energyRings.length + 1);
+      rObj.mesh.position.set(-1.0, h * frac, 0);
+      if (rObj.charged) {
+        rObj.pulse += 0.06;
+        const sc = 1.05 + Math.sin(t * 4 + i) * 0.05;
+        rObj.mesh.scale.set(sc, sc, 1);
+      }
+    }
+
+    if (this.airTapTotem.visible) {
+      this.airTapTotem.rotation.y = t * 1.8;
+      this.airTapTotem.position.y = 1.35 + Math.sin(t * 3.2) * 0.15;
+    }
+  }
+
+  updateBoardFlex(dt, t, isAiming, pullRatio) {
+    let bendPerSeg = 0;
+    let releaseFlexSync = 0.5;
+
+    if (isAiming) {
+      // ドラッグ中：引き量に応じてしなりつつ、固有リズムで上下に呼吸し、ピークで金色に光る
+      this.flexPhase += dt * 4.4;
+      const wave = (Math.sin(this.flexPhase) + 1) * 0.5; // 0.0 ~ 1.0
+      releaseFlexSync = wave;
+      const baseBend = -pullRatio * 0.085;
+      const oscBend = -wave * pullRatio * 0.045;
+      bendPerSeg = baseBend + oscBend;
+
+      const isGolden = pullRatio >= CONFIG.PULL_THRESHOLD_MIN &&
+                       pullRatio <= CONFIG.PULL_THRESHOLD_OVERLOAD &&
+                       wave >= 0.72;
+      this.tipCrystal.rotation.y += dt * (isGolden ? 8.0 : 2.0);
+      const crystalScale = isGolden ? 1.45 : 1.0;
+      this.tipCrystal.scale.setScalar(crystalScale);
+      this.tipCrystalMat.color.setHex(isGolden ? 0xffe600 : 0x48cae4);
+      this.tipCrystalMat.emissive.setHex(isGolden ? 0xff9e00 : 0x0077b6);
+      this.tipCrystalMat.emissiveIntensity = isGolden ? 1.25 : 0.3;
+
+      // 後端バネストッパーの過負荷警告アニメーション
+      if (pullRatio > CONFIG.PULL_THRESHOLD_OVERLOAD) {
+        const over = (pullRatio - CONFIG.PULL_THRESHOLD_OVERLOAD) / (1 - CONFIG.PULL_THRESHOLD_OVERLOAD);
+        const jitter = Math.sin(t * 55) * 0.09 * (0.5 + over);
+        this.stopperGroup.scale.set(0.55, 1.35 + over * 0.35, 1.35 + over * 0.35);
+        this.stopperGroup.position.set(-2.45 + jitter, 0.65, jitter * 0.6);
+        this.stopperMat.color.setHex(0xff1e1e);
+        this.stopperMat.emissive.setHex(0xff3b00);
+        this.stopperMat.emissiveIntensity = 1.4;
+      } else {
+        const compress = Math.max(0.68, 1.0 - pullRatio * 0.32);
+        this.stopperGroup.scale.set(compress, 1.0, 1.0);
+        this.stopperGroup.position.set(-2.35, 0.65, 0);
+        this.stopperMat.color.setHex(0xff595e);
+        this.stopperMat.emissive.setHex(0x440000);
+        this.stopperMat.emissiveIntensity = 0.15;
+      }
+    } else {
+      // 離した後のビヨヨ〜ン残響振動
+      this.recoilOsc += dt * 18.0;
+      this.recoilAmp *= Math.pow(0.08, dt);
+      bendPerSeg = Math.sin(this.recoilOsc) * this.recoilAmp;
+      this.tipCrystal.scale.setScalar(1.0);
+      this.tipCrystalMat.color.setHex(0x48cae4);
+      this.tipCrystalMat.emissive.setHex(0x0077b6);
+      this.tipCrystalMat.emissiveIntensity = 0.28;
+      this.stopperGroup.scale.set(1, 1, 1);
+      this.stopperGroup.position.set(-2.35, 0.65, 0);
+      this.stopperMat.emissiveIntensity = 0.15;
+    }
+
+    for (let i = 0; i < this.boardSegments.length; i++) {
+      this.boardSegments[i].rotation.z = bendPerSeg;
+    }
+    return releaseFlexSync;
+  }
+
+  triggerLaunchRecoil(pullRatio) {
+    this.recoilAmp = 0.08 * Math.max(0.25, pullRatio);
+    this.recoilOsc = 0;
+  }
+
+  getBoardSurfacePoint(ratioFromTip = 0) {
+    // ratioFromTip: 0 = 板の先端, 1 = 板の根元ストッパー寄り
+    this.group.updateMatrixWorld(true);
+    const segIdx = Math.min(4, Math.max(0, Math.floor((1 - ratioFromTip) * 4.99)));
+    const localX = (1 - ratioFromTip) * 4.99 - segIdx;
+    const targetSeg = this.boardSegments[segIdx];
+    const pt = new THREE.Vector3(0.15 + localX * 0.9, 0.15, 0);
+    return targetSeg.localToWorld(pt);
+  }
+
+  addEnergyAndCheckUpgrade() {
+    this.energyUnits += 1;
+    for (let i = 0; i < this.energyRings.length; i++) {
+      if (i < this.energyUnits && !this.energyRings[i].charged) {
+        this.energyRings[i].charged = true;
+        this.energyRings[i].mesh.material.color.setHex(0xffe66d);
+        this.energyRings[i].mesh.material.emissive.setHex(0xff9f1c);
+        this.energyRings[i].mesh.material.emissiveIntensity = 0.9;
+      }
+    }
+    // 次の段階の閾値を満たしたか判定（要素B -> 要素C への状態遷移発火）
+    if (
+      this.stageIndex + 1 < CONFIG.TOTAL_STAGES &&
+      this.energyUnits >= CONFIG.STAGE_REQUIRED_FLAGS[this.stageIndex + 1]
+    ) {
+      this.stageIndex += 1;
+      this.targetHeight = CONFIG.STAGE_HEIGHTS[this.stageIndex];
+      if (this.stageIndex >= 2) {
+        this.airTapTotem.visible = true;
+      }
+      updateHudStages(this.stageIndex);
+      return true;
+    }
+    return false;
+  }
+}
+
+const tower = new DivingTowerController();
+
+/* ============================================================================
+ * 8. 要素A: コミカル3Dキャラクター＆リボン軌跡生成器＆星オーブ放出
+ * ============================================================================ */
+class DiverCharacter {
+  constructor() {
+    this.root = new THREE.Group();
+    scene.add(this.root);
+
+    this.bodyPivot = new THREE.Group();
+    this.root.add(this.bodyPivot);
+
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xffcba4, roughness: 0.45 });
+    const suitMat = new THREE.MeshStandardMaterial({ color: 0xff5964, roughness: 0.35, metalness: 0.08 });
+    const capMat = new THREE.MeshStandardMaterial({ color: 0x3a86ff, roughness: 0.25, metalness: 0.15 });
+    const goggleGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x90e0ef,
+      roughness: 0.05,
+      metalness: 0.2,
+      clearcoat: 1.0
+    });
+
+    // 胴体（ぷっくりカプセル）
+    this.torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.52, 10, 18), suitMat);
+    this.torso.castShadow = true;
+    this.bodyPivot.add(this.torso);
+
+    // 白ラインの水着ベルト
+    const belt = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.43, 0.43, 0.16, 18),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 })
+    );
+    belt.position.y = -0.1;
+    this.bodyPivot.add(belt);
+
+    // 頭＋スイムキャップ＋ゴーグル
+    this.headGroup = new THREE.Group();
+    this.headGroup.position.y = 0.82;
+    this.bodyPivot.add(this.headGroup);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.44, 20, 18), skinMat);
+    head.castShadow = true;
+    this.headGroup.add(head);
+
+    const cap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.455, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      capMat
+    );
+    cap.rotation.x = -0.18;
+    this.headGroup.add(cap);
+
+    // ぷっくりほっぺ（過負荷時に膨らむ）
+    const cheekMat = new THREE.MeshStandardMaterial({ color: 0xff758f, roughness: 0.4 });
+    this.cheekL = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), cheekMat);
+    this.cheekR = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), cheekMat);
+    this.cheekL.position.set(0.36, -0.08, 0.22);
+    this.cheekR.position.set(0.36, -0.08, -0.22);
+    this.headGroup.add(this.cheekL, this.cheekR);
+
+    for (const side of [-1, 1]) {
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.12, 16), goggleGlassMat);
+      lens.rotation.z = Math.PI / 2;
+      lens.position.set(0.41, 0.08, side * 0.17);
+      this.headGroup.add(lens);
+    }
+
+    // 両腕・両脚（ポーズ変化用）
+    this.armL = new THREE.Group();
+    this.armR = new THREE.Group();
+    this.armL.position.set(0, 0.32, 0.48);
+    this.armR.position.set(0, 0.32, -0.48);
+    const armGeo = new THREE.CapsuleGeometry(0.13, 0.46, 6, 12);
+    const armMeshL = new THREE.Mesh(armGeo, skinMat);
+    const armMeshR = new THREE.Mesh(armGeo, skinMat);
+    armMeshL.position.y = 0.26;
+    armMeshR.position.y = 0.26;
+    armMeshL.castShadow = true;
+    armMeshR.castShadow = true;
+    this.armL.add(armMeshL);
+    this.armR.add(armMeshR);
+    this.bodyPivot.add(this.armL, this.armR);
+
+    // 手首リボンアンカー（ここから立体3Dリボンが発生する）
+    this.wristAnchorL = new THREE.Object3D();
+    this.wristAnchorR = new THREE.Object3D();
+    this.wristAnchorL.position.set(0, 0.56, 0);
+    this.wristAnchorR.position.set(0, 0.56, 0);
+    this.armL.add(this.wristAnchorL);
+    this.armR.add(this.wristAnchorR);
+
+    this.legL = new THREE.Group();
+    this.legR = new THREE.Group();
+    this.legL.position.set(0, -0.42, 0.20);
+    this.legR.position.set(0, -0.42, -0.20);
+    const legGeo = new THREE.CapsuleGeometry(0.14, 0.44, 6, 12);
+    const legMeshL = new THREE.Mesh(legGeo, skinMat);
+    const legMeshR = new THREE.Mesh(legGeo, skinMat);
+    legMeshL.position.y = -0.24;
+    legMeshR.position.y = -0.24;
+    legMeshL.castShadow = true;
+    legMeshR.castShadow = true;
+    this.legL.add(legMeshL);
+    this.legR.add(legMeshR);
+    this.bodyPivot.add(this.legL, this.legR);
+
+    // 着水成功時の3D浮き輪メッシュ
+    this.victoryRingMat = new THREE.MeshStandardMaterial({ color: 0x00bbf9, roughness: 0.22, metalness: 0.1 });
+    this.victoryRing = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.24, 14, 28), this.victoryRingMat);
+    this.victoryRing.rotation.x = Math.PI / 2;
+    this.victoryRing.visible = false;
+    this.root.add(this.victoryRing);
+
+    // 目標不成立A（引き不足台上空振り）用の頭上3Dストールリング
+    this.stallRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.45, 0.07, 10, 24),
+      new THREE.MeshStandardMaterial({ color: 0xdad7cd, emissive: 0x6c757d, emissiveIntensity: 0.4 })
+    );
+    this.stallRing.rotation.x = Math.PI / 2;
+    this.stallRing.position.y = 1.65;
+    this.stallRing.visible = false;
+    this.root.add(this.stallRing);
+
+    // 目標不成立B（過負荷破綻）用の3Dアヒル救命いかだ＆公転する3個の目回しスター
+    this.duckRaft = this.buildDuckRaft();
+    this.duckRaft.visible = false;
+    this.root.add(this.duckRaft);
+
+    this.dizzyOrbitGroup = new THREE.Group();
+    this.dizzyOrbitGroup.position.y = 1.65;
+    this.dizzyOrbitGroup.visible = false;
+    this.dizzyStars = [];
+    const dizzyStarMat = new THREE.MeshStandardMaterial({
+      color: 0xffbe0b,
+      emissive: 0xfb5607,
+      emissiveIntensity: 0.65,
+      roughness: 0.25
+    });
+    for (let i = 0; i < 3; i++) {
+      const st = new THREE.Mesh(sharedSmallStarGeo, dizzyStarMat);
+      this.dizzyOrbitGroup.add(st);
+      this.dizzyStars.push(st);
+    }
+    this.root.add(this.dizzyOrbitGroup);
+
+    // 飛行中の空中タップ可能波紋リング（Stage 3以降＋過負荷ヒート色変化）
+    this.airSpinAuraMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5d4,
+      transparent: true,
+      opacity: 0.0,
+      side: THREE.DoubleSide
+    });
+    this.airSpinAura = new THREE.Mesh(new THREE.RingGeometry(1.15, 1.38, 32), this.airSpinAuraMat);
+    this.root.add(this.airSpinAura);
+
+    // 帰還シャボン玉メッシュ
+    this.returnBubble = new THREE.Mesh(
+      new THREE.SphereGeometry(1.45, 24, 20),
+      new THREE.MeshPhysicalMaterial({
+        color: 0xade8f4,
+        roughness: 0.05,
+        metalness: 0.0,
+        transmission: 0.0,
+        transparent: true,
+        opacity: 0.38,
+        clearcoat: 1.0
+      })
+    );
+    this.returnBubble.visible = false;
+    this.root.add(this.returnBubble);
+
+    // 物理・論理状態変数
+    this.pos = new THREE.Vector3();
+    this.vel = new THREE.Vector3();
+    this.spinAngle = 0;
+    this.angularVel = 0;
+    this.wobbleRoll = 0;
+    this.accumulatedSpinRad = 0;
+    this.completedSpins = 0;
+    this.spinHeat = 0;
+    this.peakSpinHeat = 0;
+    this.overloaded = false;
+    this.overloadedAtLaunch = false;
+    this.airTapUnlocked = false;
+    this.twinRibbonUnlocked = false;
+    this.airTapCount = 0;
+    this.recoveryTapsRemaining = 0;
+    this.logicalStatus = 'READY_ON_BOARD';
+  }
+
+  buildDuckRaft() {
+    const g = new THREE.Group();
+    const yellowMat = new THREE.MeshStandardMaterial({ color: 0xffd166, roughness: 0.28, metalness: 0.05 });
+    const beakMat = new THREE.MeshStandardMaterial({ color: 0xf77f00, roughness: 0.35 });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.36, 16, 28), yellowMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.castShadow = true;
+    g.add(ring);
+
+    const duckHead = new THREE.Mesh(new THREE.SphereGeometry(0.46, 16, 16), yellowMat);
+    duckHead.position.set(1.1, 0.55, 0);
+    duckHead.castShadow = true;
+    g.add(duckHead);
+
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.42, 12), beakMat);
+    beak.rotation.z = -Math.PI / 2;
+    beak.position.set(1.56, 0.52, 0);
+    g.add(beak);
+
+    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.5, 10), yellowMat);
+    tail.rotation.z = 0.7;
+    tail.position.set(-1.18, 0.38, 0);
+    g.add(tail);
+    return g;
+  }
+
+  setPose(mode, t, pullRatio = 0) {
+    this.cheekL.scale.setScalar(1);
+    this.cheekR.scale.setScalar(1);
+
+    if (mode === 'IDLE') {
+      this.bodyPivot.rotation.set(0, 0, Math.sin(t * 2.5) * 0.04);
+      this.bodyPivot.position.y = 0.88;
+      this.armL.rotation.set(0, 0, 2.5 + Math.sin(t * 3.2) * 0.15);
+      this.armR.rotation.set(0, 0, -2.5 - Math.sin(t * 3.2) * 0.15);
+      this.legL.rotation.set(0, 0, 0);
+      this.legR.rotation.set(0, 0, 0);
+    } else if (mode === 'AIMING') {
+      const crouch = pullRatio * 0.32;
+      this.bodyPivot.position.y = 0.88 - crouch;
+      this.bodyPivot.rotation.set(0, 0, 0.25 + pullRatio * 0.45);
+      this.armL.rotation.set(0, 0, 0.6);
+      this.armR.rotation.set(0, 0, 0.6);
+      this.legL.rotation.set(0, 0, -0.45 * pullRatio);
+      this.legR.rotation.set(0, 0, -0.45 * pullRatio);
+      if (pullRatio > CONFIG.PULL_THRESHOLD_OVERLOAD) {
+        this.cheekL.scale.setScalar(1.65);
+        this.cheekR.scale.setScalar(1.65);
+      }
+    } else if (mode === 'SPIN_CLEAN') {
+      this.bodyPivot.position.y = 0;
+      // 気持ちよいタック＆スワン回転ポーズ
+      this.armL.rotation.set(0.3, 0, 0.35);
+      this.armR.rotation.set(-0.3, 0, 0.35);
+      this.legL.rotation.set(0, 0, 0.55);
+      this.legR.rotation.set(0, 0, 0.55);
+    } else if (mode === 'SPIN_OVERLOAD') {
+      this.bodyPivot.position.y = 0;
+      // 手足をバタバタさせるコミカルきりもみポーズ
+      this.armL.rotation.set(Math.sin(t * 28) * 1.4, 0, 0.5);
+      this.armR.rotation.set(-Math.sin(t * 28) * 1.4, 0, -0.5);
+      this.legL.rotation.set(0, 0, Math.cos(t * 28) * 0.9);
+      this.legR.rotation.set(0, 0, -Math.cos(t * 28) * 0.9);
+      this.cheekL.scale.setScalar(1.5);
+      this.cheekR.scale.setScalar(1.5);
+    } else if (mode === 'FIZZLE_SIT') {
+      // 台の上でぺたんと座り込むコミカルポーズ
+      this.bodyPivot.position.y = 0.48;
+      this.bodyPivot.rotation.set(0.12 * Math.sin(t * 5), 0, -0.18);
+      this.armL.rotation.set(0, 0, 2.2);
+      this.armR.rotation.set(0, 0, -2.2);
+      this.legL.rotation.set(0, 0.3, 1.35);
+      this.legR.rotation.set(0, -0.3, 1.35);
+    } else if (mode === 'FLOAT_VICTORY') {
+      this.bodyPivot.position.y = 0.25;
+      this.bodyPivot.rotation.set(0, -Math.PI * 0.35, Math.sin(t * 4) * 0.12);
+      this.armL.rotation.set(0.4 + Math.sin(t * 7) * 0.45, 0, 0.2);
+      this.armR.rotation.set(-0.4 - Math.sin(t * 7) * 0.45, 0, -0.2);
+      this.legL.rotation.set(0, 0, 0.4);
+      this.legR.rotation.set(0, 0, 0.4);
+    } else if (mode === 'DIZZY_RAFT') {
+      this.bodyPivot.position.y = 0.35;
+      this.bodyPivot.rotation.set(Math.sin(t * 5) * 0.22, -Math.PI * 0.25, Math.cos(t * 5) * 0.25);
+      this.armL.rotation.set(0, 0, 2.4);
+      this.armR.rotation.set(0, 0, -2.4);
+      this.legL.rotation.set(0, 0.2, 1.1);
+      this.legR.rotation.set(0, -0.2, 1.1);
+    }
+  }
+
+  resetDecorations() {
+    this.victoryRing.visible = false;
+    this.stallRing.visible = false;
+    this.duckRaft.visible = false;
+    this.dizzyOrbitGroup.visible = false;
+    this.returnBubble.visible = false;
+    this.airSpinAuraMat.opacity = 0;
+  }
+}
+
+const diver = new DiverCharacter();
+
+/* ============================================================================
+ * 9. 予測放物線3Dドット＆蓄積要素1（立体3Dリボン軌跡・恒久3Dスターオーブ）
+ * ============================================================================ */
+const aimDots = [];
+const aimDotGeo = new THREE.SphereGeometry(0.22, 10, 10);
+for (let i = 0; i < 18; i++) {
+  const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
+  const m = new THREE.Mesh(aimDotGeo, mat);
+  m.visible = false;
+  scene.add(m);
+  aimDots.push(m);
+}
+
+// 立体3Dリボンメッシュクラス（リアルタイム生成＆空への蓄積）
+class RibbonStrip3D {
+  constructor(colorHex, width = 0.62) {
+    this.maxPts = CONFIG.MAX_RIBBON_SEGMENTS;
+    this.width = width;
+    this.points = [];
+    const positions = new Float32Array(this.maxPts * 2 * 3);
+    const uvs = new Float32Array(this.maxPts * 2 * 2);
+    const indices = [];
+    for (let i = 0; i < this.maxPts - 1; i++) {
+      const a = i * 2;
+      const b = i * 2 + 1;
+      const c = (i + 1) * 2;
+      const d = (i + 1) * 2 + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+    this.geo = new THREE.BufferGeometry();
+    this.geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    this.geo.setIndex(indices);
+    this.geo.setDrawRange(0, 0);
+
+    this.mat = new THREE.MeshStandardMaterial({
+      color: colorHex,
+      emissive: colorHex,
+      emissiveIntensity: 0.28,
+      roughness: 0.3,
+      metalness: 0.12,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.90
+    });
+    this.mesh = new THREE.Mesh(this.geo, this.mat);
+    scene.add(this.mesh);
+  }
+
+  addSample(worldPos, sideAxis) {
+    if (this.points.length >= this.maxPts) return;
+    this.points.push({ p: worldPos.clone(), s: sideAxis.clone().normalize() });
+    const idx = this.points.length - 1;
+    const posAttr = this.geo.attributes.position;
+    const taper = Math.min(1.0, idx / 4) * this.width * 0.5;
+    posAttr.setXYZ(
+      idx * 2,
+      worldPos.x + sideAxis.x * taper,
+      worldPos.y + sideAxis.y * taper,
+      worldPos.z + sideAxis.z * taper
+    );
+    posAttr.setXYZ(
+      idx * 2 + 1,
+      worldPos.x - sideAxis.x * taper,
+      worldPos.y - sideAxis.y * taper,
+      worldPos.z - sideAxis.z * taper
+    );
+    posAttr.needsUpdate = true;
+    if (this.points.length >= 2) {
+      this.geo.setDrawRange(0, (this.points.length - 1) * 6);
+      this.geo.computeVertexNormals();
+      this.geo.computeBoundingSphere();
+    }
+  }
+
+  makePersistentBackdrop() {
+    // 過去のジャンプの軌跡として淡く空に残り続ける
+    this.mat.opacity = 0.52;
+    this.mat.emissiveIntensity = 0.18;
+  }
+
+  dispose() {
+    scene.remove(this.mesh);
+    this.geo.dispose();
+    this.mat.dispose();
+  }
+}
+
+const persistentRibbons = [];
+const persistentStarOrbs = [];
+const transientParticles = []; // スパークル小星・水しぶき・絡まりリボン破片・エネルギー球
+
+function spawnSpinRewardStarOrb(pos, colorHex, spinNumber) {
+  // 1. 空中に残り続ける恒久3Dスターオーブ（溜まるもの第1種・星）
+  const starMat = new THREE.MeshStandardMaterial({
+    color: 0xffe66d,
+    emissive: colorHex,
+    emissiveIntensity: 0.48,
+    roughness: 0.18,
+    metalness: 0.55
+  });
+  const starOrb = new THREE.Mesh(sharedStarOrbGeo, starMat);
+  starOrb.position.copy(pos);
+  starOrb.castShadow = false;
+  scene.add(starOrb);
+
+  // 周囲の細い光輪
+  const halo = new THREE.Mesh(
+    new THREE.TorusGeometry(0.85, 0.045, 8, 24),
+    new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.65 })
+  );
+  starOrb.add(halo);
+
+  persistentStarOrbs.push({
+    mesh: starOrb,
+    halo,
+    baseY: pos.y,
+    phase: Math.random() * Math.PI * 2,
+    spinSpeed: 1.4 + (spinNumber % 4) * 0.35
+  });
+
+  if (persistentStarOrbs.length > CONFIG.MAX_PERSISTENT_STAR_ORBS) {
+    const old = persistentStarOrbs.shift();
+    scene.remove(old.mesh);
+    old.mesh.material.dispose();
+  }
+
+  // HUDの星シルエット追加（文字・数字なし）
+  addHudStarPip();
+
+  // 2. 弾け出る6個の立体スパークル小星エフェクト
+  for (let i = 0; i < CONFIG.BURST_STARS_PER_SPIN; i++) {
+    const pMat = new THREE.MeshStandardMaterial({
+      color: i % 2 === 0 ? 0xfff3b0 : colorHex,
+      emissive: colorHex,
+      emissiveIntensity: 0.7,
+      roughness: 0.2
+    });
+    const pMesh = new THREE.Mesh(sharedSmallStarGeo, pMat);
+    pMesh.position.copy(pos);
+    scene.add(pMesh);
+    const ang = (i / CONFIG.BURST_STARS_PER_SPIN) * Math.PI * 2;
+    transientParticles.push({
+      mesh: pMesh,
+      vel: new THREE.Vector3(Math.cos(ang) * 3.5, 2.5 + Math.random() * 2.5, Math.sin(ang) * 3.5),
+      gravity: 6.5,
+      life: 0.85,
+      maxLife: 0.85,
+      rotSpeed: 7.0
+    });
+  }
+}
+
+function shatterRibbonIntoConfetti(ribbon) {
+  if (!ribbon) return;
+  // 過負荷破綻時：リボンが空中で絡まってぷつんと短い紙吹雪に弾けて消える（空に蓄積しない）
+  const step = Math.max(1, Math.floor(ribbon.points.length / 14));
+  for (let i = 0; i < ribbon.points.length; i += step) {
+    const pt = ribbon.points[i].p;
+    const scrap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.45, 0.08, 0.25),
+      new THREE.MeshStandardMaterial({ color: 0xff595e, roughness: 0.5 })
+    );
+    scrap.position.copy(pt);
+    scene.add(scrap);
+    transientParticles.push({
+      mesh: scrap,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 6, 2 + Math.random() * 4, (Math.random() - 0.5) * 6),
+      gravity: 9.8,
+      life: 1.1,
+      maxLife: 1.1,
+      rotSpeed: 11.0
+    });
+  }
+  ribbon.dispose();
+}
+
+/* ============================================================================
+ * 10. 要素B: 蓄積要素2（海面に立ち並ぶ3D浮き旗ネットワーク＆リレー連鎖システム）
+ * ============================================================================ */
+const seaFlags = [];
+const energyProjectiles = [];
+
+function createSeaFlagBuoy(worldX, worldZ, colorHex, isGoldenCrown = false) {
+  const group = new THREE.Group();
+  const baseRadius = isGoldenCrown ? 0.95 : 0.65;
+  const poleHeight = isGoldenCrown ? 3.8 : 2.55;
+
+  // 浮きブイ土台
+  const buoyBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(baseRadius * 0.78, baseRadius, 0.36, 18),
+    new THREE.MeshStandardMaterial({
+      color: isGoldenCrown ? 0xffd166 : 0xffffff,
+      roughness: 0.25,
+      metalness: isGoldenCrown ? 0.55 : 0.1
+    })
+  );
+  buoyBase.castShadow = true;
+  buoyBase.receiveShadow = true;
+  group.add(buoyBase);
+
+  const collar = new THREE.Mesh(
+    new THREE.TorusGeometry(baseRadius * 0.85, 0.12, 10, 22),
+    new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.3 })
+  );
+  collar.rotation.x = Math.PI / 2;
+  group.add(collar);
+
+  // ポール
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.07, 0.09, poleHeight, 10),
+    new THREE.MeshStandardMaterial({ color: 0xf8f9fa, roughness: 0.2, metalness: 0.5 })
+  );
+  pole.position.y = poleHeight * 0.5;
+  pole.castShadow = true;
+  group.add(pole);
+
+  // 風になびく3D旗メッシュ
+  const flagW = isGoldenCrown ? 1.85 : 1.35;
+  const flagH = isGoldenCrown ? 1.10 : 0.82;
+  const clothGeo = new THREE.PlaneGeometry(flagW, flagH, 8, 2);
+  clothGeo.translate(flagW * 0.5, 0, 0);
+  const clothMat = new THREE.MeshStandardMaterial({
+    color: isGoldenCrown ? 0xffbe0b : colorHex,
+    emissive: isGoldenCrown ? 0xff9f1c : colorHex,
+    emissiveIntensity: isGoldenCrown ? 0.45 : 0.22,
+    roughness: 0.38,
+    metalness: isGoldenCrown ? 0.35 : 0.05,
+    side: THREE.DoubleSide
+  });
+  const cloth = new THREE.Mesh(clothGeo, clothMat);
+  cloth.position.set(0.05, poleHeight - flagH * 0.55, 0);
+  cloth.castShadow = true;
+  group.add(cloth);
+
+  // 頂点装飾（通常は球、クラウン旗は立体スター王冠）
+  const topper = new THREE.Mesh(
+    isGoldenCrown ? sharedStarOrbGeo : new THREE.SphereGeometry(0.18, 12, 12),
+    new THREE.MeshStandardMaterial({
+      color: 0xffe66d,
+      emissive: 0xff9e00,
+      emissiveIntensity: isGoldenCrown ? 0.8 : 0.3,
+      metalness: 0.5,
+      roughness: 0.2
+    })
+  );
+  if (isGoldenCrown) topper.scale.setScalar(0.85);
+  topper.position.y = poleHeight + (isGoldenCrown ? 0.35 : 0.12);
+  group.add(topper);
+
+  // 連鎖共鳴リング
+  const relayRingMat = new THREE.MeshBasicMaterial({
+    color: 0xffe66d,
+    transparent: true,
+    opacity: 0.0,
+    side: THREE.DoubleSide
+  });
+  const relayRing = new THREE.Mesh(new THREE.RingGeometry(0.8, 1.25, 28), relayRingMat);
+  relayRing.rotation.x = -Math.PI / 2;
+  relayRing.position.y = 0.12;
+  group.add(relayRing);
+
+  group.position.set(worldX, 0, worldZ);
+  group.scale.setScalar(0.01);
+  scene.add(group);
+
+  const flagRecord = {
+    mesh: group,
+    clothGeo,
+    clothBase: clothGeo.attributes.position.array.slice(),
+    relayRing,
+    relayRingMat,
+    x: worldX,
+    z: worldZ,
+    colorHex,
+    isGoldenCrown,
+    popProgress: 0,
+    relayHop: 0,
+    relayTimer: -1,
+    relayFired: true
+  };
+  seaFlags.push(flagRecord);
+
+  if (seaFlags.length > CONFIG.MAX_PERSISTENT_FLAGS) {
+    const oldest = seaFlags.shift();
+    scene.remove(oldest.mesh);
+  }
+
+  addHudFlagPip(colorHex);
+  return flagRecord;
+}
+
+// 水しぶき3Dパーティクル＆ウォータークラウン生成（飛距離・高さ・回転数で物量18〜90個に変化）
+function spawnWaterSplash3D(worldX, worldZ, intensity01, isCrown = false) {
+  const count = Math.round(
+    CONFIG.SPLASH_DROPLET_MIN +
+    intensity01 * (CONFIG.SPLASH_DROPLET_MAX - CONFIG.SPLASH_DROPLET_MIN)
+  );
+  const dropGeo = new THREE.SphereGeometry(0.18 + intensity01 * 0.16, 8, 8);
+  const dropMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe0fbfc,
+    roughness: 0.1,
+    clearcoat: 1.0,
+    transparent: true,
+    opacity: 0.9
+  });
+
+  for (let i = 0; i < count; i++) {
+    const m = new THREE.Mesh(dropGeo, dropMat);
+    const ang = Math.random() * Math.PI * 2;
+    const radialSpeed = (1.5 + Math.random() * 6.5) * (0.65 + intensity01 * 0.95);
+    const upSpeed = (4.8 + Math.random() * 9.5) * (0.65 + intensity01 * 1.15);
+    m.position.set(worldX + Math.cos(ang) * 0.4, 0.2, worldZ + Math.sin(ang) * 0.4);
+    scene.add(m);
+    transientParticles.push({
+      mesh: m,
+      vel: new THREE.Vector3(Math.cos(ang) * radialSpeed, upSpeed, Math.sin(ang) * radialSpeed),
+      gravity: 17.5,
+      life: 0.75 + Math.random() * 0.45,
+      maxLife: 1.2,
+      rotSpeed: 0
+    });
+  }
+
+  // 海面に広がる立体ウォーターリング（1〜3重）
+  const ringCount = isCrown ? 3 : (intensity01 > 0.55 ? 2 : 1);
+  for (let r = 0; r < ringCount; r++) {
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: r === 1 && isCrown ? 0xffe66d : 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide
+    });
+    const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.95, 32), ringMat);
+    ringMesh.rotation.x = -Math.PI / 2;
+    ringMesh.position.set(worldX, 0.14 + r * 0.04, worldZ);
+    scene.add(ringMesh);
+    transientParticles.push({
+      mesh: ringMesh,
+      isExpandingRing: true,
+      expandSpeed: 7.5 + intensity01 * 8.0 + r * 3.2,
+      life: 0.9 + r * 0.15,
+      maxLife: 0.9 + r * 0.15
+    });
+  }
+}
+
+/* 状態伝播ルール（要素A着水 -> 要素B海面旗リレー連鎖発火 -> 要素Cタワーエネルギー球飛翔＆段階昇格） */
+function triggerFlagRelayChainToTower(newFlag, energyOrbCount) {
+  // 着水した新設旗から台に近い既存の旗へとX座標降順で順番にリレー共鳴させる
+  const ordered = [...seaFlags].sort((a, b) => b.x - a.x);
+  ordered.forEach((fl, idx) => {
+    fl.relayTimer = idx * 0.09;
+    fl.relayFired = false;
+  });
+
+  // リレー終端からタワー支柱へ飛ぶ3Dエネルギーオーブを予約生成
+  const totalRelayDelay = Math.min(ordered.length * 0.09, 0.95);
+  for (let e = 0; e < energyOrbCount; e++) {
+    const orbMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.42, 16, 16),
+      new THREE.MeshStandardMaterial({
+        color: 0xffe66d,
+        emissive: 0xff9f1c,
+        emissiveIntensity: 1.1,
+        roughness: 0.1
+      })
+    );
+    const startFlag = ordered[ordered.length - 1] || newFlag;
+    orbMesh.position.set(startFlag.x, 1.2, startFlag.z);
+    orbMesh.visible = false;
+    scene.add(orbMesh);
+
+    energyProjectiles.push({
+      mesh: orbMesh,
+      delay: totalRelayDelay + e * 0.18,
+      t: 0,
+      duration: 0.68,
+      p0: new THREE.Vector3(startFlag.x, 1.2, startFlag.z),
+      p1: new THREE.Vector3((startFlag.x - 1.0) * 0.45, tower.currentHeight + 7.5, startFlag.z * 0.4),
+      p2: new THREE.Vector3(-1.0, tower.currentHeight * 0.55, 0)
+    });
+  }
+}
+
+/* ============================================================================
+ * 11. 完全ノーテキストHUD＆操作ジェスチャー制御
+ * ============================================================================ */
+const hudFlagsEl = document.getElementById('hud-flags');
+const hudStarsEl = document.getElementById('hud-stars');
+const hudStageBars = document.querySelectorAll('#hud-stages .stage-bar');
+const dragHintEl = document.getElementById('drag-hint-wrap');
+const tapHintEl = document.getElementById('tap-hint-wrap');
+
+function updateHudStages(stageIdx) {
+  hudStageBars.forEach((bar, idx) => {
+    bar.classList.toggle('active', idx <= stageIdx);
+  });
+}
+
+function addHudFlagPip(colorHex) {
+  if (hudFlagsEl.children.length >= 14) {
+    hudFlagsEl.removeChild(hudFlagsEl.firstChild);
+  }
+  const el = document.createElement('div');
+  el.className = 'pip-flag';
+  el.style.setProperty('--flag-color', '#' + colorHex.toString(16).padStart(6, '0'));
+  hudFlagsEl.appendChild(el);
+}
+
+function addHudStarPip() {
+  if (hudStarsEl.children.length >= 12) {
+    hudStarsEl.removeChild(hudStarsEl.firstChild);
+  }
+  const el = document.createElement('div');
+  el.className = 'pip-star';
+  hudStarsEl.appendChild(el);
+}
+
+function setGestureVisual(mode) {
+  dragHintEl.classList.toggle('visible', mode === 'DRAG');
+  if (mode === 'SINGLE_TAP') {
+    tapHintEl.classList.remove('double-mode');
+    tapHintEl.classList.add('visible');
+  } else if (mode === 'DOUBLE_TAP') {
+    tapHintEl.classList.add('double-mode');
+    tapHintEl.classList.add('visible');
+  } else {
+    tapHintEl.classList.remove('visible');
+  }
+}
+
+/* ============================================================================
+ * 12. ゲーム状態マシン＆インタラクティブ入力処理（タップとドラッグのみ）
+ * ============================================================================ */
+const game = {
+  phase: PHASES.IDLE_ON_BOARD,
+  jumpSerial: 0,
+  pointerActive: false,
+  pointerId: null,
+  dragStart: { x: 0, y: 0 },
+  dragCurrent: { x: 0, y: 0 },
+  pullRatio: 0,
+  aimPitchOffset: 0,
+  aimLateralOffset: 0,
+  releaseFlexSync: 0.5,
+  activeRibbonL: null,
+  activeRibbonR: null,
+  pendingUpgrade: false,
+  upgradeTimer: 0,
+  returnProgress: 0,
+  returnStartPos: new THREE.Vector3(),
+  fizzleTimer: 0,
+  airTapHintShownCount: 0,
+  lastTransitionRecord: null
+};
+
+// カメラの滑らかな3D追従ターゲット
+const camPosTarget = new THREE.Vector3(-12, 12, 22);
+const camLookTarget = new THREE.Vector3(6, 6, 0);
+const camCurrentLook = new THREE.Vector3(6, 6, 0);
+
+function placeDiverReadyOnBoard() {
+  game.phase = PHASES.IDLE_ON_BOARD;
+  diver.resetDecorations();
+  diver.logicalStatus = 'READY_ON_BOARD';
+  diver.spinAngle = 0;
+  diver.angularVel = 0;
+  diver.wobbleRoll = 0;
+  diver.spinHeat = 0;
+  diver.peakSpinHeat = 0;
+  diver.overloaded = false;
+  diver.overloadedAtLaunch = false;
+  diver.completedSpins = 0;
+  diver.accumulatedSpinRad = 0;
+  diver.airTapCount = 0;
+
+  const tip = tower.getBoardSurfacePoint(0.08);
+  diver.pos.copy(tip);
+  diver.root.position.copy(tip);
+  diver.root.rotation.set(0, 0, 0);
+  setGestureVisual('DRAG');
+}
+
+function computeLaunchVelocity(pullRatio, pitchOffset, lateralOffset, flexSync) {
+  const stageBonus = 1.0 + tower.stageIndex * 0.14;
+  const timingBoost = flexSync >= 0.72 ? 1.16 : (0.94 + flexSync * 0.14);
+  const speed = (10.5 + pullRatio * 14.8) * stageBonus * timingBoost;
+  const launchAngle = THREE.MathUtils.clamp(0.50 + pitchOffset * 0.52 + flexSync * 0.10, 0.22, 1.08);
+  return new THREE.Vector3(
+    Math.cos(launchAngle) * speed,
+    Math.sin(launchAngle) * speed,
+    lateralOffset * 5.2
+  );
+}
+
+function updateAimTrajectoryDots(startPos, pullRatio, pitchOffset, lateralOffset, flexSync) {
+  const isUnder = pullRatio < CONFIG.PULL_THRESHOLD_MIN;
+  const isOver = pullRatio > CONFIG.PULL_THRESHOLD_OVERLOAD;
+  const isGolden = !isUnder && !isOver && flexSync >= 0.72;
+
+  const v0 = isUnder
+    ? new THREE.Vector3(2.2 * Math.max(0.1, pullRatio * 3), 2.6, 0)
+    : computeLaunchVelocity(pullRatio, pitchOffset, lateralOffset, flexSync);
+
+  const g = 16.2;
+  for (let i = 0; i < aimDots.length; i++) {
+    const dot = aimDots[i];
+    dot.visible = true;
+    const dt = (i + 1) * (isUnder ? 0.045 : 0.09);
+    const jitter = isOver ? Math.sin(i * 2.8 + performance.now() * 0.03) * 0.45 : 0;
+    dot.position.set(
+      startPos.x + v0.x * dt,
+      startPos.y + 0.8 + v0.y * dt - 0.5 * g * dt * dt + jitter,
+      startPos.z + v0.z * dt + jitter * 0.5
+    );
+    const scale = Math.max(0.35, 1.15 - i * 0.045);
+    dot.scale.setScalar(isGolden ? scale * 1.25 : scale);
+    if (isUnder) {
+      dot.material.color.setHex(0xb0bec5);
+    } else if (isOver) {
+      dot.material.color.setHex(i % 2 === 0 ? 0xff3b30 : 0xff9500);
+    } else if (isGolden) {
+      dot.material.color.setHex(0xffe600);
+    } else {
+      dot.material.color.setHex(0x90f1ef);
+    }
+  }
+}
+
+function hideAimDots() {
+  for (const d of aimDots) d.visible = false;
+}
+
+/* ポインター入力（タップ＆ドラッグのみ） */
+function onPointerDown(e) {
+  sfx.unlock();
+
+  // 1. 台上待機 または 目標不成立A(台上空振り) -> そのまま即ドラッグ引き絞り開始可能
+  if (game.phase === PHASES.IDLE_ON_BOARD || game.phase === PHASES.OUTCOME_SHORT_FIZZLE) {
+    game.phase = PHASES.AIMING_DRAG;
+    game.pointerActive = true;
+    game.pointerId = e.pointerId;
+    game.dragStart.x = e.clientX;
+    game.dragStart.y = e.clientY;
+    game.dragCurrent.x = e.clientX;
+    game.dragCurrent.y = e.clientY;
+    game.pullRatio = 0;
+    game.aimPitchOffset = 0;
+    game.aimLateralOffset = 0;
+    diver.stallRing.visible = false;
+    setGestureVisual('NONE');
+    return;
+  }
+
+  // 2. 飛行中 かつ 第3段階以降（空中タップ解禁済み） -> タップで加速回転＆過回転熱加算
+  if (game.phase === PHASES.AIRBORNE && diver.airTapUnlocked && !diver.overloaded) {
+    diver.airTapCount += 1;
+    diver.spinHeat += CONFIG.AIR_TAP_HEAT_INCREMENT;
+    diver.peakSpinHeat = Math.max(diver.peakSpinHeat, diver.spinHeat);
+
+    if (diver.spinHeat >= 1.0) {
+      // 過剰連打によるスピン過負荷発火 -> 目標不成立B（きりもみ破綻ルート）へリアルタイム遷移
+      diver.overloaded = true;
+      diver.angularVel = -22.0;
+      diver.vel.x *= 0.62;
+      diver.vel.y = Math.min(diver.vel.y, 1.5);
+      sfx.playAirTap(1.1);
+      shatterRibbonIntoConfetti(game.activeRibbonL);
+      shatterRibbonIntoConfetti(game.activeRibbonR);
+      game.activeRibbonL = null;
+      game.activeRibbonR = null;
+      setGestureVisual('NONE');
+    } else {
+      // 気持ちよい加速回転＆わずかな滞空・飛距離ブースト
+      diver.angularVel -= CONFIG.AIR_TAP_SPIN_BOOST;
+      diver.vel.y = Math.max(diver.vel.y + CONFIG.AIR_TAP_LIFT_IMPULSE, 4.2);
+      diver.vel.x += CONFIG.AIR_TAP_FORWARD_IMPULSE;
+      sfx.playAirTap(diver.spinHeat);
+      if (game.airTapHintShownCount < 3) {
+        game.airTapHintShownCount += 1;
+        setGestureVisual('NONE');
+      }
+    }
+    return;
+  }
+
+  // 3. 目標成立（クリーン着水 / クラウン着水）後 -> 1タップでシャボン玉帰還
+  if (
+    game.phase === PHASES.OUTCOME_CLEAN_FLAG_DIVE ||
+    game.phase === PHASES.OUTCOME_CROWN_STAR_DIVE
+  ) {
+    startBubbleReturnToTower();
+    return;
+  }
+
+  // 4. 目標不成立B（過負荷アヒル救命いかだ）後 -> 2回タップの目覚ましシェイク解除が必須
+  if (game.phase === PHASES.OUTCOME_OVERSPIN_RAFT_CRASH) {
+    diver.recoveryTapsRemaining = Math.max(0, diver.recoveryTapsRemaining - 1);
+    sfx.playWakeTap(diver.recoveryTapsRemaining);
+    // 1タップ目で目回し星が減りキャラがブルッと震える
+    diver.root.position.y += 0.55;
+    if (diver.recoveryTapsRemaining === 1) {
+      if (diver.dizzyStars[2]) diver.dizzyStars[2].visible = false;
+    } else if (diver.recoveryTapsRemaining <= 0) {
+      for (const st of diver.dizzyStars) st.visible = true;
+      startBubbleReturnToTower();
+    }
+  }
+}
+
+function onPointerMove(e) {
+  if (!game.pointerActive || game.phase !== PHASES.AIMING_DRAG) return;
+  if (game.pointerId !== null && e.pointerId !== game.pointerId) return;
+
+  game.dragCurrent.x = e.clientX;
+  game.dragCurrent.y = e.clientY;
+
+  const dx = game.dragCurrent.x - game.dragStart.x;
+  const dy = game.dragCurrent.y - game.dragStart.y;
+  const maxSpan = Math.min(window.innerWidth, window.innerHeight) * 0.36;
+
+  // 左後方（dx < 0）へ引くほど pullRatio が 0 -> 1 に増加。逆方向（右）へ動かした場合は 0 となる
+  const backwardPullPx = Math.max(0, -dx + Math.max(0, dy) * 0.28);
+  game.pullRatio = THREE.MathUtils.clamp(backwardPullPx / maxSpan, 0, 1.0);
+  game.aimPitchOffset = THREE.MathUtils.clamp(dy / maxSpan, -0.45, 0.55);
+  game.aimLateralOffset = THREE.MathUtils.clamp((dy * 0.25) / maxSpan, -0.5, 0.5);
+}
+
+function onPointerUp(e) {
+  if (!game.pointerActive || game.phase !== PHASES.AIMING_DRAG) return;
+  if (game.pointerId !== null && e.pointerId !== game.pointerId) return;
+
+  game.pointerActive = false;
+  game.pointerId = null;
+  hideAimDots();
+
+  const pull = game.pullRatio;
+  const sync = game.releaseFlexSync;
+  tower.triggerLaunchRecoil(pull);
+
+  // 分岐A: 引き量不足 (< 0.20) または無操作タップ・逆方向ドラッグ -> 自動補正せず台上ぽよん空振り状態へ直行
+  if (pull < CONFIG.PULL_THRESHOLD_MIN) {
+    const decision = evaluateOutcomeTransition({
+      pullRatio: pull,
+      releaseFlexSync: sync,
+      peakSpinHeat: 0,
+      completedSpins: 0,
+      overloadedAtLaunch: false
+    });
+    game.lastTransitionRecord = decision;
+    game.phase = PHASES.OUTCOME_SHORT_FIZZLE;
+    game.fizzleTimer = 0;
+    diver.logicalStatus = decision.characterLogicalStatus;
+    diver.stallRing.visible = true;
+    sfx.playFizzleBounce();
+    setGestureVisual('DRAG');
+    return;
+  }
+
+  // 飛び出し開始（適正ダイブ または 引きすぎ過負荷暴発）
+  game.jumpSerial += 1;
+  game.phase = PHASES.AIRBORNE;
+  const isOver = pull > CONFIG.PULL_THRESHOLD_OVERLOAD;
+  const isGolden = !isOver && sync >= 0.72;
+
+  diver.overloadedAtLaunch = isOver;
+  diver.overloaded = isOver;
+  diver.spinHeat = isOver ? 1.15 : 0.0;
+  diver.peakSpinHeat = diver.spinHeat;
+  diver.completedSpins = 0;
+  diver.accumulatedSpinRad = 0;
+  diver.airTapCount = 0;
+
+  if (isOver) {
+    // バネ限界超過の暴発きりもみ飛び出し
+    diver.vel.set(7.5 + Math.random() * 2.5, 9.5, (Math.random() - 0.5) * 3.5);
+    diver.angularVel = -21.0;
+  } else {
+    diver.vel.copy(computeLaunchVelocity(pull, game.aimPitchOffset, game.aimLateralOffset, sync));
+    // 飛び出せば必ず気持ちよく自動回転する角速度を付与（高い台＆ジャスト同期ほどよく回る）
+    const baseSpin = 7.4 + pull * 4.2 + (isGolden ? 2.6 : 0.0);
+    diver.angularVel = -baseSpin;
+  }
+
+  const colorA = RIBBON_PALETTE[(game.jumpSerial - 1) % RIBBON_PALETTE.length];
+  const colorB = RIBBON_PALETTE[(game.jumpSerial + 2) % RIBBON_PALETTE.length];
+  game.activeRibbonL = new RibbonStrip3D(colorA, diver.twinRibbonUnlocked ? 0.54 : 0.66);
+  game.activeRibbonR = diver.twinRibbonUnlocked ? new RibbonStrip3D(colorB, 0.54) : null;
+
+  sfx.playLaunch(isOver, isGolden);
+
+  if (diver.airTapUnlocked && !isOver && game.airTapHintShownCount < 2) {
+    setGestureVisual('SINGLE_TAP');
+  } else {
+    setGestureVisual('NONE');
+  }
+}
+
+window.addEventListener('pointerdown', onPointerDown, { passive: true });
+window.addEventListener('pointermove', onPointerMove, { passive: true });
+window.addEventListener('pointerup', onPointerUp, { passive: true });
+window.addEventListener('pointercancel', onPointerUp, { passive: true });
+
+function startBubbleReturnToTower() {
+  if (game.pendingUpgrade) {
+    // タワーの段階昇格アニメーションへ遷移
+    game.pendingUpgrade = false;
+    game.phase = PHASES.TOWER_UPGRADING;
+    game.upgradeTimer = 0;
+    diver.resetDecorations();
+    diver.returnBubble.visible = true;
+    game.returnStartPos.copy(diver.pos);
+    sfx.playStageUpgrade();
+    setGestureVisual('NONE');
+    return;
+  }
+  game.phase = PHASES.RETURNING_BUBBLE;
+  game.returnProgress = 0;
+  game.returnStartPos.copy(diver.pos);
+  diver.resetDecorations();
+  diver.returnBubble.visible = true;
+  sfx.playBubbleReturn();
+  setGestureVisual('NONE');
+}
+
+/* ============================================================================
+ * 13. 着水時の到達状態確定と連鎖発火
+ * ============================================================================ */
+function resolveWaterLanding() {
+  // 適正ダイブで万が一回転角が 2π 寸前だった場合は気持ちよく1回転完了まで補完（過負荷破綻時は補完しない）
+  if (!diver.overloaded && diver.completedSpins === 0) {
+    diver.completedSpins = 1;
+    const cHex = RIBBON_PALETTE[(game.jumpSerial - 1) % RIBBON_PALETTE.length];
+    spawnSpinRewardStarOrb(diver.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), cHex, 1);
+  }
+
+  const decision = evaluateOutcomeTransition({
+    pullRatio: game.pullRatio,
+    releaseFlexSync: game.releaseFlexSync,
+    peakSpinHeat: diver.peakSpinHeat,
+    completedSpins: diver.completedSpins,
+    overloadedAtLaunch: diver.overloadedAtLaunch
+  });
+  game.lastTransitionRecord = decision;
+  diver.logicalStatus = decision.characterLogicalStatus;
+
+  const landX = Math.max(4.5, diver.pos.x);
+  const landZ = diver.pos.z;
+  diver.pos.set(landX, 0, landZ);
+  diver.root.position.copy(diver.pos);
+  diver.root.rotation.set(0, 0, 0);
+  diver.airSpinAuraMat.opacity = 0;
+
+  if (decision.outcomeId === OUTCOME_STATES.OVERSPIN_RAFT_CRASH) {
+    // 目標不成立B: 過負荷破綻 -> リボン消滅、旗なし、アヒル救命いかだ＆目回し星3個出現、2タップ復帰ロック
+    game.phase = PHASES.OUTCOME_OVERSPIN_RAFT_CRASH;
+    if (game.activeRibbonL) {
+      shatterRibbonIntoConfetti(game.activeRibbonL);
+      game.activeRibbonL = null;
+    }
+    if (game.activeRibbonR) {
+      shatterRibbonIntoConfetti(game.activeRibbonR);
+      game.activeRibbonR = null;
+    }
+    spawnWaterSplash3D(landX, landZ, 0.28, false);
+    sfx.playSplash(0.28, false, false);
+
+    diver.duckRaft.visible = true;
+    diver.dizzyOrbitGroup.visible = true;
+    for (const st of diver.dizzyStars) st.visible = true;
+    diver.recoveryTapsRemaining = CONFIG.RAFT_RECOVERY_TAPS;
+    setGestureVisual('DOUBLE_TAP');
+    return;
+  }
+
+  // 目標成立（標準クリーン着水 または 上位クラウン着水）
+  const isCrown = decision.outcomeId === OUTCOME_STATES.CROWN_STAR_DIVE;
+  game.phase = isCrown ? PHASES.OUTCOME_CROWN_STAR_DIVE : PHASES.OUTCOME_CLEAN_FLAG_DIVE;
+
+  // リボンの軌跡を空に恒久蓄積
+  for (const rib of [game.activeRibbonL, game.activeRibbonR]) {
+    if (rib) {
+      rib.makePersistentBackdrop();
+      persistentRibbons.push(rib);
+      if (persistentRibbons.length > CONFIG.MAX_PERSISTENT_RIBBONS) {
+        const oldestRib = persistentRibbons.shift();
+        oldestRib.dispose();
+      }
+    }
+  }
+  game.activeRibbonL = null;
+  game.activeRibbonR = null;
+
+  // 飛距離・台の高さ・回転数に応じた水しぶき物量スケーリング
+  const distNorm = THREE.MathUtils.clamp((landX - 10) / 58, 0, 1);
+  const spinNorm = THREE.MathUtils.clamp(diver.completedSpins / 6, 0, 1);
+  const splashIntensity = THREE.MathUtils.clamp(distNorm * 0.5 + spinNorm * 0.5, 0.15, 1.0);
+  spawnWaterSplash3D(landX, landZ, isCrown ? 1.0 : splashIntensity, isCrown);
+  sfx.playSplash(splashIntensity, true, isCrown);
+
+  // 海面に浮き旗を建立（蓄積要素2）
+  const flagColor = RIBBON_PALETTE[(game.jumpSerial - 1) % RIBBON_PALETTE.length];
+  const newFlag = createSeaFlagBuoy(landX, landZ + 1.45, flagColor, isCrown);
+
+  // 要素B -> 要素C のリレー連鎖を発火
+  triggerFlagRelayChainToTower(newFlag, decision.energyOrbsToTower);
+
+  diver.victoryRing.visible = true;
+  diver.victoryRingMat.color.setHex(isCrown ? 0xffbe0b : 0x00bbf9);
+  setGestureVisual('SINGLE_TAP');
+}
+
+/* ============================================================================
+ * 14. メインアニメーション＆物理シミュレーション・カメラ遠近制御ループ
+ * ============================================================================ */
+const clock = new THREE.Clock();
+const tmpVecA = new THREE.Vector3();
+const tmpVecB = new THREE.Vector3();
+const ribbonSideVec = new THREE.Vector3(0, 0, 1);
+
+placeDiverReadyOnBoard();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.035, clock.getDelta());
+  const t = clock.getElapsedTime();
+
+  // 1. 海面のリアルタイム3D波更新＆雲の移動
+  updateSeaWaves(t);
+  for (const cl of clouds) {
+    cl.mesh.position.x = cl.baseX + Math.sin(t * 0.12 * cl.speed) * 8.0;
+  }
+
+  // 2. タワー＆飛び込み板のしなり更新
+  const isAiming = game.phase === PHASES.AIMING_DRAG;
+  game.releaseFlexSync = tower.updateBoardFlex(dt, t, isAiming, game.pullRatio);
+  tower.updateGeometryLayout(t);
+
+  // 3. フェーズ別のキャラクター物理・ポーズ更新
+  if (game.phase === PHASES.IDLE_ON_BOARD) {
+    const standPt = tower.getBoardSurfacePoint(0.08);
+    diver.pos.copy(standPt);
+    diver.root.position.copy(standPt);
+    diver.root.rotation.set(0, 0, 0);
+    diver.setPose('IDLE', t);
+
+    // 待機中の立体カメラワーク（ゆっくり呼吸しつつ海面の旗の列と台をパースペクティブで見せる）
+    const h = tower.currentHeight;
+    camPosTarget.set(-11 - h * 0.25, h + 4.5 + Math.sin(t * 0.7) * 0.5, 19 + h * 0.42);
+    camLookTarget.set(10 + h * 0.45, h * 0.62, 0);
+  }
+  else if (game.phase === PHASES.AIMING_DRAG) {
+    // ドラッグ引き絞りに応じてキャラが板の後方へスライドし、カメラがローアングル背後へ回り込んで遠近が変化！
+    const slidePos = tower.getBoardSurfacePoint(0.08 + game.pullRatio * 0.72);
+    diver.pos.copy(slidePos);
+    diver.root.position.copy(slidePos);
+    diver.root.rotation.set(0, 0, 0);
+    diver.setPose('AIMING', t, game.pullRatio);
+
+    const isGolden = game.pullRatio >= CONFIG.PULL_THRESHOLD_MIN &&
+                     game.pullRatio <= CONFIG.PULL_THRESHOLD_OVERLOAD &&
+                     game.releaseFlexSync >= 0.72;
+    sfx.playStretch(game.pullRatio, isGolden);
+    updateAimTrajectoryDots(slidePos, game.pullRatio, game.aimPitchOffset, game.aimLateralOffset, game.releaseFlexSync);
+
+    const h = tower.currentHeight;
+    camPosTarget.set(
+      -9.5 - game.pullRatio * 5.5 - h * 0.18,
+      h + 2.6 - game.aimPitchOffset * 2.5,
+      13.5 - game.pullRatio * 4.2 + h * 0.28
+    );
+    camLookTarget.set(16 + game.pullRatio * 14, h * 0.52 + game.aimPitchOffset * 5, 0);
+  }
+  else if (game.phase === PHASES.OUTCOME_SHORT_FIZZLE) {
+    // 目標不成立A: 台の先端でぽよんと小さく跳ねて座り込む（海へ飛び出さない）
+    game.fizzleTimer += dt;
+    const tipPt = tower.getBoardSurfacePoint(0.04);
+    const hop = Math.max(0, Math.sin(Math.min(Math.PI, game.fizzleTimer * 7.5))) * 1.15;
+    diver.pos.set(tipPt.x + 0.2, tipPt.y + hop, tipPt.z);
+    diver.root.position.copy(diver.pos);
+    diver.setPose('FIZZLE_SIT', t);
+    diver.stallRing.rotation.z = t * 4.5;
+    diver.stallRing.position.y = 1.45 + Math.sin(t * 6) * 0.08;
+
+    const h = tower.currentHeight;
+    camPosTarget.set(-7.5, h + 3.2, 13.5);
+    camLookTarget.set(tipPt.x + 1.5, h + 0.5, 0);
+  }
+  else if (game.phase === PHASES.AIRBORNE) {
+    // リアルタイム3D飛行物理＆回転積分（固定アニメーション禁止）
+    const gravity = 16.2;
+    diver.vel.y -= gravity * dt;
+    diver.pos.addScaledVector(diver.vel, dt);
+    diver.root.position.copy(diver.pos);
+
+    if (!diver.overloaded) {
+      diver.spinHeat = Math.max(0, diver.spinHeat - CONFIG.AIR_TAP_HEAT_DECAY * dt);
+      diver.spinAngle += diver.angularVel * dt;
+      diver.accumulatedSpinRad += Math.abs(diver.angularVel * dt);
+      diver.root.rotation.set(0, 0, diver.spinAngle);
+      diver.setPose('SPIN_CLEAN', t);
+
+      // 1回転（2π rad）達成ごとに星オーブ放出＆チャイム（核の指示文）
+      const targetSpins = Math.floor(diver.accumulatedSpinRad / CONFIG.RAD_PER_FULL_SPIN);
+      if (targetSpins > diver.completedSpins) {
+        diver.completedSpins = targetSpins;
+        const cHex = RIBBON_PALETTE[(game.jumpSerial - 1 + targetSpins) % RIBBON_PALETTE.length];
+        spawnSpinRewardStarOrb(diver.pos, cHex, diver.completedSpins);
+        sfx.playSpinStar(diver.completedSpins);
+      }
+
+      // Stage 3以降：空中タップ可能リングの色と脈動（熱が上がるとシアン -> 黄 -> 赤へ警告変化）
+      if (diver.airTapUnlocked) {
+        diver.airSpinAura.lookAt(camera.position);
+        const pulse = 1.0 + Math.sin(t * 10) * 0.12;
+        diver.airSpinAura.scale.setScalar(pulse);
+        diver.airSpinAuraMat.opacity = 0.62;
+        if (diver.spinHeat < 0.45) diver.airSpinAuraMat.color.setHex(0x00f5d4);
+        else if (diver.spinHeat < 0.75) diver.airSpinAuraMat.color.setHex(0xffbe0b);
+        else diver.airSpinAuraMat.color.setHex(0xff3b30);
+      }
+
+      // リボン軌跡メッシュのリアルタイム頂点延伸
+      diver.root.updateMatrixWorld(true);
+      if (game.activeRibbonL) {
+        diver.wristAnchorL.getWorldPosition(tmpVecA);
+        ribbonSideVec.set(Math.sin(diver.spinAngle) * 0.35, Math.cos(diver.spinAngle) * 0.25, 1).normalize();
+        game.activeRibbonL.addSample(tmpVecA, ribbonSideVec);
+      }
+      if (game.activeRibbonR) {
+        diver.wristAnchorR.getWorldPosition(tmpVecB);
+        ribbonSideVec.set(-Math.sin(diver.spinAngle) * 0.35, -Math.cos(diver.spinAngle) * 0.25, 1).normalize();
+        game.activeRibbonR.addSample(tmpVecB, ribbonSideVec);
+      }
+    } else {
+      // 過負荷きりもみ落下中（3軸ランダム暴走回転）
+      diver.spinAngle += diver.angularVel * dt;
+      diver.wobbleRoll += 15.0 * dt;
+      diver.root.rotation.set(diver.wobbleRoll, diver.wobbleRoll * 0.7, diver.spinAngle);
+      diver.setPose('SPIN_OVERLOAD', t);
+      diver.airSpinAuraMat.opacity = 0;
+    }
+
+    // 飛行中のダイナミック追従3Dカメラ（高度と飛距離に応じてパースペクティブが大きく変化）
+    camPosTarget.set(
+      diver.pos.x - 10.5,
+      Math.max(5.5, diver.pos.y * 0.78 + 5.5),
+      diver.pos.z + 18.5 + Math.max(0, diver.pos.y * 0.38)
+    );
+    camLookTarget.set(diver.pos.x + 4.5, Math.max(1.5, diver.pos.y * 0.65), diver.pos.z);
+
+    // 海面着水判定
+    const seaY = getWaveHeight(diver.pos.x, diver.pos.z, t);
+    if (diver.pos.y <= seaY + 0.15 && diver.vel.y < 0) {
+      resolveWaterLanding();
+    }
+  }
+  else if (
+    game.phase === PHASES.OUTCOME_CLEAN_FLAG_DIVE ||
+    game.phase === PHASES.OUTCOME_CROWN_STAR_DIVE
+  ) {
+    const seaY = getWaveHeight(diver.pos.x, diver.pos.z, t);
+    diver.root.position.set(diver.pos.x, seaY + 0.15, diver.pos.z);
+    diver.setPose('FLOAT_VICTORY', t);
+
+    // 着水点の新設旗と過去の旗の列、遠くの台を立体的に見渡すカメラ
+    camPosTarget.set(diver.pos.x - 11.5, 8.2, diver.pos.z + 16.5);
+    camLookTarget.set(diver.pos.x * 0.68, 2.2, diver.pos.z * 0.5);
+  }
+  else if (game.phase === PHASES.OUTCOME_OVERSPIN_RAFT_CRASH) {
+    const seaY = getWaveHeight(diver.pos.x, diver.pos.z, t);
+    diver.root.position.set(diver.pos.x, seaY + 0.18, diver.pos.z);
+    diver.setPose('DIZZY_RAFT', t);
+
+    // 頭上の3個の立体目回しスター公転
+    for (let i = 0; i < diver.dizzyStars.length; i++) {
+      const a = t * 5.2 + (i / 3) * Math.PI * 2;
+      diver.dizzyStars[i].position.set(Math.cos(a) * 0.62, Math.sin(t * 8 + i) * 0.08, Math.sin(a) * 0.62);
+      diver.dizzyStars[i].rotation.y = -a;
+    }
+
+    camPosTarget.set(diver.pos.x - 7.5, 6.2, diver.pos.z + 11.5);
+    camLookTarget.set(diver.pos.x, 1.2, diver.pos.z);
+  }
+  else if (game.phase === PHASES.RETURNING_BUBBLE) {
+    game.returnProgress = Math.min(1, game.returnProgress + dt * 1.45);
+    const u = game.returnProgress;
+    const ease = 1 - Math.pow(1 - u, 3);
+    const dest = tower.getBoardSurfacePoint(0.08);
+    diver.pos.lerpVectors(game.returnStartPos, dest, ease);
+    diver.pos.y += Math.sin(u * Math.PI) * 8.5;
+    diver.root.position.copy(diver.pos);
+    diver.setPose('IDLE', t);
+
+    camPosTarget.set(diver.pos.x - 12, diver.pos.y + 5, diver.pos.z + 20);
+    camLookTarget.copy(diver.pos);
+
+    if (game.returnProgress >= 1) {
+      placeDiverReadyOnBoard();
+    }
+  }
+  else if (game.phase === PHASES.TOWER_UPGRADING) {
+    // 要素Cの段階昇格：タワーが物理的に上空へせり上がり、要素Aの能力（空中タップ / ツインリボン）を解放
+    game.upgradeTimer += dt;
+    tower.currentHeight = THREE.MathUtils.lerp(tower.currentHeight, tower.targetHeight, dt * 3.6);
+    tower.updateGeometryLayout(t);
+
+    const dest = tower.getBoardSurfacePoint(0.08);
+    diver.pos.lerp(dest, dt * 4.5);
+    diver.root.position.copy(diver.pos);
+    diver.setPose('FLOAT_VICTORY', t);
+
+    const h = tower.currentHeight;
+    camPosTarget.set(-16 - h * 0.25, h * 0.85 + 6, 25 + h * 0.45);
+    camLookTarget.set(4, h * 0.7, 0);
+
+    if (Math.abs(tower.currentHeight - tower.targetHeight) < 0.08 || game.upgradeTimer > 1.8) {
+      tower.currentHeight = tower.targetHeight;
+      // 要素Cから要素Aへの能力伝播
+      if (tower.stageIndex >= 2) diver.airTapUnlocked = true;
+      if (tower.stageIndex >= 3) diver.twinRibbonUnlocked = true;
+      placeDiverReadyOnBoard();
+    }
+  }
+
+  // 4. 蓄積した恒久3Dスターオーブの回転・浮遊更新
+  for (const orb of persistentStarOrbs) {
+    orb.mesh.rotation.y += dt * orb.spinSpeed;
+    orb.mesh.position.y = orb.baseY + Math.sin(t * 2.2 + orb.phase) * 0.22;
+    orb.halo.rotation.x = t * 1.5 + orb.phase;
+  }
+
+  // 5. 海面に蓄積した全ての3D浮き旗の波追従・旗布の風なびき・リレー連鎖更新
+  for (let i = 0; i < seaFlags.length; i++) {
+    const fl = seaFlags[i];
+    if (fl.popProgress < 1) {
+      fl.popProgress = Math.min(1, fl.popProgress + dt * 3.2);
+      const backOut = 1 + 1.8 * Math.pow(fl.popProgress - 1, 3) + 0.8 * Math.pow(fl.popProgress - 1, 2);
+      fl.mesh.scale.setScalar(Math.max(0.01, backOut));
+    }
+    // リレー連鎖ウェーブ処理（要素B）
+    if (!fl.relayFired && fl.relayTimer >= 0) {
+      fl.relayTimer -= dt;
+      if (fl.relayTimer <= 0) {
+        fl.relayFired = true;
+        fl.relayHop = 1.0;
+        sfx.playFlagRelay(i);
+      }
+    }
+    if (fl.relayHop > 0) {
+      fl.relayHop = Math.max(0, fl.relayHop - dt * 2.2);
+      fl.relayRingMat.opacity = fl.relayHop * 0.9;
+      const rScale = 1 + (1 - fl.relayHop) * 2.6;
+      fl.relayRing.scale.set(rScale, rScale, 1);
+    } else {
+      fl.relayRingMat.opacity = 0;
+    }
+
+    const wy = getWaveHeight(fl.x, fl.z, t);
+    fl.mesh.position.y = wy + Math.sin(fl.relayHop * Math.PI) * 1.15;
+    fl.mesh.rotation.z = Math.cos(fl.x * 0.2 + t * 2.0) * 0.10;
+    fl.mesh.rotation.x = Math.sin(fl.z * 0.2 + t * 1.7) * 0.08;
+
+    // 旗布の3D風なびき頂点アニメーション
+    const cPos = fl.clothGeo.attributes.position;
+    const cArr = cPos.array;
+    for (let k = 0; k < cArr.length; k += 3) {
+      const bx = fl.clothBase[k];
+      cArr[k + 2] = Math.sin(bx * 2.8 - t * 6.5 + i) * 0.16 * bx;
+    }
+    cPos.needsUpdate = true;
+  }
+
+  // 6. 要素B -> 要素C へ飛翔するエネルギーオーブの更新＆タワー充填判定
+  for (let i = energyProjectiles.length - 1; i >= 0; i--) {
+    const ep = energyProjectiles[i];
+    if (ep.delay > 0) {
+      ep.delay -= dt;
+      continue;
+    }
+    ep.mesh.visible = true;
+    ep.t = Math.min(1, ep.t + dt / ep.duration);
+    const u = ep.t;
+    const inv = 1 - u;
+    // 二次ベジェ曲線で海面からタワーへ気持ちよく飛翔
+    ep.mesh.position.set(
+      inv * inv * ep.p0.x + 2 * inv * u * ep.p1.x + u * u * ep.p2.x,
+      inv * inv * ep.p0.y + 2 * inv * u * ep.p1.y + u * u * ep.p2.y,
+      inv * inv * ep.p0.z + 2 * inv * u * ep.p1.z + u * u * ep.p2.z
+    );
+    if (ep.t >= 1) {
+      scene.remove(ep.mesh);
+      ep.mesh.material.dispose();
+      energyProjectiles.splice(i, 1);
+      const upgraded = tower.addEnergyAndCheckUpgrade();
+      if (upgraded) {
+        game.pendingUpgrade = true;
+      }
+    }
+  }
+
+  // 7. 一時パーティクル（スパークル星・水しぶき・ウォーターリング・リボン破片）の更新
+  for (let i = transientParticles.length - 1; i >= 0; i--) {
+    const p = transientParticles[i];
+    p.life -= dt;
+    if (p.life <= 0) {
+      scene.remove(p.mesh);
+      transientParticles.splice(i, 1);
+      continue;
+    }
+    if (p.isExpandingRing) {
+      const sc = 1 + (p.maxLife - p.life) * p.expandSpeed;
+      p.mesh.scale.set(sc, sc, 1);
+      p.mesh.material.opacity = (p.life / p.maxLife) * 0.85;
+    } else {
+      p.vel.y -= p.gravity * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      if (p.rotSpeed) {
+        p.mesh.rotation.x += p.rotSpeed * dt;
+        p.mesh.rotation.y += p.rotSpeed * 0.8 * dt;
+      }
+      const ratio = p.life / p.maxLife;
+      p.mesh.scale.setScalar(Math.max(0.05, ratio));
+    }
+  }
+
+  // 8. 透視投影カメラの滑らかな補間更新
+  camera.position.lerp(camPosTarget, 1 - Math.pow(0.015, dt));
+  camCurrentLook.lerp(camLookTarget, 1 - Math.pow(0.01, dt));
+  camera.lookAt(camCurrentLook);
+
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+/* ============================================================================
+ * 15. インタラクティブ実装完了条件の自動検証アサーション関数（完了条件4対応）
+ * ============================================================================
+ * 有効入力範囲 pullRatio ∈ [0.0, 1.0], peakSpinHeat ∈ [0.0, 1.2+] 内の
+ * 3つの異なる具体的入力値を条件式に代入し、3種類の排他的到達状態IDと
+ * 異なる構造変化へ遷移することを検証する。
+ *
+ * [検証対応関係 1]
+ *   具体的入力値 : { pullRatio: 0.08, releaseFlexSync: 0.50, peakSpinHeat: 0.00, completedSpins: 0, overloadedAtLaunch: false }
+ *   発火条件式   : pullRatio < 0.20 (CONFIG.PULL_THRESHOLD_MIN)
+ *   到達状態ID   : "OUTCOME_SHORT_FIZZLE" (目標不成立・自動補正なし)
+ *   構造変化     : 海へ飛び出さず台先端でバウンドし座り込む。旗・リボン蓄積は0。頭上に3Dストールリング出現。
+ *                  論理ステータスは "STALLED_ON_BOARD" となり、帰還操作不要で台上からの直接再ドラッグのみ受付。
+ *
+ * [検証対応関係 2]
+ *   具体的入力値 : { pullRatio: 0.55, releaseFlexSync: 0.60, peakSpinHeat: 0.45, completedSpins: 3, overloadedAtLaunch: false }
+ *   発火条件式   : 0.20 <= pullRatio <= 0.85 && !overloadedAtLaunch && peakSpinHeat < 1.0 (かつクラウン閾値未満)
+ *   到達状態ID   : "OUTCOME_CLEAN_FLAG_DIVE" (目標成立)
+ *   構造変化     : 3Dリボン軌跡と回転星オーブが空に恒久蓄積し、着水点に3D浮き旗が新設され既存旗リレー連鎖→タワー充填が発火。
+ *                  論理ステータスは "FLOATING_VICTORY_BUOY" となり、浮き輪が出現し1タップでのシャボン玉帰還操作のみ受付。
+ *
+ * [検証対応関係 3]
+ *   具体的入力値 : { pullRatio: 0.94, releaseFlexSync: 0.50, peakSpinHeat: 1.15, completedSpins: 2, overloadedAtLaunch: true }
+ *   発火条件式   : pullRatio > 0.85 (CONFIG.PULL_THRESHOLD_OVERLOAD) || overloadedAtLaunch || peakSpinHeat >= 1.0
+ *   到達状態ID   : "OUTCOME_OVERSPIN_RAFT_CRASH" (目標不成立・過負荷破綻)
+ *   構造変化     : 空中でリボンが紙吹雪に弾け消滅(蓄積なし)。旗は立たず3Dアヒル救命いかだと3個の公転目回し星が出現。
+ *                  論理ステータスは "DIZZY_LOCKED_ON_RAFT" となり、ドラッグも1タップ帰還もロックされ、2回タップの目覚まし解除操作が必須。
+ * ============================================================================ */
+function verifyInteractiveCompletionConditions() {
+  const caseMin = evaluateOutcomeTransition({
+    pullRatio: 0.08,
+    releaseFlexSync: 0.50,
+    peakSpinHeat: 0.00,
+    completedSpins: 0,
+    overloadedAtLaunch: false
+  });
+  const caseMid = evaluateOutcomeTransition({
+    pullRatio: 0.55,
+    releaseFlexSync: 0.60,
+    peakSpinHeat: 0.45,
+    completedSpins: 3,
+    overloadedAtLaunch: false
+  });
+  const caseMax = evaluateOutcomeTransition({
+    pullRatio: 0.94,
+    releaseFlexSync: 0.50,
+    peakSpinHeat: 1.15,
+    completedSpins: 2,
+    overloadedAtLaunch: true
+  });
+
+  console.assert(caseMin.outcomeId === OUTCOME_STATES.SHORT_FIZZLE && caseMin.goalAchieved === false, 'Case 1 assertion failed');
+  console.assert(caseMid.outcomeId === OUTCOME_STATES.CLEAN_FLAG_DIVE && caseMid.goalAchieved === true, 'Case 2 assertion failed');
+  console.assert(caseMax.outcomeId === OUTCOME_STATES.OVERSPIN_RAFT_CRASH && caseMax.goalAchieved === false, 'Case 3 assertion failed');
+  console.assert(
+    new Set([caseMin.outcomeId, caseMid.outcomeId, caseMax.outcomeId]).size === 3 &&
+    new Set([caseMin.nextAllowedAction, caseMid.nextAllowedAction, caseMax.nextAllowedAction]).size === 3,
+    'Exclusive states & distinct next actions assertion failed'
+  );
+  return { caseMin, caseMid, caseMax };
+}
+
+window.__verifyInteractiveCompletionConditions = verifyInteractiveCompletionConditions;
+verifyInteractiveCompletionConditions();
+
+animate();
+</script>
+</body>
+</html>
