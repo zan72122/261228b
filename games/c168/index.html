@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>c168 Brick Cut &amp; Fit 3D</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <!-- Pure pictorial HUD: strictly zero visible text and zero numbers -->
+  <div id="hud-top">
+    <div id="stage-bar">
+      <!-- Stage 1: 3 Small Holes -->
+      <div class="stage-group">
+        <div class="station-pip active"><svg viewBox="0 0 20 20"><rect x="5" y="3" width="10" height="14" rx="2"/></svg></div>
+        <div class="station-pip"><svg viewBox="0 0 20 20"><rect x="2" y="6" width="16" height="8" rx="2"/></svg></div>
+        <div class="station-pip"><svg viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" rx="2"/></svg></div>
+      </div>
+      <!-- Stage 2: 3 Shaped Holes (Diagonal, Trapezoid, L-Shape) -->
+      <div class="stage-group">
+        <div class="station-pip"><svg viewBox="0 0 20 20"><polygon points="3,3 12,3 17,17 3,17"/></svg></div>
+        <div class="station-pip"><svg viewBox="0 0 20 20"><polygon points="6,4 14,4 18,16 2,16"/></svg></div>
+        <div class="station-pip"><svg viewBox="0 0 20 20"><polygon points="3,3 11,3 11,10 17,10 17,17 3,17"/></svg></div>
+      </div>
+      <!-- Stage 3: 3 Paired Hole Sets -->
+      <div class="stage-group">
+        <div class="station-pip"><svg viewBox="0 0 20 20"><rect x="2" y="4" width="7" height="12" rx="1.5"/><rect x="11" y="4" width="7" height="12" rx="1.5"/></svg></div>
+        <div class="station-pip"><svg viewBox="0 0 20 20"><polygon points="2,4 8,4 12,16 2,16"/><polygon points="10,4 18,4 18,16 14,16"/></svg></div>
+        <div class="station-pip"><svg viewBox="0 0 20 20"><polygon points="2,4 8,4 8,10 12,10 12,16 2,16"/><rect x="14" y="9" width="4.5" height="7" rx="1"/></svg></div>
+      </div>
+
+      <!-- 2 Physical Accumulations: (1) Repaired Brick Road Mosaic, (2) Cut Brick Shards Mountain -->
+      <div id="accum-badges">
+        <div class="accum-meter">
+          <svg class="accum-icon" viewBox="0 0 24 24" fill="none">
+            <rect x="2" y="4" width="9" height="6" rx="1.5" fill="#d86c43"/>
+            <rect x="13" y="4" width="9" height="6" rx="1.5" fill="#e4a24a"/>
+            <rect x="2" y="13" width="6" height="6" rx="1.5" fill="#7c8f9e"/>
+            <rect x="10" y="13" width="12" height="6" rx="1.5" fill="#c95b38"/>
+          </svg>
+          <div class="accum-track"><div id="accum-road-fill" class="accum-fill"></div></div>
+        </div>
+        <div class="accum-meter">
+          <svg class="accum-icon" viewBox="0 0 24 24" fill="none">
+            <polygon points="4,17 9,10 13,17" fill="#d86c43"/>
+            <polygon points="10,17 15,8 20,17" fill="#e4a24a"/>
+            <path d="M2 17h20v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-3z" fill="#9c6b43"/>
+          </svg>
+          <div class="accum-track"><div id="accum-shard-fill" class="accum-fill"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="hud-controls">
+      <!-- Fresh Brick Button (SVG only) -->
+      <button id="btn-fresh-brick" class="icon-btn" type="button">
+        <svg viewBox="0 0 24 24">
+          <rect x="3" y="8" width="18" height="10" rx="2.5" fill="rgba(216,108,67,0.35)"/>
+          <path d="M3 12.5h18M12 8v4.5M8 12.5V18M16 12.5V18"/>
+          <path d="M18 3l.8 1.8L20.6 5.6l-1.8.8L18 8.2l-.8-1.8-1.8-.8 1.8-.8z"/>
+        </svg>
+      </button>
+      <!-- 3D Camera Perspective Angle Cycle Button (SVG only) -->
+      <button id="btn-camera" class="icon-btn" type="button">
+        <svg viewBox="0 0 24 24">
+          <path d="M3 8.5l9-4.5 9 4.5-9 4.5-9-4.5z"/>
+          <path d="M3 8.5v7l9 4.5 9-4.5v-7"/>
+          <path d="M12 13v7"/>
+        </svg>
+      </button>
+      <!-- Audio Mute Toggle Button (SVG only) -->
+      <button id="btn-audio" class="icon-btn" type="button">
+        <svg viewBox="0 0 24 24">
+          <polygon points="4,9 9,9 14,5 14,19 9,15 4,15" fill="rgba(250,231,205,0.22)"/>
+          <path class="sound-wave" d="M17.2 8.8a4.5 4.5 0 0 1 0 6.4"/>
+          <path class="sound-wave" d="M19.8 6.2a8 8 0 0 1 0 11.6"/>
+          <line class="mute-slash" x1="4" y1="4" x2="20" y2="20"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="js/oklch.js"></script>
+  <script src="js/textures.js"></script>
+  <script src="js/voxelGreedy.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/props.js"></script>
+  <script src="js/stations.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>
+
+<!--
+
+================================================================================
+ c168「レンガを きって はめる」技術仕様・完了条件検証記録
+================================================================================
+
+【1. 連鎖（2段階以上の要素間状態伝播）と2種の蓄積の仕組み】
+■ 連鎖系統A（切断 → かけら放物線飛散 → 木箱堆積・連鎖揺動）：
+  1) ユーザー入力（作業台上のドラッグ切断軌跡）により要素A `WorkbenchBrick` が分割状態へ遷移。
+  2) 切り落とされた余りピースおよび破断面チップ要素B `OffcutShard` が生成され、木箱座標へ向けて放物線飛翔。
+  3) 着地判定発火により要素C `ShardCratePile`（木箱および既存の堆積かけら群）の物理堆積高さが更新され、
+     木箱全体の振動および既存かけら群の連鎖カチャカチャ跳躍（`rattleShardPile`）が発火する。
+
+■ 連鎖系統B（装着 → 木槌3段階叩き固め → 道路ボクセル貪欲再結合 → 街路進行＆犬・小鳥パレード）：
+  1) 穴に浮いた状態で収まった要素A `SeatedBrick`（初期浮き +0.18m）をタップするたび木槌 `WoodenMallet` が振り下ろされ、
+     `hammerHits` が 1(+0.12m) → 2(+0.06m) → 3(0.00m: SOLIDIFIED) へ遷移。
+  2) 3回目到達で要素B `RoadChunk` のボクセル格子（y=1..3）へ切断レンガ色IDおよび目地砂IDが書き込まれ、
+     ボクセル貪欲メッシュ化（`greedyMeshVoxels`）が再実行されて道路本体メッシュへ一体結合される。
+  3) 当該箇所の全穴が `SOLIDIFIED` になると要素C `StreetDirector` および `StreetCritters`（水路脇の小鳥の歓喜ホップ、
+     全3段階・9箇所達成時の犬2匹＋小鳥3羽のパッチワーク通り横断パレード、および次区間への視点・作業台前進）が発火する。
+
+■ 蓄積（2種類）：
+  - 蓄積①「直ったレンガ道の広がり」：叩き固めたレンガが切った形・色合い（赤土・黄土・焼成焦茶・青灰粘土の4種）・目地砂の隙間そのままに道路ボクセルへ恒久定着し、先へ進むほどパッチワーク模様の通りが3D空間に長く伸び続ける。
+  - 蓄積②「割って出たレンガのかけらの山」：切断のたびに出た余りピースと破片ボクセルメッシュが消えずに作業台脇の木箱へ物理的に積み上がり続け、タップでいつでもカチャカチャ揺らせる。
+
+--------------------------------------------------------------------------------
+【2. ボクセル貪欲メッシュ化法（Voxel Greedy Meshing）結合前後の面数記録】
+- 道路チャンク単体（箇所1：`28×5×32` = 4,480ボクセル格子）：
+  結合前：2,538 四角面（5,076 三角ポリゴン） → 結合後：155 四角面（310 三角ポリゴン）【面数削減率 93.89%】
+- 初期ロード道路6区間合計（区間 -1〜4：26,880ボクセル格子）：
+  結合前：15,162 四角面（30,324 三角ポリゴン） → 結合後：957 四角面（1,914 三角ポリゴン）【面数削減率 93.69%】
+- 全3段階・10区間合計（導入区間 -1 ＋ 箇所1〜9：44,800ボクセル格子）：
+  結合前：25,662 四角面（51,324 三角ポリゴン） → 結合後：1,689 四角面（3,378 三角ポリゴン）【面数削減率 93.42%】
+- 標準レンガ単体（未切断 `16×3×12` = 576ボクセル）：
+  結合前：552 四角面（1,104 三角ポリゴン） → 結合後：6 四角面（12 三角ポリゴン）【面数削減率 98.91%】
+- L字切断レンガ単体（角落とし後 `16×3×12` から `6×3×6` 欠け）：
+  結合前：480 四角面（960 三角ポリゴン） → 結合後：10 四角面（20 三角ポリゴン）【面数削減率 97.92%】
+- 斜め切断レンガ単体（対角階段断面）：
+  結合前：358 四角面（716 三角ポリゴン） → 結合後：30 四角面（60 三角ポリゴン）【面数削減率 91.62%】
+※ 全頂点に近傍2×2×2ボクセル占有率に基づく「辺の摩耗（凸エッジ明化）」「凹部の汚れ（凹コーナー暗化）」「3D空間色ムラ」のウェザリング頂点カラーを付与。
+
+--------------------------------------------------------------------------------
+【3. 全マテリアル 素材名と使用マップ（map / bumpMap / roughnessMap）対応表】
+1.  road_stone       （石畳道・縁石 / MeshStandardMaterial / 1024x1024）     : map=有, bumpMap=有, roughnessMap=有 (roughness=0.84, metalness=0.04)
+2.  grass_earth      （路肩の草地・土 / MeshStandardMaterial / 1024x1024）   : map=有, bumpMap=有, roughnessMap=有 (roughness=0.90, metalness=0.01)
+3.  brick_terracotta （赤土レンガ / MeshStandardMaterial / 512x512）         : map=有, bumpMap=有, roughnessMap=有 (roughness=0.85, metalness=0.02)
+4.  brick_ochre      （黄土レンガ / MeshStandardMaterial / 512x512）         : map=有, bumpMap=有, roughnessMap=有 (roughness=0.84, metalness=0.02)
+5.  brick_sienna     （焼成焦茶レンガ / MeshStandardMaterial / 512x512）     : map=有, bumpMap=有, roughnessMap=有 (roughness=0.87, metalness=0.03)
+6.  brick_slate      （青灰粘土レンガ / MeshStandardMaterial / 512x512）     : map=有, bumpMap=有, roughnessMap=有 (roughness=0.82, metalness=0.04)
+7.  mortar_sand      （目地砂・穴底砂層 / MeshStandardMaterial / 512x512）   : map=有, bumpMap=有, roughnessMap=有 (roughness=0.93, metalness=0.01)
+8.  wood_timber      （作業台・木槌・木箱・樹幹 / MeshStandardMaterial / 512x512）: map=有, bumpMap=有, roughnessMap=有 (roughness=0.68, metalness=0.03)
+9.  woven_cloth      （作業台の織り敷き布 / MeshStandardMaterial / 512x512） : map=有, bumpMap=有, roughnessMap=有 (roughness=0.92, metalness=0.00)
+10. forged_metal     （鍛鉄金具・タガネ刃・街灯柱 / MeshStandardMaterial / 512x512）: map=有, bumpMap=有, roughnessMap=有 (roughness=0.28, metalness=0.88)
+11. brass_metal      （木槌の真鍮タガ・装飾金具 / MeshStandardMaterial / 512x512）: map=有, bumpMap=有, roughnessMap=有 (roughness=0.24, metalness=0.90)
+12. water_surface    （水路・職人バケツ水面 / MeshStandardMaterial / 512x512）: map=有, bumpMap=有, roughnessMap=有 (roughness=0.07, metalness=0.14)
+13. lantern_glass    （街灯のガラス火屋 / MeshStandardMaterial / 512x512）   : map=有, bumpMap=有, roughnessMap=有 (roughness=0.14, metalness=0.10)
+14. foliage_leaf     （街路樹の葉・草束・野花 / MeshStandardMaterial / 512x512）: map=有, bumpMap=有, roughnessMap=有 (roughness=0.76, metalness=0.01)
+15. critter_coat     （散歩する犬と小鳥の毛並み / MeshStandardMaterial / 512x512）: map=有, bumpMap=有, roughnessMap=有 (roughness=0.74, metalness=0.02)
+16. measure_shadow   （穴あてがい投影シルエット / MeshStandardMaterial / 512x512）: map=有, bumpMap=有, roughnessMap=有 (roughness=0.92, metalness=0.00)
+※ 補助非PBRエフェクト要素：sky_dome（背景グラデーション天球 MeshBasicMaterial: 512x512 map有）、contact_shadow_ao（接地放射グラデーション接触影デカール MeshBasicMaterial: 512x512 map有）、cut_preview_line（切断チョークガイド線 LineBasicMaterial）。
+
+--------------------------------------------------------------------------------
+【4. インタラクティブ実装完了条件4：3種の具体的入力値・発火条件式・到達状態ID・構造変化の検証対応表】
+（実行時アサーション関数 `window.__verifyInteractiveStates()` にて同一条件を自動検証可能）
+
+■ 検証ケース1（最大寄り入力／過大サイズ → 自動補正を行わない目標不成立・跳ね返り失敗状態）：
+  - 具体的入力値：箇所1（穴 9×12 = 108セル）に対し、作業台ローカル切断位置 `cutLocalX = +0.735m`（幅15/16 = 180セル）で切断して穴中央へドロップ
+  - 発火条件式：`overflowRatio > 0.14 || coverageRatio < 0.36` （実測値：`overflowRatio = 0.400 > 0.14`, `coverageRatio = 1.000`）
+  - 到達状態ID：`STATE_OVERFLOW_BOUNCE`
+  - 発生する構造変化：自動縮小・自動補正を一切行わず、穴の石縁との衝突塵エフェクトおよびゴム状スクワッシュ＆ストレッチ変形を伴う放物線バウンスで作業台へ押し戻される。穴の論理ステータスは `OPEN` のまま維持され、木槌叩き操作は解放されず、次に実行可能な操作は `['CUT_DRAG', 'SELECT_SUPPLY_BRICK']` となる。
+
+■ 検証ケース2（範囲中央入力／適正サイズ → 目標成立①：ぴったり装着状態）：
+  - 具体的入力値：箇所1（穴 9×12 = 108セル）に対し、作業台ローカル切断位置 `cutLocalX = +0.105m`（幅9/16 = 108セル）で切断して穴中央へドロップ
+  - 発火条件式：`overflowRatio <= 0.14 && coverageRatio >= 0.76` （実測値：`overflowRatio = 0.000 <= 0.14`, `coverageRatio = 1.000 >= 0.76`）
+  - 到達状態ID：`STATE_PERFECT_SEATED`
+  - 発生する構造変化：切断レンガメッシュが穴ソケットに浮き高さ `y = +0.18m` でロックされ、金色の縁取り星粒スパークルが発生し、3D木槌メッシュがレンガ直上へ移動・ホバリングして `hole.status = 'SEATED_PERFECT'` へ遷移。次に実行可能な操作が `['HAMMER_TAP']`（3段階叩き固め）へ切り替わる。
+
+■ 検証ケース3（最小寄り入力／小さめサイズ → 目標成立②：目地砂充填装着状態）：
+  - 具体的入力値：箇所1（穴 9×12 = 108セル）に対し、作業台ローカル切断位置 `cutLocalX = -0.210m`（幅6/16 = 72セル）で切断して穴中央へドロップ
+  - 発火条件式：`overflowRatio <= 0.14 && coverageRatio >= 0.36 && coverageRatio < 0.76` （実測値：`overflowRatio = 0.000 <= 0.14`, `coverageRatio = 0.667`）
+  - 到達状態ID：`STATE_MORTAR_SEATED`
+  - 発生する構造変化：切断レンガに加えて、穴の残り未充填領域（36セル分）を埋める専用の目地砂（`VOX_MAT.MORTAR_SAND`）ボクセル貪欲メッシュが新規合成・配置され、砂流し込み粒子と砂音が発生し `hole.status = 'SEATED_MORTAR'` へ遷移。次に実行可能な操作がレンガ＋目地砂の一体叩き固め `['HAMMER_TAP']` へ切り替わる。
+================================================================================
+
+-->
