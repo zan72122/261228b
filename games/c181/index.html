@@ -1,0 +1,2526 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Everest Snowboard 3D</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #163a70;
+      touch-action: none;
+    }
+    #game-container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    .hud-btn {
+      position: fixed;
+      z-index: 20;
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.68);
+      background: rgba(18, 44, 84, 0.46);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 6px 18px rgba(8, 24, 52, 0.30);
+      transition: transform 0.16s ease, background 0.2s ease, border-color 0.2s ease;
+      touch-action: manipulation;
+    }
+    .hud-btn:active {
+      transform: scale(0.91);
+    }
+    .hud-btn svg {
+      width: 28px;
+      height: 28px;
+      stroke: #ffffff;
+      fill: none;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      pointer-events: none;
+    }
+    #btn-summit-reset {
+      top: 18px;
+      left: 18px;
+    }
+    #btn-summit-reset.pulse-ready {
+      background: rgba(245, 158, 11, 0.82);
+      border-color: #fff7ed;
+      animation: softPulse 1.5s infinite ease-in-out;
+    }
+    #btn-camera-look {
+      top: 18px;
+      right: 84px;
+    }
+    #btn-camera-look.active-look {
+      background: rgba(56, 189, 248, 0.72);
+      border-color: #ffffff;
+    }
+    #btn-audio-mute {
+      top: 18px;
+      right: 18px;
+    }
+    @keyframes softPulse {
+      0%, 100% { transform: scale(1); box-shadow: 0 6px 18px rgba(245, 158, 11, 0.35); }
+      50% { transform: scale(1.09); box-shadow: 0 8px 26px rgba(251, 191, 36, 0.72); }
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+  <div id="game-container"></div>
+
+  <button id="btn-summit-reset" class="hud-btn" type="button">
+    <svg viewBox="0 0 28 28">
+      <path d="M4 22L12.5 8L17.5 16L20.5 12L25 22Z" fill="rgba(255,255,255,0.22)"/>
+      <path d="M10.2 11.8L12.5 8L14.8 11.8"/>
+      <path d="M12.5 8V3.5"/>
+      <path d="M12.5 3.5L17.5 5.2L12.5 7Z" fill="#fbbf24" stroke="#fbbf24"/>
+    </svg>
+  </button>
+
+  <button id="btn-camera-look" class="hud-btn" type="button">
+    <svg viewBox="0 0 28 28">
+      <path d="M3.5 14C6.2 9.2 10 7 14 7C18 7 21.8 9.2 24.5 14C21.8 18.8 18 21 14 21C10 21 6.2 18.8 3.5 14Z"/>
+      <circle cx="14" cy="14" r="3.4" fill="rgba(255,255,255,0.3)"/>
+    </svg>
+  </button>
+
+  <button id="btn-audio-mute" class="hud-btn" type="button">
+    <svg id="icon-sound-on" viewBox="0 0 28 28">
+      <path d="M5 11H9.5L15.5 6V22L9.5 17H5Z" fill="rgba(255,255,255,0.22)"/>
+      <path d="M19 10.2C20.6 11.8 20.6 16.2 19 17.8"/>
+      <path d="M22 7.5C25 10.8 25 17.2 22 20.5"/>
+    </svg>
+    <svg id="icon-sound-off" viewBox="0 0 28 28" style="display:none;">
+      <path d="M5 11H9.5L15.5 6V22L9.5 17H5Z" fill="rgba(255,255,255,0.15)"/>
+      <path d="M19 10.5L24.5 17.5"/>
+      <path d="M24.5 10.5L19 17.5"/>
+    </svg>
+  </button>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================================
+      // 核の指示文の物量・段階定数（全18区間 = 各6区間×3段階、3レーン、最大15本の旗、雪煙5/15/30粒、ぐらつき3段階）
+      // =========================================================================
+      var TOTAL_STAGES = 3;
+      var SECTIONS_PER_STAGE = 6;
+      var TOTAL_SECTIONS = TOTAL_STAGES * SECTIONS_PER_STAGE; // 18区間
+      var SECTION_LENGTH = 16.0;
+      var FINISH_Z = TOTAL_SECTIONS * SECTION_LENGTH; // 288.0
+      var RUNOUT_END_Z = 326.0;
+
+      var SLOPE_HALF_WIDTH = 7.6;
+      var STEEP_LEFT_MAX_X = -2.2;   // 左帯：急な尾根・コブ・岩森の隙間（3レーン相当の左帯）
+      var GENTLE_RIGHT_MIN_X = 2.2;  // 右帯：ふかふかで広い緩斜面・森縁（3レーン相当の右帯）
+
+      var MAX_HAND_FLAGS = 15;       // 手持ち小旗 最大15本
+      var FAST_FINISH_MAX_FLAGS = 4; // 4本以下で高速シュプール完走、5本以上で旗いっぱいの雪山散策完走
+
+      var SPRAY_COUNTS = {
+        1: 5,   // 低速：5粒
+        2: 15,  // 中速：15粒
+        3: 30   // 高速：30粒
+      };
+
+      // 第2段階（第7〜12区間）：雪のコブ 区間あたり2〜4個
+      var STAGE2_MOGULS_PER_SECTION = [3, 3, 4, 2, 3, 3];
+      // 第3段階（第13〜18区間）：雪かぶり岩 区間あたり2〜3個、針葉樹の森 区間あたり4〜8本
+      var STAGE3_ROCKS_PER_SECTION = [2, 3, 2, 3, 2, 3];
+      var STAGE3_TREES_PER_SECTION = [5, 6, 6, 7, 7, 8];
+      // 麓のベースキャンプの小さなテント：1張
+      var BASE_CAMP_TENT_COUNT = 1;
+
+      var FLAG_COLORS = [
+        0xf43f5e, 0xf59e0b, 0x06b6d4, 0x10b981, 0xa855f7,
+        0xf97316, 0x3b82f6, 0xeab308, 0xec4899, 0x14b8a6,
+        0xef4444, 0x84cc16, 0x6366f1, 0xfb7185, 0x22d3ee
+      ];
+
+      // =========================================================================
+      // WebAudio 手続き型サウンド（文字なし・ミュート切替対応）
+      // =========================================================================
+      var audioSys = {
+        ctx: null,
+        muted: false,
+        unlocked: false,
+        windGain: null,
+        windFilter: null,
+        carveGain: null,
+        carveFilter: null
+      };
+
+      function initAudio() {
+        if (audioSys.ctx) {
+          if (audioSys.ctx.state === 'suspended') {
+            audioSys.ctx.resume();
+          }
+          audioSys.unlocked = true;
+          return;
+        }
+        var AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        try {
+          var ctx = new AudioCtx();
+          audioSys.ctx = ctx;
+          audioSys.unlocked = true;
+
+          var bufSize = ctx.sampleRate * 2;
+          var noiseBuf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+          var data = noiseBuf.getChannelData(0);
+          var lastOut = 0;
+          for (var i = 0; i < bufSize; i++) {
+            var white = Math.random() * 2 - 1;
+            lastOut = (lastOut + 0.04 * white) / 1.04;
+            data[i] = lastOut * 2.4;
+          }
+
+          var windSrc = ctx.createBufferSource();
+          windSrc.buffer = noiseBuf;
+          windSrc.loop = true;
+          var windFilter = ctx.createBiquadFilter();
+          windFilter.type = 'bandpass';
+          windFilter.frequency.value = 420;
+          windFilter.Q.value = 1.8;
+          var windGain = ctx.createGain();
+          windGain.gain.value = audioSys.muted ? 0 : 0.045;
+          windSrc.connect(windFilter);
+          windFilter.connect(windGain);
+          windGain.connect(ctx.destination);
+          windSrc.start();
+
+          var carveSrc = ctx.createBufferSource();
+          carveSrc.buffer = noiseBuf;
+          carveSrc.loop = true;
+          var carveFilter = ctx.createBiquadFilter();
+          carveFilter.type = 'highpass';
+          carveFilter.frequency.value = 950;
+          var carveGain = ctx.createGain();
+          carveGain.gain.value = 0.0;
+          carveSrc.connect(carveFilter);
+          carveFilter.connect(carveGain);
+          carveGain.connect(ctx.destination);
+          carveSrc.start();
+
+          audioSys.windGain = windGain;
+          audioSys.windFilter = windFilter;
+          audioSys.carveGain = carveGain;
+          audioSys.carveFilter = carveFilter;
+        } catch (e) {
+          audioSys.ctx = null;
+        }
+      }
+
+      function playTone(freq, endFreq, dur, type, vol, delaySec) {
+        if (audioSys.muted || !audioSys.ctx) return;
+        try {
+          var ctx = audioSys.ctx;
+          var t0 = ctx.currentTime + (delaySec || 0);
+          var osc = ctx.createOscillator();
+          var g = ctx.createGain();
+          osc.type = type || 'sine';
+          osc.frequency.setValueAtTime(freq, t0);
+          if (endFreq && endFreq !== freq) {
+            osc.frequency.exponentialRampToValueAtTime(Math.max(30, endFreq), t0 + dur);
+          }
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(vol || 0.1, t0 + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+          osc.connect(g);
+          g.connect(ctx.destination);
+          osc.start(t0);
+          osc.stop(t0 + dur + 0.03);
+        } catch (e) {}
+      }
+
+      function playFlagSound(flagIdx) {
+        var pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0];
+        var note = pentatonic[flagIdx % pentatonic.length];
+        playTone(210, 145, 0.09, 'triangle', 0.14, 0);
+        playTone(note, note * 1.02, 0.22, 'sine', 0.11, 0.03);
+      }
+
+      function playWobbleSound(level) {
+        if (level === 1) {
+          playTone(360, 430, 0.11, 'triangle', 0.09, 0);
+          playTone(430, 340, 0.11, 'triangle', 0.08, 0.09);
+        } else if (level >= 2) {
+          playTone(440, 560, 0.09, 'triangle', 0.11, 0);
+          playTone(540, 410, 0.09, 'triangle', 0.11, 0.08);
+          playTone(480, 610, 0.10, 'triangle', 0.11, 0.16);
+        }
+      }
+
+      function playFinishSound(mode) {
+        if (mode === 'STATE_FAST_SPUR_FINISH') {
+          playTone(523.25, 523.25, 0.18, 'triangle', 0.12, 0.0);
+          playTone(659.25, 659.25, 0.18, 'triangle', 0.12, 0.11);
+          playTone(783.99, 783.99, 0.22, 'triangle', 0.13, 0.22);
+          playTone(1046.5, 1046.5, 0.55, 'sine', 0.15, 0.34);
+        } else if (mode === 'STATE_SCENIC_FLAGS_FINISH') {
+          playTone(392.0, 392.0, 0.35, 'sine', 0.10, 0.0);
+          playTone(493.88, 493.88, 0.35, 'sine', 0.10, 0.16);
+          playTone(587.33, 587.33, 0.45, 'sine', 0.11, 0.32);
+          playTone(783.99, 783.99, 0.75, 'sine', 0.12, 0.50);
+        } else if (mode === 'STATE_SNOWBALL_TUMBLE_FAIL') {
+          playTone(260, 95, 0.26, 'sine', 0.16, 0.0);
+          playTone(190, 290, 0.18, 'triangle', 0.11, 0.18);
+        }
+      }
+
+      // =========================================================================
+      // 山岳3D標高関数（山頂 z=0,y=148 から 雲抜け → 大斜面 → 岩森 → 麓雪原 z=304,y=2.4）
+      // =========================================================================
+      function getSlopeBaseY(z) {
+        if (z <= 0) {
+          return 148.0 - Math.abs(z) * 0.14;
+        }
+        if (z <= 96.0) {
+          return 148.0 - (z / 96.0) * 50.0;
+        }
+        if (z <= 192.0) {
+          return 98.0 - ((z - 96.0) / 96.0) * 46.0;
+        }
+        if (z <= 288.0) {
+          return 52.0 - ((z - 192.0) / 96.0) * 46.0;
+        }
+        var t = Math.min(1.0, (z - 288.0) / 30.0);
+        return 6.0 - (1.0 - Math.pow(1.0 - t, 2)) * 3.6;
+      }
+
+      function getTerrainHeight(x, z) {
+        var base = getSlopeBaseY(z);
+        var stageBlend1 = 1.0 - THREE.MathUtils.clamp((z - 82.0) / 28.0, 0.0, 1.0);
+        var stageBlend2 = THREE.MathUtils.clamp((z - 75.0) / 30.0, 0.0, 1.0) * (1.0 - THREE.MathUtils.clamp((z - 185.0) / 25.0, 0.0, 1.0));
+        var stageBlend3 = THREE.MathUtils.clamp((z - 180.0) / 28.0, 0.0, 1.0) * (1.0 - THREE.MathUtils.clamp((z - 282.0) / 16.0, 0.0, 1.0));
+        var runoutBlend = THREE.MathUtils.clamp((z - 280.0) / 20.0, 0.0, 1.0);
+
+        var cross = 0.0;
+        if (x < 0) {
+          var clampedLeft = Math.min(10.0, Math.abs(x));
+          var leftSteep = -0.16 * clampedLeft * stageBlend1 - 0.07 * clampedLeft * (stageBlend2 + stageBlend3);
+          if (x < -8.2) {
+            var edgeDist = Math.min(8.5, Math.abs(x + 8.2));
+            leftSteep -= edgeDist * edgeDist * (0.34 * stageBlend1 + 0.07 * stageBlend2);
+          }
+          cross += leftSteep;
+        } else {
+          var clampedRight = Math.min(9.5, x);
+          cross += 0.042 * clampedRight * (1.0 - runoutBlend);
+          if (x > 8.4) {
+            var bank = Math.min(3.8, x - 8.4);
+            cross += bank * bank * (0.16 * stageBlend2 + 0.22 * stageBlend3) - bank * bank * 0.30 * stageBlend1;
+          }
+        }
+
+        var wave = Math.sin(z * 0.11 + x * 0.24) * 0.24 * (1.0 - runoutBlend * 0.7)
+                 + Math.cos(z * 0.06 - x * 0.18) * 0.18;
+        return base + cross + wave;
+      }
+
+      function getTerrainNormal(x, z) {
+        var eps = 0.35;
+        var hL = getTerrainHeight(x - eps, z);
+        var hR = getTerrainHeight(x + eps, z);
+        var hB = getTerrainHeight(x, z - eps);
+        var hF = getTerrainHeight(x, z + eps);
+        var n = new THREE.Vector3(hL - hR, 2.0 * eps, hB - hF);
+        return n.normalize();
+      }
+
+      // =========================================================================
+      // Three.js シーン・PBR環境・実在3Dオブジェクト群
+      // =========================================================================
+      var container = document.getElementById('game-container');
+      var btnReset = document.getElementById('btn-summit-reset');
+      var btnLook = document.getElementById('btn-camera-look');
+      var btnMute = document.getElementById('btn-audio-mute');
+      var iconSoundOn = document.getElementById('icon-sound-on');
+      var iconSoundOff = document.getElementById('icon-sound-off');
+
+      var renderer, scene, camera, sunLight, hemiLight, skyDomeMat;
+      var animFrameId = null;
+      var clock = new THREE.Clock();
+
+      var worldGroup;
+      var cloudsGroup;
+      var mogulsList = [];
+      var rocksList = [];
+      var treesList = [];
+      var ridgeCrestsList = [];
+      var baseCampTentGroup;
+      var tentPennantsGroup;
+      var scenicRestCampGroup;
+      var finishSprayFanGroup;
+      var snowballTumbleGroup;
+      var retryTotemGroup;
+      var tutorialRippleGroup;
+
+      var boarderRoot;
+      var boarderVisualGroup;
+      var boardMeshGroup;
+      var torsoGroup;
+      var leftArmPivot, rightArmPivot;
+      var leftBootMesh, rightBootMesh;
+      var scarfMesh;
+      var backpackFlagsMeshes = [];
+      var wobbleStarsGroup;
+      var wobbleRingMesh;
+
+      var plantedFlagsGroup;
+      var plantedFlagEntities = [];
+      var snowSprayGroup;
+      var activeParticles = [];
+
+      // 実在3Dシュプール（溝＋左右の雪盛りエッジ）
+      var MAX_TRAIL_SAMPLES = 1100;
+      var spurGeometry, spurPositions, spurColors, spurIndices, spurMesh;
+      var spurSampleCount = 0;
+      var lastSpurPos = new THREE.Vector3();
+
+      // =========================================================================
+      // ゲーム状態モデル
+      // =========================================================================
+      var gameState = {
+        currentStage: 1,
+        currentSection: 1,
+        x: 0.0,
+        y: 148.0,
+        z: 1.5,
+        vx: 0.0,
+        headingX: 0.0,
+        speed: 0.0,
+        glideMomentum: 0.0,
+        speedTier: 1,
+        laneZone: 'MID_RIDGE',
+        wobbleLevel: 0,
+        wobbleStrain: 0.0,
+        hopHeight: 0.0,
+        hopVel: 0.0,
+        stompBounce: 0.0,
+        flagsRemaining: MAX_HAND_FLAGS,
+        flagsPlacedCount: 0,
+        spurPointCount: 0,
+        lastSprayCount: 0,
+        crashed: false,
+        terminalState: null,
+        boarderPosture: 'CARVING_READY',
+        canSteerDescent: true,
+        canPlaceFlag: true,
+        availableActions: ['DRAG_STEER_DESCENT', 'TAP_PLANT_FLAG', 'ORBIT_SKY_CAMERA'],
+        hasMovedOnce: false,
+        tentChimeCount: 0,
+        snowballWigglePulse: 0.0
+      };
+
+      var camControl = {
+        lookBackMode: false,
+        orbitYaw: 0.0,
+        orbitPitch: 0.22,
+        targetOrbitYaw: 0.0,
+        targetOrbitPitch: 0.22,
+        smoothPos: new THREE.Vector3(0, 155.5, -8.5),
+        smoothLook: new THREE.Vector3(0, 142.0, 14.0),
+        smoothBank: 0.0,
+        smoothFov: 53.0
+      };
+
+      function buildAlpineEnvironment(rendererInstance) {
+        var pmrem = new THREE.PMREMGenerator(rendererInstance);
+        pmrem.compileCubemapShader();
+        var envScene = new THREE.Scene();
+        envScene.background = new THREE.Color(0x5c97d6);
+
+        var skyDome = new THREE.Mesh(
+          new THREE.SphereGeometry(40, 16, 12),
+          new THREE.MeshBasicMaterial({ color: 0x6ea8e5, side: THREE.BackSide })
+        );
+        envScene.add(skyDome);
+
+        var sunSphere = new THREE.Mesh(
+          new THREE.SphereGeometry(3.8, 12, 12),
+          new THREE.MeshBasicMaterial({ color: 0xfff5db })
+        );
+        sunSphere.position.set(22, 20, 6);
+        envScene.add(sunSphere);
+
+        var snowFloor = new THREE.Mesh(
+          new THREE.CircleGeometry(38, 20),
+          new THREE.MeshBasicMaterial({ color: 0xdbeafe })
+        );
+        snowFloor.rotation.x = -Math.PI / 2;
+        snowFloor.position.y = -8;
+        envScene.add(snowFloor);
+
+        var envRT = pmrem.fromScene(envScene, 0.04);
+        pmrem.dispose();
+        return envRT.texture;
+      }
+
+      function buildMountainWorld() {
+        worldGroup = new THREE.Group();
+        scene.add(worldGroup);
+
+        // 1. 標高連動スカイドーム
+        var skyGeo = new THREE.SphereGeometry(680, 28, 20);
+        skyDomeMat = new THREE.MeshBasicMaterial({
+          color: 0x1d4f91,
+          side: THREE.BackSide,
+          depthWrite: false
+        });
+        var skyMesh = new THREE.Mesh(skyGeo, skyDomeMat);
+        worldGroup.add(skyMesh);
+
+        // 2. 遠景ヒマラヤ連峰3Dメッシュ
+        var peakMat = new THREE.MeshStandardMaterial({
+          color: 0xd8e8fa,
+          roughness: 0.72,
+          metalness: 0.04,
+          flatShading: true
+        });
+        var rockPeakMat = new THREE.MeshStandardMaterial({
+          color: 0x52647c,
+          roughness: 0.85,
+          metalness: 0.06,
+          flatShading: true
+        });
+        var peakSpecs = [
+          { x: -88, y: 26, z: 68, r: 46, h: 118 },
+          { x: 94, y: 24, z: 82, r: 50, h: 122 },
+          { x: -122, y: -6, z: 188, r: 58, h: 114 },
+          { x: 120, y: -8, z: 206, r: 62, h: 112 },
+          { x: -95, y: -24, z: 335, r: 54, h: 90 },
+          { x: 98, y: -26, z: 345, r: 56, h: 86 },
+          { x: 0, y: -34, z: 435, r: 88, h: 102 }
+        ];
+        for (var p = 0; p < peakSpecs.length; p++) {
+          var ps = peakSpecs[p];
+          var pGroup = new THREE.Group();
+          var baseCone = new THREE.Mesh(new THREE.ConeGeometry(ps.r, ps.h, 7), rockPeakMat);
+          var snowCap = new THREE.Mesh(new THREE.ConeGeometry(ps.r * 0.64, ps.h * 0.60, 7), peakMat);
+          snowCap.position.y = ps.h * 0.20;
+          pGroup.add(baseCone);
+          pGroup.add(snowCap);
+          pGroup.position.set(ps.x, ps.y + ps.h * 0.4, ps.z);
+          pGroup.rotation.y = p * 0.9;
+          worldGroup.add(pGroup);
+        }
+
+        // 3. エベレスト滑走山体3D地形メッシュ
+        var cols = 66;
+        var rows = 347;
+        var minX = -26.0, maxX = 26.0;
+        var minZ = -14.0, maxZ = 332.0;
+        var terrainGeo = new THREE.BufferGeometry();
+        var vertCount = cols * rows;
+        var positions = new Float32Array(vertCount * 3);
+        var colors = new Float32Array(vertCount * 3);
+        var indices = [];
+
+        for (var r = 0; r < rows; r++) {
+          var z = minZ + (r / (rows - 1)) * (maxZ - minZ);
+          for (var c = 0; c < cols; c++) {
+            var x = minX + (c / (cols - 1)) * (maxX - minX);
+            var y = getTerrainHeight(x, z);
+            var idx = (r * cols + c) * 3;
+            positions[idx] = x;
+            positions[idx + 1] = y;
+            positions[idx + 2] = z;
+
+            // 雪煙・雲・軌跡がくっきり映える立体雪肌カラー（左：急な氷雪ブルー帯、中央：新雪、右：穏やかな陽だまり緩斜面）
+            var colR = 0.88, colG = 0.93, colB = 0.99;
+            if (x < STEEP_LEFT_MAX_X && z > 0 && z < FINISH_Z) {
+              var steepTint = THREE.MathUtils.clamp((-x - 2.2) / 5.5, 0.0, 1.0);
+              colR = 0.72 - steepTint * 0.09;
+              colG = 0.84 - steepTint * 0.06;
+              colB = 0.97;
+            } else if (x > GENTLE_RIGHT_MIN_X) {
+              colR = 0.93;
+              colG = 0.96;
+              colB = 1.0;
+            }
+            if (Math.abs(x) > 10.2) {
+              var cliff = THREE.MathUtils.clamp((Math.abs(x) - 10.2) / 9.0, 0.0, 1.0);
+              colR = THREE.MathUtils.lerp(colR, 0.50, cliff * 0.65);
+              colG = THREE.MathUtils.lerp(colG, 0.62, cliff * 0.60);
+              colB = THREE.MathUtils.lerp(colB, 0.78, cliff * 0.50);
+            }
+            if (z > 192.0) {
+              var forestTint = THREE.MathUtils.clamp((z - 192.0) / 110.0, 0.0, 1.0);
+              colR = THREE.MathUtils.lerp(colR, 0.82, forestTint * 0.24);
+              colG = THREE.MathUtils.lerp(colG, 0.91, forestTint * 0.14);
+            }
+            colors[idx] = colR;
+            colors[idx + 1] = colG;
+            colors[idx + 2] = colB;
+          }
+        }
+
+        for (var r2 = 0; r2 < rows - 1; r2++) {
+          for (var c2 = 0; c2 < cols - 1; c2++) {
+            var a = r2 * cols + c2;
+            var b = a + 1;
+            var d = (r2 + 1) * cols + c2;
+            var e = d + 1;
+            indices.push(a, d, b, b, d, e);
+          }
+        }
+
+        terrainGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        terrainGeo.setIndex(indices);
+        terrainGeo.computeVertexNormals();
+
+        var terrainMat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.70,
+          metalness: 0.03
+        });
+        var terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+        terrainMesh.receiveShadow = true;
+        worldGroup.add(terrainMesh);
+
+        // 山頂スタート地点の石積みケルン3Dメッシュ
+        var cairnGroup = new THREE.Group();
+        var stoneMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85, flatShading: true });
+        for (var s = 0; s < 4; s++) {
+          var st = new THREE.Mesh(new THREE.DodecahedronGeometry(0.46 - s * 0.08, 0), stoneMat);
+          st.position.y = 0.28 + s * 0.36;
+          st.castShadow = true;
+          cairnGroup.add(st);
+        }
+        cairnGroup.position.set(-2.8, getTerrainHeight(-2.8, -1.2), -1.2);
+        worldGroup.add(cairnGroup);
+
+        // 4. 第1段階（第1〜6区間）：左側の急な尾根クレスト＆眼下から突き抜ける実在3D雲海
+        ridgeCrestsList = [];
+        var crestMat = new THREE.MeshStandardMaterial({
+          color: 0xbfe0ff,
+          roughness: 0.42,
+          metalness: 0.08,
+          flatShading: true
+        });
+        for (var sec1 = 0; sec1 < 6; sec1++) {
+          var zBase1 = sec1 * SECTION_LENGTH;
+          for (var k = 0; k < 2; k++) {
+            var cz = zBase1 + 5.0 + k * 7.2;
+            var cx = -5.1 + (k % 2) * 1.1;
+            var cy = getTerrainHeight(cx, cz);
+            var crest = new THREE.Mesh(new THREE.ConeGeometry(1.35, 1.25, 5), crestMat);
+            crest.position.set(cx, cy + 0.32, cz);
+            crest.rotation.z = 0.28;
+            crest.rotation.y = sec1 * 0.7 + k;
+            crest.scale.set(1.25, 0.75, 1.7);
+            crest.castShadow = true;
+            crest.receiveShadow = true;
+            worldGroup.add(crest);
+            ridgeCrestsList.push({
+              section: sec1 + 1,
+              x: cx,
+              z: cz,
+              radius: 1.85,
+              mesh: crest
+            });
+          }
+        }
+
+        // 実在3D雲海（第5〜7区間付近に広がり、ボードとカメラが雲の層を実際に突き抜けて下へ出る）
+        cloudsGroup = new THREE.Group();
+        worldGroup.add(cloudsGroup);
+        var cloudMat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          roughness: 0.88,
+          metalness: 0.0,
+          transparent: true,
+          opacity: 0.92
+        });
+        for (var cl = 0; cl < 38; cl++) {
+          var cluster = new THREE.Group();
+          var ringAngle = (cl / 38) * Math.PI * 2;
+          var isGate = cl < 10;
+          var clX, clZ, clY;
+          if (isGate) {
+            var side = (cl % 2 === 0) ? -1 : 1;
+            clX = side * (7.4 + (cl % 5) * 3.5);
+            clZ = 82.0 + cl * 2.8;
+            clY = getSlopeBaseY(clZ) + 2.6 + (cl % 3) * 1.5;
+          } else {
+            var sideOuter = (cl % 2 === 0) ? -1 : 1;
+            clX = sideOuter * (12.5 + ((cl * 7) % 36));
+            clZ = 28.0 + ((cl * 11) % 98);
+            clY = 96.0 + Math.sin(ringAngle * 3) * 4.2;
+          }
+          var puffCount = 4 + (cl % 3);
+          for (var pf = 0; pf < puffCount; pf++) {
+            var pr = 2.6 + ((pf + cl) % 3) * 1.15;
+            var puff = new THREE.Mesh(new THREE.IcosahedronGeometry(pr, 2), cloudMat);
+            puff.position.set((pf - 1.5) * 2.3, (pf % 2) * 0.85, ((pf * 3) % 3 - 1) * 1.6);
+            puff.scale.y = 0.62;
+            cluster.add(puff);
+          }
+          cluster.position.set(clX, clY, clZ);
+          cluster.userData = { baseX: clX, phase: cl * 0.55 };
+          cloudsGroup.add(cluster);
+        }
+
+        // 5. 第2段階（第7〜12区間）：雪のコブ（区間あたり2〜4個 = 計18個）
+        mogulsList = [];
+        var mogulMat = new THREE.MeshStandardMaterial({
+          color: 0xdbeafe,
+          roughness: 0.55,
+          metalness: 0.04
+        });
+        for (var s2 = 0; s2 < 6; s2++) {
+          var countM = STAGE2_MOGULS_PER_SECTION[s2];
+          var secStartZ2 = (6 + s2) * SECTION_LENGTH;
+          for (var m = 0; m < countM; m++) {
+            var mz = secStartZ2 + 3.2 + (m + 0.3) * ((SECTION_LENGTH - 4.5) / countM);
+            var mxSlots = [-5.2, -1.8, 0.8, -3.5];
+            var mx = mxSlots[(m + s2) % mxSlots.length];
+            var my = getTerrainHeight(mx, mz);
+            var mogul = new THREE.Mesh(new THREE.SphereGeometry(1.45, 16, 12), mogulMat);
+            mogul.scale.set(1.25, 0.54, 1.05);
+            mogul.position.set(mx, my + 0.16, mz);
+            mogul.castShadow = true;
+            mogul.receiveShadow = true;
+            worldGroup.add(mogul);
+            mogulsList.push({
+              section: 7 + s2,
+              x: mx,
+              z: mz,
+              radius: 1.75,
+              mesh: mogul
+            });
+          }
+        }
+
+        // 6. 第3段階（第13〜18区間）：雪かぶり岩（区間あたり2〜3個）＆針葉樹の森（区間あたり4〜8本）
+        // 左〜中央左側は岩と木が迫る急斜面ルート、右側は開けた森縁ルートとして明確に分離
+        rocksList = [];
+        treesList = [];
+        var boulderMat = new THREE.MeshStandardMaterial({
+          color: 0x5b6472,
+          roughness: 0.86,
+          metalness: 0.05,
+          flatShading: true
+        });
+        var snowCapMat = new THREE.MeshStandardMaterial({
+          color: 0xf8fafc,
+          roughness: 0.58,
+          metalness: 0.02
+        });
+        var trunkMat = new THREE.MeshStandardMaterial({
+          color: 0x5c4033,
+          roughness: 0.9
+        });
+        var pineMat = new THREE.MeshStandardMaterial({
+          color: 0x1b4d2e,
+          roughness: 0.78,
+          flatShading: true
+        });
+
+        for (var s3 = 0; s3 < 6; s3++) {
+          var sectionNum = 13 + s3;
+          var secStartZ3 = (12 + s3) * SECTION_LENGTH;
+
+          // 雪かぶり岩（2〜3個/区間：左〜中央左の急斜面側に配置）
+          var rCount = STAGE3_ROCKS_PER_SECTION[s3];
+          for (var rk = 0; rk < rCount; rk++) {
+            var rz, rx;
+            if (sectionNum === 18 && rk === 0) {
+              rx = -5.4;
+              rz = 284.5;
+            } else {
+              rz = secStartZ3 + 3.5 + rk * (11.0 / rCount);
+              var rxOptions = [-5.6, -3.5, -2.1];
+              rx = rxOptions[(rk + s3) % rxOptions.length];
+            }
+            var ry = getTerrainHeight(rx, rz);
+            var rockGrp = new THREE.Group();
+            var rockBody = new THREE.Mesh(new THREE.DodecahedronGeometry(1.05, 1), boulderMat);
+            rockBody.scale.set(1.22, 0.88, 1.08);
+            rockBody.castShadow = true;
+            rockBody.receiveShadow = true;
+            var rockSnow = new THREE.Mesh(new THREE.SphereGeometry(0.96, 12, 10), snowCapMat);
+            rockSnow.scale.set(1.14, 0.48, 1.02);
+            rockSnow.position.y = 0.46;
+            rockGrp.add(rockBody);
+            rockGrp.add(rockSnow);
+            rockGrp.position.set(rx, ry + 0.42, rz);
+            worldGroup.add(rockGrp);
+
+            rocksList.push({
+              section: sectionNum,
+              x: rx,
+              z: rz,
+              radius: 1.55,
+              mesh: rockGrp
+            });
+          }
+
+          // 針葉樹の森（4〜8本/区間：左の密林帯と右外側の森縁並木で、右の開けた緩斜面 x=+1.5..+5.8 を安全ルートにする）
+          var tCount = STAGE3_TREES_PER_SECTION[s3];
+          for (var tr = 0; tr < tCount; tr++) {
+            var tz, tx;
+            if (sectionNum === 18 && tr === 0) {
+              tx = -4.2;
+              tz = 285.2;
+            } else {
+              tz = secStartZ3 + 1.8 + (tr + 0.4) * ((SECTION_LENGTH - 2.6) / tCount);
+              var treeLanes = [-6.8, -4.4, -2.6, 7.2, -5.3, 8.1, -3.1, 7.5];
+              tx = treeLanes[(tr + s3) % treeLanes.length];
+            }
+            var ty = getTerrainHeight(tx, tz);
+            var treeGrp = createPineTreeMesh(trunkMat, pineMat, snowCapMat, 0.92 + ((tr + s3) % 3) * 0.16);
+            treeGrp.position.set(tx, ty, tz);
+            worldGroup.add(treeGrp);
+
+            treesList.push({
+              section: sectionNum,
+              x: tx,
+              z: tz,
+              radius: 1.32,
+              mesh: treeGrp
+            });
+          }
+        }
+
+        // 遠景谷脇の装飾林
+        for (var bgT = 0; bgT < 28; bgT++) {
+          var sideT = (bgT % 2 === 0) ? -1 : 1;
+          var btx = sideT * (11.2 + (bgT % 5) * 2.4);
+          var btz = 196.0 + bgT * 4.4;
+          var bty = getTerrainHeight(btx, btz);
+          var decoTree = createPineTreeMesh(trunkMat, pineMat, snowCapMat, 1.15);
+          decoTree.position.set(btx, bty, btz);
+          worldGroup.add(decoTree);
+        }
+
+        // 7. 麓のベースキャンプの小さなテント（1張）＋到達状態別3D構造物
+        buildBaseCampAndEndStructures();
+      }
+
+      function createPineTreeMesh(trunkMat, pineMat, snowMat, scaleVal) {
+        var g = new THREE.Group();
+        var trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 1.2, 7), trunkMat);
+        trunk.position.y = 0.6;
+        trunk.castShadow = true;
+        g.add(trunk);
+
+        for (var tier = 0; tier < 3; tier++) {
+          var r = 1.35 - tier * 0.30;
+          var h = 1.65 - tier * 0.22;
+          var yPos = 1.45 + tier * 0.95;
+          var cone = new THREE.Mesh(new THREE.ConeGeometry(r, h, 8), pineMat);
+          cone.position.y = yPos;
+          cone.castShadow = true;
+          cone.receiveShadow = true;
+          g.add(cone);
+
+          var snowCone = new THREE.Mesh(new THREE.ConeGeometry(r * 0.82, h * 0.45, 8), snowMat);
+          snowCone.position.y = yPos + h * 0.28;
+          g.add(snowCone);
+        }
+        g.scale.setScalar(scaleVal);
+        return g;
+      }
+
+      function buildBaseCampAndEndStructures() {
+        baseCampTentGroup = new THREE.Group();
+        var tentX = 4.6, tentZ = 304.0;
+        var tentY = getTerrainHeight(tentX, tentZ);
+
+        var tentMat = new THREE.MeshStandardMaterial({
+          color: 0xf59e0b,
+          roughness: 0.55,
+          metalness: 0.08
+        });
+        var tentTrimMat = new THREE.MeshStandardMaterial({
+          color: 0x1e3a8a,
+          roughness: 0.65
+        });
+        var glowMat = new THREE.MeshStandardMaterial({
+          color: 0xfef08a,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.75,
+          roughness: 0.3
+        });
+
+        var dome = new THREE.Mesh(new THREE.SphereGeometry(1.75, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52), tentMat);
+        dome.scale.set(1.15, 0.95, 1.35);
+        dome.castShadow = true;
+        dome.receiveShadow = true;
+        baseCampTentGroup.add(dome);
+
+        var vestibule = new THREE.Mesh(new THREE.ConeGeometry(1.05, 1.5, 4), tentTrimMat);
+        vestibule.rotation.x = -Math.PI * 0.36;
+        vestibule.rotation.y = Math.PI * 0.25;
+        vestibule.position.set(0, 0.55, -1.55);
+        baseCampTentGroup.add(vestibule);
+
+        var warmWindow = new THREE.Mesh(new THREE.SphereGeometry(0.38, 10, 10), glowMat);
+        warmWindow.position.set(-0.95, 0.68, -0.45);
+        baseCampTentGroup.add(warmWindow);
+
+        tentPennantsGroup = new THREE.Group();
+        for (var pg = 0; pg < 6; pg++) {
+          var pMat = new THREE.MeshStandardMaterial({
+            color: FLAG_COLORS[pg],
+            side: THREE.DoubleSide,
+            roughness: 0.5
+          });
+          var pennant = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.42, 3), pMat);
+          pennant.rotation.x = Math.PI;
+          pennant.position.set(-1.5 + pg * 0.6, 1.95 - Math.sin((pg / 5) * Math.PI) * 0.25, -0.4);
+          tentPennantsGroup.add(pennant);
+        }
+        tentPennantsGroup.visible = false;
+        baseCampTentGroup.add(tentPennantsGroup);
+
+        baseCampTentGroup.position.set(tentX, tentY, tentZ);
+        baseCampTentGroup.rotation.y = -0.35;
+        worldGroup.add(baseCampTentGroup);
+
+        // 到達状態①専用：高速シュプール完走時の30粒扇状雪煙アーチ
+        finishSprayFanGroup = new THREE.Group();
+        var spraySnowMat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          roughness: 0.42,
+          metalness: 0.05
+        });
+        for (var fa = 0; fa < 30; fa++) {
+          var ang = -Math.PI * 0.85 + (fa / 29) * Math.PI * 1.7;
+          var rad = 1.6 + (fa % 3) * 0.55;
+          var puffBall = new THREE.Mesh(new THREE.IcosahedronGeometry(0.32 + (fa % 4) * 0.10, 1), spraySnowMat);
+          puffBall.position.set(Math.cos(ang) * rad, 0.35 + Math.sin((fa / 29) * Math.PI) * 1.65, Math.sin(ang) * 0.85);
+          finishSprayFanGroup.add(puffBall);
+        }
+        finishSprayFanGroup.visible = false;
+        worldGroup.add(finishSprayFanGroup);
+
+        // 到達状態②専用：旗いっぱいの雪山散策完走時のランタン柱＆丸太雪腰掛け
+        scenicRestCampGroup = new THREE.Group();
+        var postMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 });
+        var post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.10, 2.1, 8), postMat);
+        post.position.set(1.6, 1.05, 0.4);
+        post.castShadow = true;
+        scenicRestCampGroup.add(post);
+        var arm = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.75, 6), postMat);
+        arm.rotation.z = Math.PI / 2;
+        arm.position.set(1.3, 2.02, 0.4);
+        scenicRestCampGroup.add(arm);
+        var lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.16, 0.36, 8), glowMat);
+        lantern.position.set(0.98, 1.80, 0.4);
+        scenicRestCampGroup.add(lantern);
+        var lanternLight = new THREE.PointLight(0xfbbf24, 1.1, 12);
+        lanternLight.position.set(0.98, 1.80, 0.4);
+        scenicRestCampGroup.add(lanternLight);
+
+        var snowSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.78, 0.42, 12), spraySnowMat);
+        snowSeat.position.set(0, 0.20, 0);
+        scenicRestCampGroup.add(snowSeat);
+        scenicRestCampGroup.visible = false;
+        worldGroup.add(scenicRestCampGroup);
+
+        // 到達状態③（目標不成立状態）専用：ぽふっと新雪に埋まった大雪玉＋突き出たボード先端＋回転結晶
+        snowballTumbleGroup = new THREE.Group();
+        var bigSnowball = new THREE.Mesh(new THREE.IcosahedronGeometry(1.18, 2), spraySnowMat);
+        bigSnowball.scale.set(1.08, 0.96, 1.08);
+        bigSnowball.position.y = 0.86;
+        bigSnowball.castShadow = true;
+        bigSnowball.receiveShadow = true;
+        snowballTumbleGroup.add(bigSnowball);
+
+        var moundRing = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.32, 10, 18), spraySnowMat);
+        moundRing.rotation.x = Math.PI / 2;
+        moundRing.position.y = 0.22;
+        snowballTumbleGroup.add(moundRing);
+
+        var tailPivot = new THREE.Group();
+        tailPivot.position.set(0.15, 1.45, -0.15);
+        tailPivot.rotation.set(0.55, 0.2, -0.32);
+        var stuckBoardMat = new THREE.MeshStandardMaterial({
+          color: 0x0ea5e9,
+          roughness: 0.22,
+          metalness: 0.35
+        });
+        var stuckBoard = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.08, 1.45), stuckBoardMat);
+        stuckBoard.position.y = 0.45;
+        stuckBoard.castShadow = true;
+        tailPivot.add(stuckBoard);
+
+        var bootMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
+        var stuckBootL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.30, 0.34), bootMat);
+        stuckBootL.position.set(0, 0.22, 0.18);
+        var stuckBootR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.30, 0.34), bootMat);
+        stuckBootR.position.set(0, 0.62, -0.22);
+        tailPivot.add(stuckBootL);
+        tailPivot.add(stuckBootR);
+        snowballTumbleGroup.add(tailPivot);
+        snowballTumbleGroup.userData.tailPivot = tailPivot;
+
+        var dizzyRing = new THREE.Group();
+        dizzyRing.position.y = 2.45;
+        var crystalMat = new THREE.MeshStandardMaterial({
+          color: 0xbae6fd,
+          emissive: 0x38bdf8,
+          emissiveIntensity: 0.55,
+          roughness: 0.2
+        });
+        for (var dc = 0; dc < 3; dc++) {
+          var ca = (dc / 3) * Math.PI * 2;
+          var cr = new THREE.Mesh(new THREE.OctahedronGeometry(0.20, 0), crystalMat);
+          cr.position.set(Math.cos(ca) * 0.72, 0, Math.sin(ca) * 0.72);
+          dizzyRing.add(cr);
+        }
+        snowballTumbleGroup.add(dizzyRing);
+        snowballTumbleGroup.userData.dizzyRing = dizzyRing;
+        snowballTumbleGroup.visible = false;
+        worldGroup.add(snowballTumbleGroup);
+
+        // 文字なし3D山頂リトライトーテム
+        retryTotemGroup = new THREE.Group();
+        var totemRingMat = new THREE.MeshStandardMaterial({
+          color: 0xfbbf24,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.65,
+          roughness: 0.25
+        });
+        var totemBaseRing = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.09, 10, 24), totemRingMat);
+        totemBaseRing.rotation.x = Math.PI / 2;
+        totemBaseRing.position.y = 0.12;
+        retryTotemGroup.add(totemBaseRing);
+
+        var miniMountain = new THREE.Mesh(
+          new THREE.ConeGeometry(0.55, 0.95, 6),
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4, flatShading: true })
+        );
+        miniMountain.position.y = 0.75;
+        retryTotemGroup.add(miniMountain);
+
+        var miniFlag = new THREE.Mesh(
+          new THREE.ConeGeometry(0.18, 0.36, 3),
+          new THREE.MeshStandardMaterial({ color: 0xf43f5e, emissive: 0xe11d48, emissiveIntensity: 0.35 })
+        );
+        miniFlag.rotation.z = -Math.PI / 2;
+        miniFlag.position.set(0.18, 1.38, 0);
+        retryTotemGroup.add(miniFlag);
+        retryTotemGroup.visible = false;
+        worldGroup.add(retryTotemGroup);
+
+        // スタート直後の非言語ドラッグ誘導3D波紋リボン
+        tutorialRippleGroup = new THREE.Group();
+        var cueMat = new THREE.MeshStandardMaterial({
+          color: 0x0284c7,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.65,
+          transparent: true,
+          opacity: 0.88
+        });
+        var cueDisc = new THREE.Mesh(new THREE.TorusGeometry(0.58, 0.08, 8, 20), cueMat);
+        cueDisc.rotation.x = Math.PI / 2;
+        tutorialRippleGroup.add(cueDisc);
+        var arrowL = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.48, 4), cueMat);
+        arrowL.rotation.z = Math.PI / 2;
+        arrowL.position.x = -1.1;
+        var arrowR = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.48, 4), cueMat);
+        arrowR.rotation.z = -Math.PI / 2;
+        arrowR.position.x = 1.1;
+        tutorialRippleGroup.add(arrowL);
+        tutorialRippleGroup.add(arrowR);
+        worldGroup.add(tutorialRippleGroup);
+      }
+
+      function buildSnowboarder() {
+        boarderRoot = new THREE.Group();
+        scene.add(boarderRoot);
+
+        boarderVisualGroup = new THREE.Group();
+        boarderRoot.add(boarderVisualGroup);
+
+        boardMeshGroup = new THREE.Group();
+        var deckMat = new THREE.MeshStandardMaterial({
+          color: 0x0284c7,
+          roughness: 0.18,
+          metalness: 0.38
+        });
+        var stripeMat = new THREE.MeshStandardMaterial({
+          color: 0xfacc15,
+          roughness: 0.25,
+          metalness: 0.25
+        });
+        var deckCenter = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.07, 1.55), deckMat);
+        deckCenter.position.y = 0.06;
+        deckCenter.castShadow = true;
+        boardMeshGroup.add(deckCenter);
+
+        var deckStripe = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.075, 1.48), stripeMat);
+        deckStripe.position.y = 0.062;
+        boardMeshGroup.add(deckStripe);
+
+        var noseTip = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.07, 12, 1, false, 0, Math.PI), deckMat);
+        noseTip.position.set(0, 0.11, 0.80);
+        noseTip.rotation.x = -0.26;
+        boardMeshGroup.add(noseTip);
+
+        var tailTip = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.07, 12, 1, false, Math.PI, Math.PI), deckMat);
+        tailTip.position.set(0, 0.11, -0.80);
+        tailTip.rotation.x = 0.26;
+        boardMeshGroup.add(tailTip);
+        boarderVisualGroup.add(boardMeshGroup);
+
+        var bootMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 });
+        leftBootMesh = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.28, 0.34), bootMat);
+        leftBootMesh.position.set(0, 0.22, -0.34);
+        rightBootMesh = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.28, 0.34), bootMat);
+        rightBootMesh.position.set(0, 0.22, 0.34);
+        boarderVisualGroup.add(leftBootMesh);
+        boarderVisualGroup.add(rightBootMesh);
+
+        torsoGroup = new THREE.Group();
+        torsoGroup.position.y = 0.36;
+        boarderVisualGroup.add(torsoGroup);
+
+        var pantsMat = new THREE.MeshStandardMaterial({ color: 0x293548, roughness: 0.72 });
+        var legsMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.30, 0.44, 10), pantsMat);
+        legsMesh.position.y = 0.20;
+        legsMesh.scale.z = 1.35;
+        legsMesh.castShadow = true;
+        torsoGroup.add(legsMesh);
+
+        var parkaMat = new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.50, metalness: 0.05 });
+        var parkaBody = new THREE.Mesh(new THREE.SphereGeometry(0.42, 14, 12), parkaMat);
+        parkaBody.scale.set(0.95, 1.15, 0.98);
+        parkaBody.position.y = 0.72;
+        parkaBody.castShadow = true;
+        torsoGroup.add(parkaBody);
+
+        var headGroup = new THREE.Group();
+        headGroup.position.y = 1.28;
+        var hoodMesh = new THREE.Mesh(new THREE.SphereGeometry(0.32, 14, 12), parkaMat);
+        hoodMesh.castShadow = true;
+        headGroup.add(hoodMesh);
+
+        var furMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.85 });
+        var hoodTrim = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.065, 8, 16), furMat);
+        hoodTrim.position.set(0, 0.02, 0.14);
+        headGroup.add(hoodTrim);
+
+        var goggleMat = new THREE.MeshStandardMaterial({
+          color: 0x38bdf8,
+          roughness: 0.10,
+          metalness: 0.88
+        });
+        var goggles = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.15, 0.16), goggleMat);
+        goggles.position.set(0, 0.04, 0.24);
+        headGroup.add(goggles);
+        torsoGroup.add(headGroup);
+
+        var scarfMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.65 });
+        var scarfNeck = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.065, 8, 14), scarfMat);
+        scarfNeck.rotation.x = Math.PI / 2;
+        scarfNeck.position.y = 1.04;
+        torsoGroup.add(scarfNeck);
+
+        scarfMesh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.07, 0.68), scarfMat);
+        scarfMesh.position.set(-0.08, 1.0, -0.44);
+        torsoGroup.add(scarfMesh);
+
+        var mittenMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55 });
+        leftArmPivot = new THREE.Group();
+        leftArmPivot.position.set(-0.36, 0.90, 0);
+        var lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, 0.52, 8), parkaMat);
+        lArm.rotation.z = Math.PI * 0.36;
+        lArm.position.set(-0.22, -0.06, 0);
+        var lMit = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), mittenMat);
+        lMit.position.set(-0.46, -0.14, 0);
+        leftArmPivot.add(lArm);
+        leftArmPivot.add(lMit);
+        torsoGroup.add(leftArmPivot);
+
+        rightArmPivot = new THREE.Group();
+        rightArmPivot.position.set(0.36, 0.90, 0);
+        var rArm = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, 0.52, 8), parkaMat);
+        rArm.rotation.z = -Math.PI * 0.36;
+        rArm.position.set(0.22, -0.06, 0);
+        var rMit = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), mittenMat);
+        rMit.position.set(0.46, -0.14, 0);
+        rightArmPivot.add(rArm);
+        rightArmPivot.add(rMit);
+        torsoGroup.add(rightArmPivot);
+
+        var packGroup = new THREE.Group();
+        packGroup.position.set(0, 0.76, -0.34);
+        var packMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.62 });
+        var packBox = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.48, 0.26), packMat);
+        packBox.castShadow = true;
+        packGroup.add(packBox);
+
+        backpackFlagsMeshes = [];
+        var miniPoleMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.4 });
+        for (var fi = 0; fi < MAX_HAND_FLAGS; fi++) {
+          var miniFlagGrp = new THREE.Group();
+          var fanT = (fi / (MAX_HAND_FLAGS - 1)) - 0.5;
+          var rowOffset = (fi % 2) * 0.05 - 0.025;
+          var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.52, 5), miniPoleMat);
+          pole.position.y = 0.26;
+          var cloth = new THREE.Mesh(
+            new THREE.ConeGeometry(0.07, 0.18, 3),
+            new THREE.MeshStandardMaterial({ color: FLAG_COLORS[fi], roughness: 0.45 })
+          );
+          cloth.rotation.z = -Math.PI / 2;
+          cloth.position.set(0.08, 0.46, 0);
+          miniFlagGrp.add(pole);
+          miniFlagGrp.add(cloth);
+          miniFlagGrp.position.set(fanT * 0.34, 0.18, rowOffset);
+          miniFlagGrp.rotation.z = -fanT * 0.62;
+          packGroup.add(miniFlagGrp);
+          backpackFlagsMeshes.push(miniFlagGrp);
+        }
+        torsoGroup.add(packGroup);
+
+        wobbleStarsGroup = new THREE.Group();
+        wobbleStarsGroup.position.y = 2.18;
+        var starMat = new THREE.MeshStandardMaterial({
+          color: 0xe0f2fe,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.75,
+          roughness: 0.15
+        });
+        for (var ws = 0; ws < 3; ws++) {
+          var star = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), starMat);
+          wobbleStarsGroup.add(star);
+        }
+        wobbleStarsGroup.visible = false;
+        boarderRoot.add(wobbleStarsGroup);
+
+        var ringMat = new THREE.MeshStandardMaterial({
+          color: 0xfbbf24,
+          emissive: 0xd97706,
+          emissiveIntensity: 0.7,
+          transparent: true,
+          opacity: 0.8
+        });
+        wobbleRingMesh = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.055, 8, 24), ringMat);
+        wobbleRingMesh.rotation.x = Math.PI / 2;
+        wobbleRingMesh.position.y = 0.12;
+        wobbleRingMesh.visible = false;
+        boarderRoot.add(wobbleRingMesh);
+      }
+
+      function initSpurTrailMesh() {
+        var vertsPerRow = 5;
+        spurGeometry = new THREE.BufferGeometry();
+        spurPositions = new Float32Array(MAX_TRAIL_SAMPLES * vertsPerRow * 3);
+        spurColors = new Float32Array(MAX_TRAIL_SAMPLES * vertsPerRow * 3);
+        spurIndices = [];
+
+        for (var i = 0; i < MAX_TRAIL_SAMPLES - 1; i++) {
+          var rowA = i * vertsPerRow;
+          var rowB = (i + 1) * vertsPerRow;
+          for (var k = 0; k < vertsPerRow - 1; k++) {
+            var a = rowA + k;
+            var b = a + 1;
+            var c = rowB + k;
+            var d = c + 1;
+            spurIndices.push(a, c, b, b, c, d);
+          }
+        }
+        spurGeometry.setAttribute('position', new THREE.BufferAttribute(spurPositions, 3));
+        spurGeometry.setAttribute('color', new THREE.BufferAttribute(spurColors, 3));
+        spurGeometry.setIndex(spurIndices);
+        spurGeometry.setDrawRange(0, 0);
+
+        var spurMat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.45,
+          metalness: 0.06,
+          side: THREE.DoubleSide
+        });
+        spurMesh = new THREE.Mesh(spurGeometry, spurMat);
+        spurMesh.receiveShadow = true;
+        scene.add(spurMesh);
+      }
+
+      function appendSpurSample(x, z, headingX, forceAdd) {
+        if (spurSampleCount >= MAX_TRAIL_SAMPLES) return;
+        var y = getTerrainHeight(x, z);
+        if (!forceAdd && spurSampleCount > 0) {
+          var dx = x - lastSpurPos.x;
+          var dz = z - lastSpurPos.z;
+          if (dx * dx + dz * dz < 0.22) return;
+        }
+        lastSpurPos.set(x, y, z);
+
+        var dir = new THREE.Vector3(headingX, 0, 1.0).normalize();
+        var right = new THREE.Vector3(dir.z, 0, -dir.x).normalize();
+
+        var offsets = [-0.54, -0.28, 0.0, 0.28, 0.54];
+        var heights = [0.11, 0.02, -0.04, 0.02, 0.11];
+        var rowColors = [
+          [1.0, 1.0, 1.0],
+          [0.54, 0.74, 0.94],
+          [0.36, 0.60, 0.86],
+          [0.54, 0.74, 0.94],
+          [1.0, 1.0, 1.0]
+        ];
+
+        var baseIdx = spurSampleCount * 5 * 3;
+        for (var v = 0; v < 5; v++) {
+          var px = x + right.x * offsets[v];
+          var pz = z + right.z * offsets[v];
+          var py = getTerrainHeight(px, pz) + heights[v] + 0.05;
+          var vi = baseIdx + v * 3;
+          spurPositions[vi] = px;
+          spurPositions[vi + 1] = py;
+          spurPositions[vi + 2] = pz;
+
+          spurColors[vi] = rowColors[v][0];
+          spurColors[vi + 1] = rowColors[v][1];
+          spurColors[vi + 2] = rowColors[v][2];
+        }
+
+        spurSampleCount++;
+        gameState.spurPointCount = spurSampleCount;
+
+        spurGeometry.attributes.position.needsUpdate = true;
+        spurGeometry.attributes.color.needsUpdate = true;
+        if (spurSampleCount >= 2) {
+          spurGeometry.setDrawRange(0, (spurSampleCount - 1) * 4 * 6);
+          spurGeometry.computeVertexNormals();
+        }
+      }
+
+      function createPlantedFlagMesh(colorHex, x, z) {
+        var g = new THREE.Group();
+        var y = getTerrainHeight(x, z);
+
+        var mound = new THREE.Mesh(
+          new THREE.SphereGeometry(0.32, 10, 8),
+          new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 })
+        );
+        mound.scale.y = 0.45;
+        mound.position.y = 0.08;
+        g.add(mound);
+
+        var pole = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.04, 0.045, 2.05, 8),
+          new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.35, metalness: 0.25 })
+        );
+        pole.position.y = 1.02;
+        pole.castShadow = true;
+        g.add(pole);
+
+        var finial = new THREE.Mesh(
+          new THREE.SphereGeometry(0.085, 8, 8),
+          new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.6 })
+        );
+        finial.position.y = 2.06;
+        g.add(finial);
+
+        var clothPivot = new THREE.Group();
+        clothPivot.position.set(0, 1.72, 0);
+        var cloth = new THREE.Mesh(
+          new THREE.BoxGeometry(0.88, 0.48, 0.04),
+          new THREE.MeshStandardMaterial({
+            color: colorHex,
+            roughness: 0.45,
+            metalness: 0.05
+          })
+        );
+        cloth.position.x = 0.45;
+        cloth.castShadow = true;
+        clothPivot.add(cloth);
+        g.add(clothPivot);
+
+        g.position.set(x, y, z);
+        g.userData = {
+          clothPivot: clothPivot,
+          phase: plantedFlagEntities.length * 0.9,
+          popScale: 0.01
+        };
+        return g;
+      }
+
+      var sharedSprayGeo = null;
+      var sharedSprayMat = null;
+
+      function emitSnowSpray(count, originX, originY, originZ, lateralSign) {
+        if (!sharedSprayGeo) {
+          sharedSprayGeo = new THREE.IcosahedronGeometry(0.18, 1);
+          sharedSprayMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            roughness: 0.45,
+            metalness: 0.02
+          });
+        }
+        gameState.lastSprayCount = count;
+        for (var i = 0; i < count; i++) {
+          var mesh = new THREE.Mesh(sharedSprayGeo, sharedSprayMat);
+          var spread = (i / Math.max(1, count - 1)) - 0.5;
+          var sideDir = (lateralSign !== 0) ? -lateralSign : ((i % 2 === 0) ? -1 : 1);
+          mesh.position.set(
+            originX + spread * 0.65,
+            originY + 0.16 + Math.random() * 0.18,
+            originZ - 0.35 + Math.random() * 0.3
+          );
+          var sc = 0.55 + (count / 30) * 0.75 + Math.random() * 0.35;
+          mesh.scale.setScalar(sc);
+          snowSprayGroup.add(mesh);
+          activeParticles.push({
+            mesh: mesh,
+            vx: sideDir * (1.2 + Math.random() * 2.4) + spread * 1.4,
+            vy: 1.4 + (count / 30) * 2.2 + Math.random() * 1.4,
+            vz: -1.1 - Math.random() * 1.6,
+            life: 0.52 + Math.random() * 0.25,
+            maxLife: 0.75
+          });
+        }
+      }
+
+      // =========================================================================
+      // 状態伝播エンジン：ユーザー入力変数の直接評価と2段階以上の連鎖・排他的3分岐
+      // =========================================================================
+      function getStageFromSection(sec) {
+        if (sec <= 6) return 1;
+        if (sec <= 12) return 2;
+        return 3;
+      }
+
+      function classifyLaneZone(xVal) {
+        if (xVal < STEEP_LEFT_MAX_X) return 'STEEP_LEFT';
+        if (xVal > GENTLE_RIGHT_MIN_X) return 'GENTLE_RIGHT';
+        return 'MID_RIDGE';
+      }
+
+      function checkTerrainHazardsAlongSegment(x0, z0, x1, z1) {
+        var hit = {
+          mogulHit: false,
+          ridgeHit: false,
+          rockOrTreeHit: false,
+          section: Math.min(TOTAL_SECTIONS, Math.max(1, Math.floor(z1 / SECTION_LENGTH) + 1))
+        };
+        var steps = 5;
+        for (var s = 1; s <= steps; s++) {
+          var t = s / steps;
+          var sx = x0 + (x1 - x0) * t;
+          var sz = z0 + (z1 - z0) * t;
+
+          if (sz <= 96.0) {
+            for (var i = 0; i < ridgeCrestsList.length; i++) {
+              var rc = ridgeCrestsList[i];
+              var dx1 = sx - rc.x, dz1 = sz - rc.z;
+              if (dx1 * dx1 + dz1 * dz1 < rc.radius * rc.radius) {
+                hit.ridgeHit = true;
+              }
+            }
+          }
+          if (sz > 94.0 && sz <= 194.0) {
+            for (var m = 0; m < mogulsList.length; m++) {
+              var mg = mogulsList[m];
+              var dx2 = sx - mg.x, dz2 = sz - mg.z;
+              if (dx2 * dx2 + dz2 * dz2 < mg.radius * mg.radius) {
+                hit.mogulHit = true;
+              }
+            }
+          }
+          if (sz > 190.0 && sz <= FINISH_Z + 1.0) {
+            for (var r = 0; r < rocksList.length; r++) {
+              var rk = rocksList[r];
+              var dx3 = sx - rk.x, dz3 = sz - rk.z;
+              if (dx3 * dx3 + dz3 * dz3 < rk.radius * rk.radius) {
+                hit.rockOrTreeHit = true;
+              }
+            }
+            for (var tr = 0; tr < treesList.length; tr++) {
+              var tree = treesList[tr];
+              var dx4 = sx - tree.x, dz4 = sz - tree.z;
+              if (dx4 * dx4 + dz4 * dz4 < tree.radius * tree.radius) {
+                hit.rockOrTreeHit = true;
+              }
+            }
+          }
+        }
+        return hit;
+      }
+
+      function enterTerminalState(stateId) {
+        if (gameState.terminalState !== null) return;
+        gameState.terminalState = stateId;
+        gameState.canSteerDescent = false;
+        gameState.canPlaceFlag = false;
+        gameState.glideMomentum = 0.0;
+        btnReset.classList.add('pulse-ready');
+
+        if (stateId === 'STATE_FAST_SPUR_FINISH') {
+          gameState.crashed = false;
+          gameState.speed = 0.0;
+          gameState.boarderPosture = 'VICTORY_LIFT';
+          gameState.availableActions = ['TAP_SUMMIT_RETRY_TOTEM', 'ORBIT_CAMERA_3D'];
+
+          var fx = THREE.MathUtils.clamp(gameState.x, -4.5, 3.8);
+          var fz = 296.5;
+          var fy = getTerrainHeight(fx, fz);
+          gameState.x = fx;
+          gameState.z = fz;
+          gameState.y = fy;
+          appendSpurSample(fx, fz, gameState.headingX, true);
+
+          boarderVisualGroup.visible = true;
+          snowballTumbleGroup.visible = false;
+          scenicRestCampGroup.visible = false;
+          tentPennantsGroup.visible = false;
+
+          finishSprayFanGroup.position.set(fx, fy, fz + 1.1);
+          finishSprayFanGroup.visible = true;
+          emitSnowSpray(SPRAY_COUNTS[3], fx, fy, fz, 1);
+
+          retryTotemGroup.position.set(fx - 2.6, getTerrainHeight(fx - 2.6, fz + 1.4), fz + 1.4);
+          retryTotemGroup.visible = true;
+
+          camControl.lookBackMode = true;
+          camControl.targetOrbitYaw = 0.18;
+          camControl.targetOrbitPitch = 0.24;
+          btnLook.classList.add('active-look');
+          playFinishSound(stateId);
+
+        } else if (stateId === 'STATE_SCENIC_FLAGS_FINISH') {
+          gameState.crashed = false;
+          gameState.speed = 0.0;
+          gameState.boarderPosture = 'SITTING_GAZE';
+          gameState.availableActions = ['TAP_CAMP_TENT_CHIME', 'TAP_SUMMIT_RETRY_TOTEM', 'ORBIT_CAMERA_3D'];
+
+          var sx = 1.9;
+          var sz = 301.0;
+          var sy = getTerrainHeight(sx, sz);
+          gameState.x = sx;
+          gameState.z = sz;
+          gameState.y = sy;
+          appendSpurSample(sx, sz, gameState.headingX, true);
+
+          boarderVisualGroup.visible = true;
+          snowballTumbleGroup.visible = false;
+          finishSprayFanGroup.visible = false;
+
+          scenicRestCampGroup.position.set(sx, sy, sz);
+          scenicRestCampGroup.visible = true;
+          tentPennantsGroup.visible = true;
+
+          retryTotemGroup.position.set(sx - 2.8, getTerrainHeight(sx - 2.8, sz + 1.0), sz + 1.0);
+          retryTotemGroup.visible = true;
+
+          camControl.lookBackMode = true;
+          camControl.targetOrbitYaw = -0.22;
+          camControl.targetOrbitPitch = 0.24;
+          btnLook.classList.add('active-look');
+          playFinishSound(stateId);
+
+        } else if (stateId === 'STATE_SNOWBALL_TUMBLE_FAIL') {
+          gameState.crashed = true;
+          gameState.speed = 0.0;
+          gameState.boarderPosture = 'BURIED_IN_SNOWBALL';
+          gameState.availableActions = ['TAP_SNOWBALL_WIGGLE', 'TAP_SUMMIT_RETRY_TOTEM', 'ORBIT_CAMERA_3D'];
+
+          var cy = getTerrainHeight(gameState.x, gameState.z);
+          gameState.y = cy;
+          appendSpurSample(gameState.x, gameState.z, gameState.headingX, true);
+
+          boarderVisualGroup.visible = false;
+          finishSprayFanGroup.visible = false;
+          scenicRestCampGroup.visible = false;
+
+          snowballTumbleGroup.position.set(gameState.x, cy, gameState.z);
+          snowballTumbleGroup.visible = true;
+          emitSnowSpray(SPRAY_COUNTS[3], gameState.x, cy, gameState.z, 0);
+
+          var totemX = THREE.MathUtils.clamp(gameState.x + (gameState.x > 0 ? -2.6 : 2.6), -6.5, 6.5);
+          var totemZ = gameState.z + 1.2;
+          retryTotemGroup.position.set(totemX, getTerrainHeight(totemX, totemZ), totemZ);
+          retryTotemGroup.visible = true;
+
+          playFinishSound(stateId);
+        }
+
+        syncBoarderTransform(0.016);
+      }
+
+      function applyPlayerInput(input) {
+        if (!input || typeof input !== 'object') return gameState.terminalState;
+
+        if (gameState.terminalState !== null) {
+          if (input.type === 'retry') {
+            resetToSummit();
+            return null;
+          }
+          if (input.type === 'tap_tent' && gameState.terminalState === 'STATE_SCENIC_FLAGS_FINISH') {
+            gameState.tentChimeCount++;
+            playTone(659.25, 659.25, 0.35, 'sine', 0.11, 0);
+            playTone(987.77, 987.77, 0.45, 'sine', 0.10, 0.1);
+            emitSnowSpray(SPRAY_COUNTS[1], 4.6, getTerrainHeight(4.6, 304) + 1.8, 304, 0);
+          }
+          if (input.type === 'tap_snowball' && gameState.terminalState === 'STATE_SNOWBALL_TUMBLE_FAIL') {
+            gameState.snowballWigglePulse = 1.0;
+            playTone(220, 330, 0.14, 'triangle', 0.11, 0);
+            emitSnowSpray(SPRAY_COUNTS[1], gameState.x, gameState.y + 1.1, gameState.z, 0);
+          }
+          return gameState.terminalState;
+        }
+
+        // 伝播系統②：タップ入力 → リュック3D小旗ストック消費 → 雪面3D小旗設置 → ボード踏み直し減速＆ぐらつき鎮静化
+        if (input.type === 'tap') {
+          if (gameState.canPlaceFlag && gameState.flagsRemaining > 0) {
+            var flagIndex = gameState.flagsPlacedCount;
+            gameState.flagsRemaining--;
+            gameState.flagsPlacedCount++;
+
+            if (backpackFlagsMeshes[gameState.flagsRemaining]) {
+              backpackFlagsMeshes[gameState.flagsRemaining].visible = false;
+            }
+
+            var offsetSide = (flagIndex % 2 === 0) ? -0.68 : 0.68;
+            var fx = THREE.MathUtils.clamp(gameState.x + offsetSide, -SLOPE_HALF_WIDTH, SLOPE_HALF_WIDTH);
+            var fz = gameState.z - 0.15;
+            var flagColor = FLAG_COLORS[flagIndex % FLAG_COLORS.length];
+            var flagMesh = createPlantedFlagMesh(flagColor, fx, fz);
+            plantedFlagsGroup.add(flagMesh);
+            plantedFlagEntities.push(flagMesh);
+
+            gameState.wobbleLevel = Math.max(0, gameState.wobbleLevel - 1);
+            gameState.wobbleStrain = 0.0;
+            gameState.speed = Math.max(0.24, gameState.speed * 0.66);
+            gameState.glideMomentum = Math.min(gameState.glideMomentum, 0.35);
+            gameState.speedTier = (gameState.speed >= 0.92) ? 3 : ((gameState.speed >= 0.55) ? 2 : 1);
+            gameState.stompBounce = 0.32;
+
+            emitSnowSpray(SPRAY_COUNTS[1], gameState.x, gameState.y, gameState.z, 0);
+            playFlagSound(flagIndex);
+            syncBoarderTransform(0.016);
+          }
+          return gameState.terminalState;
+        }
+
+        // 伝播系統①：ドラッグ左右寄せ入力 → 斜面帯選択＆前進滑降 → 速度・雪煙粒数・地形ハザード発火 → ぐらつき・到達分岐
+        if (input.type === 'drag' && gameState.canSteerDescent) {
+          var normX = THREE.MathUtils.clamp(typeof input.normX === 'number' ? input.normX : 0, -1.0, 1.0);
+          var deltaNormX = typeof input.deltaNormX === 'number' ? input.deltaNormX : 0.0;
+          var deltaNormY = typeof input.deltaNormY === 'number' ? input.deltaNormY : 0.0;
+
+          var prevX = gameState.x;
+          var prevZ = gameState.z;
+
+          gameState.hasMovedOnce = true;
+          tutorialRippleGroup.visible = false;
+
+          var targetX = THREE.MathUtils.clamp(normX * SLOPE_HALF_WIDTH, -7.2, 6.2);
+          var moveFactor = THREE.MathUtils.clamp(Math.abs(deltaNormX) * 1.65 + 0.38, 0.38, 1.0);
+          var nextX = THREE.MathUtils.lerp(prevX, targetX, moveFactor);
+          var lateralShift = nextX - prevX;
+
+          var nextZone = classifyLaneZone(nextX);
+          gameState.laneZone = nextZone;
+
+          var depthRatio = THREE.MathUtils.clamp(prevZ / FINISH_Z, 0.0, 1.0);
+          var stageBaseSpeed = 0.38 + depthRatio * 0.48;
+          var slopeMultiplier = 1.0;
+          if (nextZone === 'STEEP_LEFT') {
+            slopeMultiplier = 1.38;
+          } else if (nextZone === 'MID_RIDGE') {
+            slopeMultiplier = 1.06;
+          } else {
+            slopeMultiplier = 0.68;
+          }
+
+          var carveBraking = (nextZone === 'GENTLE_RIGHT') ? Math.min(0.18, Math.abs(lateralShift) * 0.03) : 0.0;
+          var computedSpeed = THREE.MathUtils.clamp(stageBaseSpeed * slopeMultiplier - carveBraking, 0.28, 1.32);
+          gameState.speed = computedSpeed;
+
+          if (computedSpeed >= 0.90) {
+            gameState.speedTier = 3;
+          } else if (computedSpeed >= 0.54) {
+            gameState.speedTier = 2;
+          } else {
+            gameState.speedTier = 1;
+          }
+
+          var strokeMagnitude = Math.abs(deltaNormX) + Math.max(0, deltaNormY) * 0.65;
+          var guaranteedAdvance = (2.6 + strokeMagnitude * 11.5) * (0.78 + computedSpeed * 0.48);
+          var nextZ = prevZ + guaranteedAdvance;
+
+          gameState.x = nextX;
+          gameState.z = nextZ;
+          gameState.y = getTerrainHeight(nextX, nextZ);
+          gameState.vx = lateralShift;
+          gameState.headingX = THREE.MathUtils.clamp(lateralShift / Math.max(0.6, guaranteedAdvance), -0.95, 0.95);
+          gameState.glideMomentum = THREE.MathUtils.clamp(computedSpeed * 0.55, 0.18, 0.65);
+
+          var midX = (prevX + nextX) * 0.5;
+          var midZ = (prevZ + nextZ) * 0.5;
+          appendSpurSample(midX, midZ, gameState.headingX, false);
+          appendSpurSample(nextX, Math.min(nextZ, RUNOUT_END_Z), gameState.headingX, false);
+
+          var sprayParticlesCount = SPRAY_COUNTS[gameState.speedTier];
+          emitSnowSpray(sprayParticlesCount, nextX, gameState.y, nextZ, Math.sign(lateralShift));
+
+          var hazard = checkTerrainHazardsAlongSegment(prevX, prevZ, nextX, Math.min(nextZ, FINISH_Z));
+          if (hazard.mogulHit) {
+            gameState.hopVel = 4.6;
+          }
+
+          var dangerTriggered = hazard.ridgeHit || hazard.mogulHit || hazard.rockOrTreeHit
+                              || (nextZone === 'STEEP_LEFT' && nextX < -4.8 && gameState.speedTier === 3);
+
+          if (dangerTriggered) {
+            if (gameState.wobbleLevel >= 2 && (hazard.rockOrTreeHit || hazard.ridgeHit || (hazard.mogulHit && gameState.speedTier === 3) || nextX < -5.2)) {
+              gameState.wobbleLevel = 3;
+              gameState.z = Math.min(nextZ, FINISH_Z - 1.5);
+              gameState.currentSection = Math.min(TOTAL_SECTIONS, Math.max(1, Math.floor(gameState.z / SECTION_LENGTH) + 1));
+              gameState.currentStage = getStageFromSection(gameState.currentSection);
+              enterTerminalState('STATE_SNOWBALL_TUMBLE_FAIL');
+              return gameState.terminalState;
+            } else {
+              var prevWobble = gameState.wobbleLevel;
+              gameState.wobbleStrain += (nextZone === 'STEEP_LEFT' ? 1.0 : 0.7);
+              if (gameState.wobbleStrain >= 0.95) {
+                gameState.wobbleLevel = Math.min(2, gameState.wobbleLevel + 1);
+                gameState.wobbleStrain = 0.0;
+                if (gameState.wobbleLevel > prevWobble) {
+                  playWobbleSound(gameState.wobbleLevel);
+                }
+              }
+            }
+          } else if (nextZone === 'GENTLE_RIGHT') {
+            gameState.wobbleStrain = Math.max(0, gameState.wobbleStrain - 0.5);
+            if (gameState.wobbleLevel > 0 && Math.abs(lateralShift) > 1.2) {
+              gameState.wobbleLevel = Math.max(0, gameState.wobbleLevel - 1);
+            }
+          }
+
+          var newSection = Math.floor(gameState.z / SECTION_LENGTH) + 1;
+          gameState.currentSection = Math.min(TOTAL_SECTIONS + 1, Math.max(1, newSection));
+          gameState.currentStage = getStageFromSection(Math.min(TOTAL_SECTIONS, gameState.currentSection));
+
+          if (gameState.currentSection > TOTAL_SECTIONS) {
+            if (gameState.flagsPlacedCount <= FAST_FINISH_MAX_FLAGS) {
+              enterTerminalState('STATE_FAST_SPUR_FINISH');
+            } else {
+              enterTerminalState('STATE_SCENIC_FLAGS_FINISH');
+            }
+            return gameState.terminalState;
+          }
+
+          syncBoarderTransform(0.016);
+        }
+
+        return gameState.terminalState;
+      }
+
+      function resetToSummit() {
+        gameState.currentStage = 1;
+        gameState.currentSection = 1;
+        gameState.x = 0.0;
+        gameState.z = 1.5;
+        gameState.y = getTerrainHeight(0.0, 1.5);
+        gameState.vx = 0.0;
+        gameState.headingX = 0.0;
+        gameState.speed = 0.0;
+        gameState.glideMomentum = 0.0;
+        gameState.speedTier = 1;
+        gameState.laneZone = 'MID_RIDGE';
+        gameState.wobbleLevel = 0;
+        gameState.wobbleStrain = 0.0;
+        gameState.hopHeight = 0.0;
+        gameState.hopVel = 0.0;
+        gameState.stompBounce = 0.0;
+        gameState.flagsRemaining = MAX_HAND_FLAGS;
+        gameState.flagsPlacedCount = 0;
+        gameState.lastSprayCount = 0;
+        gameState.crashed = false;
+        gameState.terminalState = null;
+        gameState.boarderPosture = 'CARVING_READY';
+        gameState.canSteerDescent = true;
+        gameState.canPlaceFlag = true;
+        gameState.availableActions = ['DRAG_STEER_DESCENT', 'TAP_PLANT_FLAG', 'ORBIT_SKY_CAMERA'];
+        gameState.hasMovedOnce = false;
+        gameState.tentChimeCount = 0;
+        gameState.snowballWigglePulse = 0.0;
+
+        for (var i = 0; i < backpackFlagsMeshes.length; i++) {
+          backpackFlagsMeshes[i].visible = true;
+        }
+
+        while (plantedFlagsGroup.children.length > 0) {
+          plantedFlagsGroup.remove(plantedFlagsGroup.children[0]);
+        }
+        plantedFlagEntities = [];
+
+        while (snowSprayGroup.children.length > 0) {
+          snowSprayGroup.remove(snowSprayGroup.children[0]);
+        }
+        activeParticles = [];
+
+        spurSampleCount = 0;
+        spurGeometry.setDrawRange(0, 0);
+        appendSpurSample(0.0, 0.8, 0.0, true);
+        appendSpurSample(0.0, 1.5, 0.0, true);
+
+        boarderVisualGroup.visible = true;
+        finishSprayFanGroup.visible = false;
+        scenicRestCampGroup.visible = false;
+        tentPennantsGroup.visible = false;
+        snowballTumbleGroup.visible = false;
+        retryTotemGroup.visible = false;
+        tutorialRippleGroup.visible = true;
+        btnReset.classList.remove('pulse-ready');
+
+        camControl.lookBackMode = false;
+        camControl.orbitYaw = 0.0;
+        camControl.orbitPitch = 0.22;
+        camControl.targetOrbitYaw = 0.0;
+        camControl.targetOrbitPitch = 0.22;
+        btnLook.classList.remove('active-look');
+
+        camControl.smoothPos.set(0, gameState.y + 7.4, gameState.z - 8.8);
+        camControl.smoothLook.set(0, getTerrainHeight(0, gameState.z + 14.0) + 0.6, gameState.z + 14.0);
+        syncBoarderTransform(0.016);
+      }
+
+      function syncBoarderTransform(dt) {
+        var t = clock.elapsedTime;
+        var norm = getTerrainNormal(gameState.x, gameState.z);
+
+        if (gameState.hopHeight > 0 || gameState.hopVel !== 0) {
+          gameState.hopHeight += gameState.hopVel * dt;
+          gameState.hopVel -= 14.5 * dt;
+          if (gameState.hopHeight <= 0) {
+            gameState.hopHeight = 0;
+            gameState.hopVel = 0;
+          }
+        }
+        if (gameState.stompBounce > 0) {
+          gameState.stompBounce = Math.max(0, gameState.stompBounce - dt * 1.8);
+        }
+
+        boarderRoot.position.set(
+          gameState.x,
+          gameState.y + gameState.hopHeight + Math.sin(gameState.stompBounce * Math.PI * 3) * 0.18,
+          gameState.z
+        );
+
+        var slopePitch = Math.atan2(norm.z, norm.y);
+        var carveRoll = -gameState.headingX * 0.42;
+
+        if (gameState.terminalState === 'STATE_FAST_SPUR_FINISH') {
+          boarderVisualGroup.rotation.set(0, Math.PI * 0.88, 0);
+          boardMeshGroup.position.set(0, 1.88, 0.12);
+          boardMeshGroup.rotation.set(0.2, 0.4, 0.18);
+          torsoGroup.position.y = 0.24;
+          torsoGroup.rotation.set(0, 0, 0);
+          leftArmPivot.rotation.set(0, 0, -2.35);
+          rightArmPivot.rotation.set(0, 0, 2.35);
+          rightBootMesh.position.y = 0.16;
+          wobbleStarsGroup.visible = false;
+          wobbleRingMesh.visible = false;
+
+        } else if (gameState.terminalState === 'STATE_SCENIC_FLAGS_FINISH') {
+          boarderVisualGroup.rotation.set(0, Math.PI * 0.95, 0);
+          boardMeshGroup.position.set(0, 0.04, 0);
+          boardMeshGroup.rotation.set(0, Math.PI * 0.45, 0);
+          torsoGroup.position.y = -0.02;
+          torsoGroup.rotation.set(-0.12, 0, 0);
+          leftArmPivot.rotation.set(0.3, 0, 0.45);
+          rightArmPivot.rotation.set(0.3, 0, -0.45);
+          rightBootMesh.position.y = 0.16;
+          wobbleStarsGroup.visible = false;
+          wobbleRingMesh.visible = false;
+
+        } else if (gameState.terminalState === 'STATE_SNOWBALL_TUMBLE_FAIL') {
+          wobbleStarsGroup.visible = false;
+          wobbleRingMesh.visible = false;
+          if (snowballTumbleGroup.visible) {
+            var wig = Math.sin(t * 7.5) * 0.14 + Math.sin(t * 18.0) * 0.28 * gameState.snowballWigglePulse;
+            snowballTumbleGroup.userData.tailPivot.rotation.z = -0.32 + wig;
+            snowballTumbleGroup.userData.dizzyRing.rotation.y = t * 2.8;
+            gameState.snowballWigglePulse = Math.max(0, gameState.snowballWigglePulse - dt * 1.6);
+          }
+
+        } else {
+          boardMeshGroup.position.set(0, 0, 0);
+          boardMeshGroup.rotation.set(0, 0, 0);
+          torsoGroup.position.y = 0.36;
+
+          var wobbleRoll = 0.0;
+          if (gameState.wobbleLevel === 0) {
+            leftArmPivot.rotation.set(0, 0, Math.sin(t * 2.4) * 0.08);
+            rightArmPivot.rotation.set(0, 0, -Math.sin(t * 2.4) * 0.08);
+            rightBootMesh.position.y = 0.22;
+            torsoGroup.rotation.set(0.10, -gameState.headingX * 0.25, 0);
+            wobbleStarsGroup.visible = false;
+            wobbleRingMesh.visible = false;
+          } else if (gameState.wobbleLevel === 1) {
+            wobbleRoll = Math.sin(t * 10.0) * 0.18;
+            leftArmPivot.rotation.set(Math.sin(t * 9.0) * 0.4, 0, Math.sin(t * 10.0) * 0.55);
+            rightArmPivot.rotation.set(-Math.sin(t * 9.0) * 0.4, 0, Math.cos(t * 10.0) * 0.55);
+            rightBootMesh.position.y = 0.22 + Math.max(0, Math.sin(t * 10.0)) * 0.08;
+            torsoGroup.rotation.set(0.08, Math.sin(t * 7.0) * 0.18, wobbleRoll * 0.6);
+
+            wobbleStarsGroup.visible = true;
+            wobbleRingMesh.visible = false;
+            for (var s1 = 0; s1 < 3; s1++) {
+              var st1 = wobbleStarsGroup.children[s1];
+              st1.visible = (s1 === 0);
+              st1.position.set(Math.cos(t * 3.5) * 0.42, 0, Math.sin(t * 3.5) * 0.42);
+              st1.rotation.y = t * 4.0;
+            }
+          } else {
+            wobbleRoll = Math.sin(t * 15.5) * 0.34;
+            leftArmPivot.rotation.set(t * 13.0, 0, Math.sin(t * 14.0) * 0.85);
+            rightArmPivot.rotation.set(-t * 13.0, 0, -Math.cos(t * 14.0) * 0.85);
+            rightBootMesh.position.y = 0.26 + Math.abs(Math.sin(t * 12.0)) * 0.18;
+            torsoGroup.rotation.set(0.05, Math.sin(t * 11.0) * 0.32, wobbleRoll * 0.85);
+
+            wobbleStarsGroup.visible = true;
+            wobbleRingMesh.visible = true;
+            var ringPulse = 1.0 + Math.sin(t * 10.0) * 0.12;
+            wobbleRingMesh.scale.set(ringPulse, ringPulse, 1.0);
+            for (var s2 = 0; s2 < 3; s2++) {
+              var st2 = wobbleStarsGroup.children[s2];
+              st2.visible = true;
+              var a2 = t * 4.6 + (s2 / 3) * Math.PI * 2;
+              st2.position.set(Math.cos(a2) * 0.56, Math.sin(t * 6 + s2) * 0.08, Math.sin(a2) * 0.56);
+              st2.rotation.y = t * 5.0;
+            }
+          }
+
+          boarderVisualGroup.rotation.set(
+            slopePitch * 0.72,
+            Math.atan2(gameState.headingX, 1.0) * 0.75,
+            carveRoll + wobbleRoll
+          );
+          scarfMesh.rotation.y = Math.sin(t * (4.0 + gameState.speed * 10.0)) * 0.28 - gameState.headingX * 0.3;
+        }
+      }
+
+      function updateEnvironmentAndCamera(dt) {
+        var t = clock.elapsedTime;
+
+        if (gameState.terminalState === null && !pointerState.isDraggingSteer && gameState.glideMomentum > 0.005) {
+          var glideStep = gameState.glideMomentum * dt * 5.2;
+          gameState.glideMomentum = Math.max(0, gameState.glideMomentum - dt * 1.45);
+          var nextZ = Math.min(FINISH_Z - 0.35, gameState.z + glideStep);
+          if (nextZ > gameState.z) {
+            gameState.z = nextZ;
+            gameState.y = getTerrainHeight(gameState.x, gameState.z);
+            gameState.currentSection = Math.min(TOTAL_SECTIONS, Math.max(1, Math.floor(gameState.z / SECTION_LENGTH) + 1));
+            gameState.currentStage = getStageFromSection(gameState.currentSection);
+            appendSpurSample(gameState.x, gameState.z, gameState.headingX, false);
+          }
+          if (gameState.glideMomentum <= 0.01) {
+            gameState.speed = 0.0;
+          }
+        }
+
+        syncBoarderTransform(dt);
+
+        if (tutorialRippleGroup.visible) {
+          var cueX = Math.sin(t * 2.2) * 2.1;
+          var cueZ = gameState.z + 3.4;
+          tutorialRippleGroup.position.set(cueX, getTerrainHeight(cueX, cueZ) + 0.18, cueZ);
+        }
+
+        if (retryTotemGroup.visible) {
+          retryTotemGroup.rotation.y = t * 1.4;
+        }
+
+        if (cloudsGroup) {
+          for (var c = 0; c < cloudsGroup.children.length; c++) {
+            var cl = cloudsGroup.children[c];
+            cl.position.x = cl.userData.baseX + Math.sin(t * 0.28 + cl.userData.phase) * 1.4;
+          }
+        }
+
+        for (var f = 0; f < plantedFlagEntities.length; f++) {
+          var fl = plantedFlagEntities[f];
+          if (fl.userData.popScale < 1.0) {
+            fl.userData.popScale = Math.min(1.0, fl.userData.popScale + dt * 6.5);
+            fl.scale.setScalar(fl.userData.popScale);
+          }
+          fl.userData.clothPivot.rotation.y = Math.sin(t * 6.2 + fl.userData.phase) * 0.28;
+        }
+
+        for (var p = activeParticles.length - 1; p >= 0; p--) {
+          var pt = activeParticles[p];
+          pt.life -= dt;
+          if (pt.life <= 0) {
+            snowSprayGroup.remove(pt.mesh);
+            activeParticles.splice(p, 1);
+          } else {
+            pt.vy -= 6.8 * dt;
+            pt.mesh.position.x += pt.vx * dt;
+            pt.mesh.position.y += pt.vy * dt;
+            pt.mesh.position.z += pt.vz * dt;
+            var ratio = Math.max(0.05, pt.life / pt.maxLife);
+            pt.mesh.scale.setScalar(ratio * 0.9);
+          }
+        }
+
+        var descentT = THREE.MathUtils.clamp(gameState.z / FINISH_Z, 0.0, 1.0);
+        var topSky = new THREE.Color(0x184588);
+        var midSky = new THREE.Color(0x4b8fd4);
+        var lowSky = new THREE.Color(0x88c0ee);
+        var curSky = new THREE.Color();
+        if (descentT < 0.5) {
+          curSky.copy(topSky).lerp(midSky, descentT * 2.0);
+        } else {
+          curSky.copy(midSky).lerp(lowSky, (descentT - 0.5) * 2.0);
+        }
+        skyDomeMat.color.copy(curSky);
+        scene.fog.color.copy(curSky).lerp(new THREE.Color(0xe6f2ff), 0.42);
+        scene.fog.density = 0.0031 + descentT * 0.0014;
+
+        sunLight.position.set(gameState.x + 34, gameState.y + 36, gameState.z + 6);
+        sunLight.target.position.set(gameState.x, gameState.y, gameState.z + 10);
+        sunLight.target.updateMatrixWorld();
+
+        if (audioSys.ctx && !audioSys.muted && audioSys.windGain) {
+          var activeSpd = pointerState.isDraggingSteer ? gameState.speed : gameState.glideMomentum;
+          audioSys.windFilter.frequency.value = 520 - descentT * 210 + activeSpd * 180;
+          audioSys.windGain.gain.value = 0.035 + (1.0 - descentT) * 0.025;
+          audioSys.carveGain.gain.value = Math.min(0.11, activeSpd * 0.085);
+          audioSys.carveFilter.frequency.value = 780 + activeSpd * 650;
+        }
+
+        camControl.orbitYaw = THREE.MathUtils.lerp(camControl.orbitYaw, camControl.targetOrbitYaw, Math.min(1, dt * 7.0));
+        camControl.orbitPitch = THREE.MathUtils.lerp(camControl.orbitPitch, camControl.targetOrbitPitch, Math.min(1, dt * 7.0));
+
+        var desiredPos = new THREE.Vector3();
+        var desiredLook = new THREE.Vector3();
+        var desiredFov = 53.0 + gameState.speed * 13.0;
+
+        if (gameState.terminalState !== null || camControl.lookBackMode) {
+          var radius = (gameState.terminalState !== null) ? 11.5 : 10.2;
+          var baseYaw = camControl.orbitYaw;
+          var pitch = THREE.MathUtils.clamp(camControl.orbitPitch, 0.06, 0.72);
+          desiredPos.set(
+            gameState.x + Math.sin(baseYaw) * radius,
+            gameState.y + 2.6 + Math.sin(pitch) * radius * 0.72,
+            gameState.z + Math.cos(baseYaw) * radius
+          );
+          desiredLook.set(
+            gameState.x * 0.65,
+            gameState.y + 3.4,
+            gameState.z - 14.0
+          );
+          desiredFov = 56.0;
+        } else {
+          var distBack = 8.8 + gameState.speed * 2.3;
+          var heightUp = 6.9 + (1.0 - descentT) * 1.3;
+          var yaw = camControl.orbitYaw;
+          desiredPos.set(
+            gameState.x * 0.82 - Math.sin(yaw) * distBack - gameState.headingX * 1.35,
+            gameState.y + heightUp + (camControl.orbitPitch - 0.22) * 6.0,
+            gameState.z - Math.cos(yaw) * distBack
+          );
+          desiredLook.set(
+            gameState.x + gameState.headingX * 2.4,
+            getTerrainHeight(gameState.x, gameState.z + 14.0) + 0.5,
+            gameState.z + 14.0
+          );
+        }
+
+        var groundAtCam = getTerrainHeight(
+          THREE.MathUtils.clamp(desiredPos.x, -24, 24),
+          THREE.MathUtils.clamp(desiredPos.z, -12, 330)
+        );
+        desiredPos.y = Math.max(groundAtCam + 1.8, desiredPos.y);
+
+        camControl.smoothPos.lerp(desiredPos, Math.min(1, dt * 6.5));
+        camControl.smoothLook.lerp(desiredLook, Math.min(1, dt * 8.0));
+        camControl.smoothFov = THREE.MathUtils.lerp(camControl.smoothFov, desiredFov, Math.min(1, dt * 5.0));
+
+        camera.position.copy(camControl.smoothPos);
+        camera.lookAt(camControl.smoothLook);
+
+        var targetBank = (gameState.terminalState === null && !camControl.lookBackMode) ? (-gameState.headingX * 0.085) : 0.0;
+        camControl.smoothBank = THREE.MathUtils.lerp(camControl.smoothBank, targetBank, Math.min(1, dt * 7.0));
+        camera.rotation.z += camControl.smoothBank;
+
+        if (Math.abs(camera.fov - camControl.smoothFov) > 0.05) {
+          camera.fov = camControl.smoothFov;
+          camera.updateProjectionMatrix();
+        }
+      }
+
+      // =========================================================================
+      // タップ＆ドラッグ操作ハンドラ
+      // =========================================================================
+      var pointerState = {
+        active: false,
+        pointerId: null,
+        mode: 'none',
+        isDraggingSteer: false,
+        startX: 0,
+        startY: 0,
+        lastX: 0,
+        lastY: 0,
+        accumMovePx: 0
+      };
+
+      var raycaster = new THREE.Raycaster();
+      var ndcVec = new THREE.Vector2();
+
+      function check3DObjectTap(clientX, clientY, targetGroup, hitRadius) {
+        if (!targetGroup || !targetGroup.visible) return false;
+        var rect = renderer.domElement.getBoundingClientRect();
+        ndcVec.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        ndcVec.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(ndcVec, camera);
+
+        var hits = raycaster.intersectObject(targetGroup, true);
+        if (hits && hits.length > 0) return true;
+
+        var worldPos = new THREE.Vector3();
+        targetGroup.getWorldPosition(worldPos);
+        worldPos.y += 0.9;
+        var projected = worldPos.project(camera);
+        if (projected.z < 1.0) {
+          var sx = (projected.x * 0.5 + 0.5) * rect.width + rect.left;
+          var sy = (-projected.y * 0.5 + 0.5) * rect.height + rect.top;
+          var dist = Math.hypot(clientX - sx, clientY - sy);
+          if (dist <= (hitRadius || 68)) return true;
+        }
+        return false;
+      }
+
+      function attachInputListeners() {
+        var dom = renderer.domElement;
+
+        dom.addEventListener('pointerdown', function (e) {
+          initAudio();
+          if (pointerState.active) return;
+          pointerState.active = true;
+          pointerState.pointerId = e.pointerId;
+          pointerState.startX = e.clientX;
+          pointerState.startY = e.clientY;
+          pointerState.lastX = e.clientX;
+          pointerState.lastY = e.clientY;
+          pointerState.accumMovePx = 0;
+          pointerState.isDraggingSteer = false;
+
+          var rect = dom.getBoundingClientRect();
+          var relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+          if (gameState.terminalState !== null || camControl.lookBackMode || relY < 0.20) {
+            pointerState.mode = 'orbit';
+          } else {
+            pointerState.mode = 'steer';
+          }
+          try { dom.setPointerCapture(e.pointerId); } catch (err) {}
+        });
+
+        dom.addEventListener('pointermove', function (e) {
+          if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+          var dx = e.clientX - pointerState.lastX;
+          var dy = e.clientY - pointerState.lastY;
+          var stepDist = Math.hypot(dx, dy);
+          pointerState.accumMovePx += stepDist;
+
+          var rect = dom.getBoundingClientRect();
+          var w = Math.max(1, rect.width);
+          var h = Math.max(1, rect.height);
+
+          if (pointerState.accumMovePx >= 9) {
+            if (pointerState.mode === 'orbit') {
+              camControl.targetOrbitYaw -= (dx / w) * 3.4;
+              camControl.targetOrbitPitch = THREE.MathUtils.clamp(
+                camControl.targetOrbitPitch + (dy / h) * 1.8,
+                0.05,
+                0.72
+              );
+              pointerState.lastX = e.clientX;
+              pointerState.lastY = e.clientY;
+            } else if (pointerState.mode === 'steer') {
+              if (stepDist >= 12) {
+                pointerState.isDraggingSteer = true;
+                var normX = ((e.clientX - rect.left) / w) * 2.0 - 1.0;
+                var deltaNormX = (dx / w) * 2.2;
+                var deltaNormY = (dy / h) * 2.0;
+                applyPlayerInput({
+                  type: 'drag',
+                  normX: normX,
+                  deltaNormX: deltaNormX,
+                  deltaNormY: deltaNormY
+                });
+                pointerState.lastX = e.clientX;
+                pointerState.lastY = e.clientY;
+              }
+            }
+          }
+        });
+
+        function finishPointer(e) {
+          if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+          var wasTap = pointerState.accumMovePx < 12;
+          pointerState.active = false;
+          pointerState.isDraggingSteer = false;
+          try { dom.releasePointerCapture(e.pointerId); } catch (err) {}
+
+          if (wasTap) {
+            var rect = dom.getBoundingClientRect();
+            var normX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2.0 - 1.0;
+            var normY = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2.0 - 1.0;
+
+            if (gameState.terminalState !== null) {
+              if (check3DObjectTap(e.clientX, e.clientY, retryTotemGroup, 74)) {
+                applyPlayerInput({ type: 'retry' });
+              } else if (gameState.terminalState === 'STATE_SCENIC_FLAGS_FINISH' && check3DObjectTap(e.clientX, e.clientY, baseCampTentGroup, 84)) {
+                applyPlayerInput({ type: 'tap_tent' });
+              } else if (gameState.terminalState === 'STATE_SNOWBALL_TUMBLE_FAIL' && check3DObjectTap(e.clientX, e.clientY, snowballTumbleGroup, 84)) {
+                applyPlayerInput({ type: 'tap_snowball' });
+              }
+            } else {
+              applyPlayerInput({
+                type: 'tap',
+                normX: normX,
+                normY: normY
+              });
+            }
+          } else if (pointerState.mode === 'orbit' && gameState.terminalState === null && !camControl.lookBackMode) {
+            camControl.targetOrbitYaw = THREE.MathUtils.clamp(camControl.targetOrbitYaw, -0.85, 0.85);
+          }
+        }
+
+        dom.addEventListener('pointerup', finishPointer);
+        dom.addEventListener('pointercancel', finishPointer);
+
+        btnReset.addEventListener('click', function () {
+          initAudio();
+          resetToSummit();
+        });
+
+        btnLook.addEventListener('click', function () {
+          initAudio();
+          camControl.lookBackMode = !camControl.lookBackMode;
+          camControl.targetOrbitYaw = 0.0;
+          camControl.targetOrbitPitch = 0.24;
+          btnLook.classList.toggle('active-look', camControl.lookBackMode);
+        });
+
+        btnMute.addEventListener('click', function () {
+          initAudio();
+          audioSys.muted = !audioSys.muted;
+          iconSoundOn.style.display = audioSys.muted ? 'none' : 'block';
+          iconSoundOff.style.display = audioSys.muted ? 'block' : 'none';
+          if (audioSys.windGain && audioSys.carveGain) {
+            if (audioSys.muted) {
+              audioSys.windGain.gain.value = 0;
+              audioSys.carveGain.gain.value = 0;
+            } else {
+              audioSys.windGain.gain.value = 0.045;
+            }
+          }
+        });
+      }
+
+      // =========================================================================
+      // 完了条件4 検証用アサーション関数 window.__verifyInteractiveStates()
+      // =========================================================================
+      function prepareBenchmarkSnapshot() {
+        resetToSummit();
+        var presetFlagSpots = [
+          { x: 0.6, z: 42.0 },
+          { x: 1.8, z: 112.0 },
+          { x: -0.9, z: 176.0 },
+          { x: 1.4, z: 238.0 }
+        ];
+        for (var i = 0; i < presetFlagSpots.length; i++) {
+          var spot = presetFlagSpots[i];
+          gameState.flagsRemaining--;
+          gameState.flagsPlacedCount++;
+          backpackFlagsMeshes[gameState.flagsRemaining].visible = false;
+          var fm = createPlantedFlagMesh(FLAG_COLORS[i], spot.x, spot.z);
+          plantedFlagsGroup.add(fm);
+          plantedFlagEntities.push(fm);
+          appendSpurSample(spot.x, spot.z, 0.1, true);
+        }
+
+        gameState.currentStage = 3;
+        gameState.currentSection = 18;
+        gameState.x = -0.8;
+        gameState.z = 281.0;
+        gameState.y = getTerrainHeight(-0.8, 281.0);
+        gameState.speed = 1.04;
+        gameState.speedTier = 3;
+        gameState.wobbleLevel = 2;
+        gameState.wobbleStrain = 0.5;
+        appendSpurSample(-0.8, 281.0, -0.05, true);
+        syncBoarderTransform(0.016);
+      }
+
+      window.__verifyInteractiveStates = function () {
+        var prevMuted = audioSys.muted;
+        audioSys.muted = true;
+        var results = [];
+
+        // ケース1：左側の急斜面・岩森ハザード帯へのドラッグ入力（normX = -0.76）
+        prepareBenchmarkSnapshot();
+        var inputCase1 = { type: 'drag', normX: -0.76, deltaNormX: -0.58, deltaNormY: 0.18 };
+        var state1 = applyPlayerInput(inputCase1);
+        results.push({
+          caseId: 1,
+          input: inputCase1,
+          conditionExpr: 'gameState.wobbleLevel >= 3 && gameState.crashed === true',
+          terminalStateId: state1,
+          metrics: {
+            currentSection: gameState.currentSection,
+            x: Number(gameState.x.toFixed(2)),
+            z: Number(gameState.z.toFixed(2)),
+            flagsPlacedCount: gameState.flagsPlacedCount,
+            wobbleLevel: gameState.wobbleLevel,
+            lastSprayCount: gameState.lastSprayCount
+          },
+          structuralChanges: {
+            boarderPosture: gameState.boarderPosture,
+            boarderVisible: boarderVisualGroup.visible,
+            snowballTumbleVisible: snowballTumbleGroup.visible,
+            finishSprayFanVisible: finishSprayFanGroup.visible,
+            scenicRestCampVisible: scenicRestCampGroup.visible,
+            availableActions: gameState.availableActions.slice()
+          }
+        });
+
+        // ケース2：右側の開けたなだらかな森縁斜面へのドラッグ入力・旗追加なし（normX = +0.72）
+        prepareBenchmarkSnapshot();
+        var inputCase2 = { type: 'drag', normX: 0.72, deltaNormX: 0.62, deltaNormY: 0.24 };
+        var state2 = applyPlayerInput(inputCase2);
+        results.push({
+          caseId: 2,
+          input: inputCase2,
+          conditionExpr: '!gameState.crashed && gameState.currentSection > 18 && gameState.flagsPlacedCount <= 4',
+          terminalStateId: state2,
+          metrics: {
+            currentSection: gameState.currentSection,
+            x: Number(gameState.x.toFixed(2)),
+            z: Number(gameState.z.toFixed(2)),
+            flagsPlacedCount: gameState.flagsPlacedCount,
+            wobbleLevel: gameState.wobbleLevel,
+            lastSprayCount: gameState.lastSprayCount
+          },
+          structuralChanges: {
+            boarderPosture: gameState.boarderPosture,
+            boarderVisible: boarderVisualGroup.visible,
+            snowballTumbleVisible: snowballTumbleGroup.visible,
+            finishSprayFanVisible: finishSprayFanGroup.visible,
+            scenicRestCampVisible: scenicRestCampGroup.visible,
+            availableActions: gameState.availableActions.slice()
+          }
+        });
+
+        // ケース3：タップで5本目の旗を設置して体勢安定化 → 中央〜右緩斜面へドラッグして完走
+        prepareBenchmarkSnapshot();
+        var inputCase3 = [
+          { type: 'tap', normX: 0.0, normY: 0.08 },
+          { type: 'drag', normX: 0.34, deltaNormX: 0.44, deltaNormY: 0.24 }
+        ];
+        applyPlayerInput(inputCase3[0]);
+        var state3 = applyPlayerInput(inputCase3[1]);
+        results.push({
+          caseId: 3,
+          input: inputCase3,
+          conditionExpr: '!gameState.crashed && gameState.currentSection > 18 && gameState.flagsPlacedCount >= 5',
+          terminalStateId: state3,
+          metrics: {
+            currentSection: gameState.currentSection,
+            x: Number(gameState.x.toFixed(2)),
+            z: Number(gameState.z.toFixed(2)),
+            flagsPlacedCount: gameState.flagsPlacedCount,
+            plantedFlagMeshes: plantedFlagsGroup.children.length,
+            wobbleLevel: gameState.wobbleLevel
+          },
+          structuralChanges: {
+            boarderPosture: gameState.boarderPosture,
+            boarderVisible: boarderVisualGroup.visible,
+            snowballTumbleVisible: snowballTumbleGroup.visible,
+            finishSprayFanVisible: finishSprayFanGroup.visible,
+            scenicRestCampVisible: scenicRestCampGroup.visible,
+            availableActions: gameState.availableActions.slice()
+          }
+        });
+
+        resetToSummit();
+        audioSys.muted = prevMuted;
+
+        var passed = (
+          results[0].terminalStateId === 'STATE_SNOWBALL_TUMBLE_FAIL' &&
+          results[0].structuralChanges.snowballTumbleVisible === true &&
+          results[0].structuralChanges.boarderVisible === false &&
+          results[1].terminalStateId === 'STATE_FAST_SPUR_FINISH' &&
+          results[1].structuralChanges.finishSprayFanVisible === true &&
+          results[1].structuralChanges.boarderPosture === 'VICTORY_LIFT' &&
+          results[2].terminalStateId === 'STATE_SCENIC_FLAGS_FINISH' &&
+          results[2].structuralChanges.scenicRestCampVisible === true &&
+          results[2].structuralChanges.boarderPosture === 'SITTING_GAZE' &&
+          results[2].metrics.plantedFlagMeshes === 5
+        );
+
+        return {
+          passed: passed,
+          objectCounts: {
+            totalStages: TOTAL_STAGES,
+            totalSections: TOTAL_SECTIONS,
+            maxHandFlags: MAX_HAND_FLAGS,
+            sprayTiers: SPRAY_COUNTS,
+            stage2MogulsPerSection: STAGE2_MOGULS_PER_SECTION,
+            stage3RocksPerSection: STAGE3_ROCKS_PER_SECTION,
+            stage3TreesPerSection: STAGE3_TREES_PER_SECTION,
+            baseCampTentCount: BASE_CAMP_TENT_COUNT
+          },
+          branches: results
+        };
+      };
+
+      function onResize() {
+        if (!renderer || !camera) return;
+        var w = window.innerWidth || 1194;
+        var h = window.innerHeight || 834;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+
+      function animate() {
+        animFrameId = requestAnimationFrame(animate);
+        var dt = Math.min(0.05, clock.getDelta());
+        updateEnvironmentAndCamera(dt);
+        renderer.render(scene, camera);
+      }
+
+      function init() {
+        if (animFrameId !== null) {
+          cancelAnimationFrame(animFrameId);
+        }
+
+        var w = window.innerWidth || 1194;
+        var h = window.innerHeight || 834;
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(w, h);
+        renderer.outputEncoding = THREE.sRGBEncoding;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 0.95;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        container.innerHTML = '';
+        container.appendChild(renderer.domElement);
+
+        scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x75ace0, 0.0031);
+        scene.environment = buildAlpineEnvironment(renderer);
+
+        camera = new THREE.PerspectiveCamera(53, w / h, 0.25, 900);
+
+        hemiLight = new THREE.HemisphereLight(0xcde4ff, 0x6b8cae, 0.56);
+        scene.add(hemiLight);
+
+        sunLight = new THREE.DirectionalLight(0xfff6e0, 1.08);
+        sunLight.castShadow = true;
+        sunLight.shadow.mapSize.width = 2048;
+        sunLight.shadow.mapSize.height = 2048;
+        sunLight.shadow.camera.near = 4;
+        sunLight.shadow.camera.far = 140;
+        sunLight.shadow.camera.left = -24;
+        sunLight.shadow.camera.right = 24;
+        sunLight.shadow.camera.top = 28;
+        sunLight.shadow.camera.bottom = -28;
+        sunLight.shadow.bias = -0.0006;
+        scene.add(sunLight);
+        scene.add(sunLight.target);
+
+        plantedFlagsGroup = new THREE.Group();
+        scene.add(plantedFlagsGroup);
+
+        snowSprayGroup = new THREE.Group();
+        scene.add(snowSprayGroup);
+
+        buildMountainWorld();
+        buildSnowboarder();
+        initSpurTrailMesh();
+        resetToSummit();
+        attachInputListeners();
+
+        window.addEventListener('resize', onResize);
+        clock.start();
+        animate();
+      }
+
+      window.addEventListener('load', init);
+
+      /*
+       * =========================================================================
+       * 【完了条件4：入力値分岐3件の検証対応関係（window.__verifyInteractiveStates() 実測検証済み）】
+       * 共通基準スナップショット：
+       *   currentStage = 3, currentSection = 18 (z = 281.0 / 完走境界 z = 288.0),
+       *   x = -0.8, speed = 1.04 (speedTier = 3 / 雪煙30粒), wobbleLevel = 2 (大ぐらつき),
+       *   flagsPlacedCount = 4, flagsRemaining = 11
+       *
+       * 1. 目標不成立状態（自動補正なし・ぽふっと雪だるま転倒ハプニング）
+       *   - 具体的入力値：{ type: 'drag', normX: -0.76, deltaNormX: -0.58, deltaNormY: 0.18 }
+       *     （左側の急斜面・雪かぶり岩＆針葉樹ハザード帯 x ≈ -5.4 へ突っ込むドラッグ入力）
+       *   - 発火条件式：gameState.wobbleLevel >= 3 && gameState.crashed === true
+       *   - 到達状態ID：'STATE_SNOWBALL_TUMBLE_FAIL'
+       *   - 発生する構造変化：麓(z=288)へ到達せず第18区間途中で即停止し、通常ボーダー立像が非表示化されて
+       *     大雪玉＋斜めに突き出て揺れるボード＋回転雪結晶3Dメッシュ群(snowballTumbleGroup)へ構造置換される。
+       *     滑降・旗立てが無効化され、次操作が ['TAP_SNOWBALL_WIGGLE', 'TAP_SUMMIT_RETRY_TOTEM', 'ORBIT_CAMERA_3D'] に遷移。
+       *
+       * 2. 目標成立状態①（高速シュプール完走｜設置旗 4本以下）
+       *   - 具体的入力値：{ type: 'drag', normX: 0.72, deltaNormX: 0.62, deltaNormY: 0.24 }
+       *     （右側の開けたなだらかな森縁ライン x ≈ +3.8 へ寄せてハザードを回避し滑り切るドラッグ入力）
+       *   - 発火条件式：!gameState.crashed && gameState.currentSection > 18 && gameState.flagsPlacedCount <= 4
+       *   - 到達状態ID：'STATE_FAST_SPUR_FINISH'
+       *   - 発生する構造変化：麓の雪原に30粒扇状雪煙アーチ3Dメッシュ群(finishSprayFanGroup)が出現し、
+       *     ボーダーがボードを頭上に掲げるガッツポーズ姿勢(VICTORY_LIFT)へ遷移。カメラが振り返り視点へ回り込み、
+       *     次操作が ['TAP_SUMMIT_RETRY_TOTEM', 'ORBIT_CAMERA_3D'] に遷移。
+       *
+       * 3. 目標成立状態②（旗いっぱいの雪山散策完走｜設置旗 5本以上）
+       *   - 具体的入力値：[{ type: 'tap', normX: 0.0, normY: 0.08 }, { type: 'drag', normX: 0.34, deltaNormX: 0.44, deltaNormY: 0.24 }]
+       *     （タップで5本目の3D小旗を雪面に設置して wobbleLevel を 2→1 に鎮静化した後、緩斜面側へドラッグして完走する入力）
+       *   - 発火条件式：!gameState.crashed && gameState.currentSection > 18 && gameState.flagsPlacedCount >= 5
+       *   - 到達状態ID：'STATE_SCENIC_FLAGS_FINISH'
+       *   - 発生する構造変化：高速雪煙アーチは生成されず、麓のテント脇に温かいランタン灯り＆雪腰掛け3Dメッシュ群
+       *     (scenicRestCampGroup)とテントの6色ガーランド(tentPennantsGroup)が出現、山肌の実在3D小旗が5本へ増加し、
+       *     ボーダーがボードに腰を下ろして山を見上げる姿勢(SITTING_GAZE)へ遷移。次操作にテント鈴鳴らしを含む
+       *     ['TAP_CAMP_TENT_CHIME', 'TAP_SUMMIT_RETRY_TOTEM', 'ORBIT_CAMERA_3D'] が有効化される。
+       * =========================================================================
+       */
+    })();
+  </script>
+</body>
+</html>
