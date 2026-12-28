@@ -1,0 +1,2614 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Pukupuku Rock Climb 3D</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #5ec2ef;
+    touch-action: none;
+  }
+  #canvas-wrap {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+  #game-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+  #icon-hud {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    display: flex;
+    gap: 12px;
+    z-index: 20;
+    pointer-events: none;
+  }
+  .icon-btn {
+    pointer-events: auto;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.42);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 6px 18px rgba(15, 52, 78, 0.22);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.16s ease;
+    touch-action: manipulation;
+  }
+  .icon-btn:active {
+    transform: scale(0.88);
+    background: rgba(255, 255, 255, 0.68);
+  }
+  .icon-btn svg {
+    width: 26px;
+    height: 26px;
+    stroke: #173a52;
+    fill: none;
+    stroke-width: 2.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  #stage-pips {
+    position: fixed;
+    top: 20px;
+    left: 20px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.40);
+    border: 2px solid rgba(255, 255, 255, 0.82);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 6px 18px rgba(15, 52, 78, 0.18);
+    z-index: 20;
+    pointer-events: none;
+  }
+  .pip-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.55);
+    border: 2px solid rgba(23, 58, 82, 0.42);
+    transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.3s ease, box-shadow 0.3s ease;
+  }
+  .pip-dot.done-1 {
+    background: #ff5874;
+    border-color: #ffffff;
+    transform: scale(1.22);
+    box-shadow: 0 0 12px rgba(255, 88, 116, 0.82);
+  }
+  .pip-dot.done-2 {
+    background: #1ec8a5;
+    border-color: #ffffff;
+    transform: scale(1.22);
+    box-shadow: 0 0 12px rgba(30, 200, 165, 0.82);
+  }
+  .pip-dot.done-3 {
+    background: #ffb71b;
+    border-color: #ffffff;
+    transform: scale(1.28);
+    box-shadow: 0 0 14px rgba(255, 183, 27, 0.9);
+  }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+<div id="canvas-wrap">
+  <canvas id="game-canvas"></canvas>
+</div>
+
+<div id="stage-pips">
+  <div id="pip-stage-1" class="pip-dot"></div>
+  <div id="pip-stage-2" class="pip-dot"></div>
+  <div id="pip-stage-3" class="pip-dot"></div>
+</div>
+
+<div id="icon-hud">
+  <button id="btn-camera" class="icon-btn" type="button">
+    <svg viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="3.5"></circle>
+      <path d="M3 12c2.5-5 5.8-7.5 9-7.5s6.5 2.5 9 7.5c-2.5 5-5.8 7.5-9 7.5S5.5 17 3 12z"></path>
+    </svg>
+  </button>
+  <button id="btn-sound" class="icon-btn" type="button">
+    <svg id="svg-sound-on" viewBox="0 0 24 24">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="rgba(23,58,82,0.18)"></polygon>
+      <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
+      <path d="M18.8 5.8a9 9 0 0 1 0 12.4"></path>
+    </svg>
+    <svg id="svg-sound-off" viewBox="0 0 24 24" style="display:none;">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="rgba(23,58,82,0.12)"></polygon>
+      <line x1="22" y1="9" x2="16" y2="15"></line>
+      <line x1="16" y1="9" x2="22" y2="15"></line>
+    </svg>
+  </button>
+  <button id="btn-reset" class="icon-btn" type="button">
+    <svg viewBox="0 0 24 24">
+      <path d="M3 12a9 9 0 1 0 3-6.7"></path>
+      <polyline points="3 4 3 9 8 9"></polyline>
+    </svg>
+  </button>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* =========================================================================
+   * QUANTIFIED_SPEC (核の指示文の数値をそのまま保持 + 物量数値指定)
+   * - playerCount: 1 (1人のプレイヤーが画面内の仲間全員を操作する)
+   * - coreStageCount: 3 (1.隙間をすり抜ける / 2.膨らんだ仲間を足場に登る / 3.葉っぱの反発で大ジャンプ)
+   * - buddyCount: 3 (コーラル・ミント・サニーの3体)
+   * - totalSharedAir: 12.0 (初期 各4.0 × 3体 = 12.0、最小 1.0 〜 最大 10.0 で総量完全保存)
+   * - accumulationTypes: 3種類 (必須2種類以上)
+   *     1) accumulatedPlatformsTotal: 12基 (第1段階4基 + 第2段階4基 + 第3段階4基 の立体足場石)
+   *     2) inflatedBuddyVolumes & airMemoryPearls: 3体の膨張体積そのもの + 12個の空気結晶珠
+   *     3) accumulatedWindFlowersTotal: 24輪 (第1段階6輪 + 第2段階8輪 + 第3段階10輪 の3D風花)
+   * - sculptedRockBoulders: 28個 / articulatedSpringLeaves: 3枚 (主弾力葉5関節1枚 + 副葉2枚)
+   * - airStreamBubbles: 42個 / celebrationConfettiOrbs: 36個 / driftingClouds: 7群
+   * ========================================================================= */
+  const QUANTIFIED_SPEC = Object.freeze({
+    playerCount: 1,
+    coreStageCount: 3,
+    stage1Id: 1,
+    stage2Id: 2,
+    stage3Id: 3,
+    buddyCount: 3,
+    totalSharedAir: 12.0,
+    initialAirPerBuddy: 4.0,
+    minAirPerBuddy: 1.0,
+    maxAirPerBuddy: 10.0,
+    archMaxAirThreshold: 2.4,
+    archClearanceRadius: 0.70,
+    cliffSupportMinAirThreshold: 6.0,
+    leafMinLaunchAirThreshold: 5.5,
+    leafMaxLaunchAirThreshold: 9.0,
+    accumulatedPlatformsPerStage: [4, 4, 4],
+    accumulatedPlatformsTotal: 12,
+    accumulatedWindFlowersPerStage: [6, 8, 10],
+    accumulatedWindFlowersTotal: 24,
+    airMemoryPearlsTotal: 12,
+    articulatedSpringLeaves: 3,
+    primaryLeafSegments: 5,
+    airStreamBubbles: 42,
+    driftingClouds: 7
+  });
+
+  /* =========================================================================
+   * EXCLUSIVE TERMINAL / OUTCOME STATE IDS (排他的到達状態ID: 目標成立3種 + 非自動補正・不成立4種)
+   * ========================================================================= */
+  const OUTCOME_STATES = Object.freeze({
+    IDLE_READY: 'STATE_IDLE_READY',
+    GAP_CONSTRAINT_BLOCKED: 'STATE_GAP_CONSTRAINT_BLOCKED',
+    GAP_CLEARED: 'STATE_GAP_CLEARED',
+    CLIFF_FALL_SHORT: 'STATE_CLIFF_FALL_SHORT',
+    CLIFF_CUSHION_CLIMBED: 'STATE_CLIFF_CUSHION_CLIMBED',
+    LEAF_UNDERSHOOT: 'STATE_LEAF_UNDERSHOOT',
+    LEAF_OVERLOAD_SLIP: 'STATE_LEAF_OVERLOAD_SLIP',
+    SUMMIT_LAUNCH_SUCCESS: 'STATE_SUMMIT_LAUNCH_SUCCESS'
+  });
+
+  function airToRadius(air) {
+    return 0.49 * Math.pow(Math.max(0.5, air), 0.405);
+  }
+
+  /* =========================================================================
+   * PURE DETERMINISTIC STATE PROPAGATION & BRANCH EVALUATOR
+   * ========================================================================= */
+  function evaluateInteractionTransition(modelState, actionInput) {
+    const actor = modelState.buddies[actionInput.actorId];
+    if (!actor) {
+      return { outcomeId: OUTCOME_STATES.IDLE_READY, changed: false };
+    }
+
+    if (typeof actionInput.draggedAirDelta === 'number' && actionInput.draggedAirDelta !== 0) {
+      let remaining = actionInput.draggedAirDelta;
+      if (remaining > 0) {
+        for (let i = 0; i < modelState.buddies.length; i++) {
+          if (i === actionInput.actorId) continue;
+          const donor = modelState.buddies[i];
+          const avail = Math.max(0, donor.air - QUANTIFIED_SPEC.minAirPerBuddy);
+          const room = Math.max(0, QUANTIFIED_SPEC.maxAirPerBuddy - actor.air);
+          const take = Math.min(remaining, avail, room);
+          donor.air = Number((donor.air - take).toFixed(4));
+          actor.air = Number((actor.air + take).toFixed(4));
+          remaining -= take;
+        }
+      } else if (remaining < 0) {
+        let giveNeeded = -remaining;
+        for (let i = 0; i < modelState.buddies.length; i++) {
+          if (i === actionInput.actorId) continue;
+          const receiver = modelState.buddies[i];
+          const avail = Math.max(0, actor.air - QUANTIFIED_SPEC.minAirPerBuddy);
+          const room = Math.max(0, QUANTIFIED_SPEC.maxAirPerBuddy - receiver.air);
+          const give = Math.min(giveNeeded, avail, room);
+          actor.air = Number((actor.air - give).toFixed(4));
+          receiver.air = Number((receiver.air + give).toFixed(4));
+          giveNeeded -= give;
+        }
+      }
+    }
+
+    actor.radius = airToRadius(actor.air);
+
+    if (actionInput.zone === 'ARCH_GAP') {
+      if (actor.air <= QUANTIFIED_SPEC.archMaxAirThreshold && actor.radius <= QUANTIFIED_SPEC.archClearanceRadius) {
+        modelState.switches[0].pressed = true;
+        modelState.stage1Cleared = true;
+        modelState.accumulatedPlatforms = Math.max(modelState.accumulatedPlatforms, 4);
+        modelState.accumulatedFlowers = Math.max(modelState.accumulatedFlowers, 6);
+        actor.logicalStatus = 'THROUGH_ARCH_ON_SWITCH1';
+        modelState.unlockedZones.CLIFF_BASE = true;
+        modelState.unlockedZones.CLIFF_LEDGE = true;
+        modelState.lastOutcomeState = OUTCOME_STATES.GAP_CLEARED;
+        return {
+          outcomeId: OUTCOME_STATES.GAP_CLEARED,
+          goalAchieved: true,
+          actorAir: actor.air,
+          actorRadius: actor.radius,
+          visiblePlatforms: modelState.accumulatedPlatforms,
+          visibleFlowers: modelState.accumulatedFlowers,
+          nextExecutableOps: ['MOVE_ALL_ACROSS_BRIDGE1', 'PLACE_CUSHION_AT_CLIFF_BASE', 'ATTEMPT_CLIFF_CLIMB']
+        };
+      } else {
+        actor.logicalStatus = 'WEDGED_BOUNCED_AT_GAP';
+        actor.dizzyStars = true;
+        modelState.lastOutcomeState = OUTCOME_STATES.GAP_CONSTRAINT_BLOCKED;
+        return {
+          outcomeId: OUTCOME_STATES.GAP_CONSTRAINT_BLOCKED,
+          goalAchieved: false,
+          actorAir: actor.air,
+          actorRadius: actor.radius,
+          visiblePlatforms: modelState.accumulatedPlatforms,
+          visibleFlowers: modelState.accumulatedFlowers,
+          nextExecutableOps: ['DRAG_AIR_OUT_OF_ACTOR', 'SELECT_SMALLER_BUDDY']
+        };
+      }
+    }
+
+    if (actionInput.zone === 'CLIFF_LEDGE') {
+      let bestSupport = null;
+      for (let i = 0; i < modelState.buddies.length; i++) {
+        const b = modelState.buddies[i];
+        if (b.id !== actor.id && b.atCliffBase) {
+          if (!bestSupport || b.air > bestSupport.air) {
+            bestSupport = b;
+          }
+        }
+      }
+      const supportAir = bestSupport ? bestSupport.air : 0;
+      if (modelState.stage1Cleared && bestSupport && supportAir >= QUANTIFIED_SPEC.cliffSupportMinAirThreshold) {
+        bestSupport.logicalStatus = 'CUSHION_REBOUND_LAUNCHED_ALLY';
+        actor.logicalStatus = 'ON_UPPER_TERRACE_SWITCH2';
+        actor.dizzyStars = false;
+        modelState.switches[1].pressed = true;
+        modelState.stage2Cleared = true;
+        modelState.accumulatedPlatforms = Math.max(modelState.accumulatedPlatforms, 8);
+        modelState.accumulatedFlowers = Math.max(modelState.accumulatedFlowers, 14);
+        modelState.unlockedZones.GIANT_LEAF = true;
+        modelState.lastOutcomeState = OUTCOME_STATES.CLIFF_CUSHION_CLIMBED;
+        return {
+          outcomeId: OUTCOME_STATES.CLIFF_CUSHION_CLIMBED,
+          goalAchieved: true,
+          actorAir: actor.air,
+          supportAir: supportAir,
+          visiblePlatforms: modelState.accumulatedPlatforms,
+          visibleFlowers: modelState.accumulatedFlowers,
+          nextExecutableOps: ['MOVE_ALL_UP_CLIFF_STAIRS', 'STEP_ON_GIANT_LEAF', 'REDISTRIBUTE_AIR_ON_TERRACE']
+        };
+      } else {
+        actor.logicalStatus = 'TUMBLED_AT_CLIFF_BASE';
+        actor.dizzyStars = true;
+        modelState.lastOutcomeState = OUTCOME_STATES.CLIFF_FALL_SHORT;
+        return {
+          outcomeId: OUTCOME_STATES.CLIFF_FALL_SHORT,
+          goalAchieved: false,
+          actorAir: actor.air,
+          supportAir: supportAir,
+          visiblePlatforms: modelState.accumulatedPlatforms,
+          visibleFlowers: modelState.accumulatedFlowers,
+          nextExecutableOps: ['PLACE_BUDDY_ON_CLIFF_PAD', 'DRAG_AIR_INTO_CUSHION_BUDDY']
+        };
+      }
+    }
+
+    if (actionInput.zone === 'GIANT_LEAF') {
+      if (!modelState.stage2Cleared) {
+        return { outcomeId: OUTCOME_STATES.IDLE_READY, goalAchieved: false };
+      }
+      const leafBendRad = Math.min(1.18, actor.air * (actor.air > QUANTIFIED_SPEC.leafMaxLaunchAirThreshold ? 0.12 : 0.085));
+      modelState.giantLeaf.bendAngle = leafBendRad;
+
+      if (actor.air < QUANTIFIED_SPEC.leafMinLaunchAirThreshold) {
+        modelState.giantLeaf.status = 'UNDERSHOOT_IDLE';
+        modelState.giantLeaf.launchLocked = false;
+        actor.logicalStatus = 'TERRACE_SHORT_HOP';
+        actor.dizzyStars = false;
+        modelState.lastOutcomeState = OUTCOME_STATES.LEAF_UNDERSHOOT;
+        return {
+          outcomeId: OUTCOME_STATES.LEAF_UNDERSHOOT,
+          goalAchieved: false,
+          actorAir: actor.air,
+          leafBendRad: leafBendRad,
+          leafStatus: modelState.giantLeaf.status,
+          visiblePlatforms: modelState.accumulatedPlatforms,
+          visibleFlowers: modelState.accumulatedFlowers,
+          nextExecutableOps: ['DRAG_MORE_AIR_INTO_LEAF_JUMPER', 'RETRY_GIANT_LEAF']
+        };
+      } else if (actor.air <= QUANTIFIED_SPEC.leafMaxLaunchAirThreshold) {
+        modelState.giantLeaf.status = 'SNAP_LAUNCHED';
+        modelState.giantLeaf.launchLocked = false;
+        actor.logicalStatus = 'ON_SUMMIT';
+        actor.dizzyStars = false;
+        modelState.switches[2].pressed = true;
+        modelState.stage3Cleared = true;
+        modelState.accumulatedPlatforms = 12;
+        modelState.accumulatedFlowers = 24;
+        modelState.unlockedZones.SUMMIT_PAD = true;
+        modelState.lastOutcomeState = OUTCOME_STATES.SUMMIT_LAUNCH_SUCCESS;
+        return {
+          outcomeId: OUTCOME_STATES.SUMMIT_LAUNCH_SUCCESS,
+          goalAchieved: true,
+          actorAir: actor.air,
+          leafBendRad: leafBendRad,
+          leafStatus: modelState.giantLeaf.status,
+          visiblePlatforms: modelState.accumulatedPlatforms,
+          visibleFlowers: modelState.accumulatedFlowers,
+          nextExecutableOps: ['GATHER_ALL_BUDDIES_ON_SUMMIT', 'SUMMIT_CELEBRATION_BOUNCE']
+        };
+      } else {
+        modelState.giantLeaf.status = 'OVERLOADED_DROOP';
+        modelState.giantLeaf.launchLocked = true;
+        actor.logicalStatus = 'SLIPPED_ON_MOSS_SHELF';
+        actor.dizzyStars = true;
+        modelState.lastOutcomeState = OUTCOME_STATES.LEAF_OVERLOAD_SLIP;
+        return {
+          outcomeId: OUTCOME_STATES.LEAF_OVERLOAD_SLIP,
+          goalAchieved: false,
+          actorAir: actor.air,
+          leafBendRad: leafBendRad,
+          leafStatus: modelState.giantLeaf.status,
+          visiblePlatforms: modelState.accumulatedPlatforms,
+          visibleFlowers: modelState.accumulatedFlowers,
+          nextExecutableOps: ['DRAG_EXCESS_AIR_OUT_TO_TEAMMATE', 'CLIMB_BACK_FROM_MOSS_SHELF']
+        };
+      }
+    }
+
+    return { outcomeId: OUTCOME_STATES.IDLE_READY, goalAchieved: false };
+  }
+
+  function createFreshLogicalModel() {
+    return {
+      stage1Cleared: false,
+      stage2Cleared: false,
+      stage3Cleared: false,
+      accumulatedPlatforms: 0,
+      accumulatedFlowers: 0,
+      airTransferCount: 0,
+      lastOutcomeState: OUTCOME_STATES.IDLE_READY,
+      unlockedZones: {
+        START_COVE: true,
+        ARCH_GAP: true,
+        CLIFF_BASE: false,
+        CLIFF_LEDGE: false,
+        GIANT_LEAF: false,
+        SUMMIT_PAD: false
+      },
+      switches: [
+        { id: 0, pressed: false },
+        { id: 1, pressed: false },
+        { id: 2, pressed: false }
+      ],
+      giantLeaf: {
+        bendAngle: 0,
+        status: 'IDLE',
+        launchLocked: false
+      },
+      buddies: [
+        { id: 0, air: 4.0, radius: airToRadius(4.0), atCliffBase: false, logicalStatus: 'READY', dizzyStars: false },
+        { id: 1, air: 4.0, radius: airToRadius(4.0), atCliffBase: false, logicalStatus: 'READY', dizzyStars: false },
+        { id: 2, air: 4.0, radius: airToRadius(4.0), atCliffBase: false, logicalStatus: 'READY', dizzyStars: false }
+      ]
+    };
+  }
+
+  /* =========================================================================
+   * PROCEDURAL WEBAUDIO SYNTHESIZER
+   * ========================================================================= */
+  class PukuAudioEngine {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+      this.lastBubbleTime = 0;
+    }
+    unlock() {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          this.ctx = new AudioCtx();
+        }
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    }
+    toggleMute() {
+      this.unlock();
+      this.muted = !this.muted;
+      return this.muted;
+    }
+    playTone(freqStart, freqEnd, duration, type, gainPeak, delaySec) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime + (delaySec || 0);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.setValueAtTime(Math.max(40, freqStart), now);
+      if (freqEnd && freqEnd !== freqStart) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), now + duration);
+      }
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(gainPeak || 0.12, now + Math.min(0.02, duration * 0.25));
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    }
+    playAirBubble(receiverAir) {
+      if (this.muted || !this.ctx) return;
+      const nowMs = performance.now();
+      if (nowMs - this.lastBubbleTime < 70) return;
+      this.lastBubbleTime = nowMs;
+      const baseFreq = 260 + receiverAir * 42;
+      this.playTone(baseFreq * 0.82, baseFreq * 1.32, 0.085, 'sine', 0.11, 0);
+    }
+    playSelect(air) {
+      const f = Math.max(180, 560 - air * 34);
+      this.playTone(f * 0.85, f * 1.25, 0.11, 'triangle', 0.12, 0);
+    }
+    playHop(air) {
+      const f = Math.max(150, 480 - air * 28);
+      this.playTone(f * 0.78, f * 1.18, 0.09, 'sine', 0.08, 0);
+    }
+    playBlockedBoing() {
+      this.playTone(240, 145, 0.16, 'triangle', 0.15, 0);
+      this.playTone(155, 290, 0.18, 'sine', 0.12, 0.12);
+    }
+    playOverloadDroop() {
+      this.playTone(310, 118, 0.36, 'triangle', 0.15, 0);
+      this.playTone(160, 130, 0.18, 'sine', 0.11, 0.34);
+    }
+    playCushionBounce() {
+      this.playTone(150, 520, 0.28, 'sine', 0.18, 0);
+      this.playTone(330, 660, 0.22, 'triangle', 0.11, 0.06);
+    }
+    playLeafSuperLaunch() {
+      this.playTone(180, 780, 0.42, 'sine', 0.19, 0);
+      this.playTone(392, 1046, 0.36, 'triangle', 0.12, 0.08);
+    }
+    playStageUnlockChime(stageNum) {
+      const notes = stageNum === 1
+        ? [523.25, 659.25, 783.99, 1046.5]
+        : stageNum === 2
+          ? [587.33, 739.99, 880.0, 1174.66]
+          : [523.25, 659.25, 783.99, 1046.5, 1318.5];
+      notes.forEach((n, idx) => {
+        this.playTone(n, n * 1.01, 0.26, 'triangle', 0.13, idx * 0.085);
+      });
+    }
+  }
+
+  const audio = new PukuAudioEngine();
+
+  /* =========================================================================
+   * THREE.JS REAL 3D SCENE, RICH PBR LIGHTING, SOFT SHADOWS & ACES TONEMAPPING
+   * ========================================================================= */
+  const canvas = document.getElementById('game-canvas');
+  const renderer = new THREE.WebGLRenderer({
+    canvas: canvas,
+    antialias: true,
+    powerPreference: 'high-performance'
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.94;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x58c0ee);
+  // 近景の岩場はくっきり鮮やかに見せ、遠い水平線だけを空に溶け込ませるリニアフォグ
+  scene.fog = new THREE.Fog(0x6ac8f2, 34, 72);
+
+  const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 160);
+
+  // 落ち着いたコントラストと艶やかなPBRスペキュラハイライトを生むIBL環境マップ
+  function buildProceduralIBL() {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x234c6e);
+
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(30, 24, 16),
+      new THREE.MeshBasicMaterial({ color: 0x2a5c84, side: THREE.BackSide })
+    );
+    envScene.add(skyDome);
+
+    const sunDisc = new THREE.Mesh(
+      new THREE.SphereGeometry(3.2, 16, 16),
+      new THREE.MeshBasicMaterial({ color: 0xfff0c2 })
+    );
+    sunDisc.position.set(14, 22, 13);
+    envScene.add(sunDisc);
+
+    const groundBounce = new THREE.Mesh(
+      new THREE.CircleGeometry(28, 24),
+      new THREE.MeshBasicMaterial({ color: 0x1d4732, side: THREE.DoubleSide })
+    );
+    groundBounce.rotation.x = -Math.PI / 2;
+    groundBounce.position.y = -8;
+    envScene.add(groundBounce);
+
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    scene.environment = envRT.texture;
+    pmrem.dispose();
+  }
+  buildProceduralIBL();
+
+  const hemiLight = new THREE.HemisphereLight(0xbbe8ff, 0x3b6e4c, 0.46);
+  hemiLight.position.set(0, 25, 0);
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xfff1d0, 1.32);
+  sunLight.position.set(12, 23, 14);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.width = 2048;
+  sunLight.shadow.mapSize.height = 2048;
+  sunLight.shadow.camera.near = 2;
+  sunLight.shadow.camera.far = 55;
+  const dCam = 15.0;
+  sunLight.shadow.camera.left = -dCam;
+  sunLight.shadow.camera.right = dCam;
+  sunLight.shadow.camera.top = dCam;
+  sunLight.shadow.camera.bottom = -dCam;
+  sunLight.shadow.bias = -0.0005;
+  scene.add(sunLight);
+
+  const fillLight = new THREE.DirectionalLight(0x6fd0ff, 0.28);
+  fillLight.position.set(-15, 9, -11);
+  scene.add(fillLight);
+
+  /* =========================================================================
+   * RICH SATURATED PBR MATERIALS
+   * ========================================================================= */
+  const mats = {
+    rockWarm: new THREE.MeshStandardMaterial({ color: 0xc47b49, roughness: 0.84, metalness: 0.04, flatShading: true }),
+    rockDeep: new THREE.MeshStandardMaterial({ color: 0x995833, roughness: 0.88, metalness: 0.05, flatShading: true }),
+    rockLight: new THREE.MeshStandardMaterial({ color: 0xd99462, roughness: 0.80, metalness: 0.03, flatShading: true }),
+    archStone: new THREE.MeshStandardMaterial({ color: 0x7d4930, roughness: 0.86, metalness: 0.06, flatShading: true }),
+    moss: new THREE.MeshStandardMaterial({ color: 0x45b353, roughness: 0.68, metalness: 0.02, flatShading: true }),
+    mossBright: new THREE.MeshStandardMaterial({ color: 0x62cc58, roughness: 0.58, metalness: 0.02 }),
+    steppingStone: new THREE.MeshStandardMaterial({ color: 0xf0d5a8, roughness: 0.58, metalness: 0.06, flatShading: true }),
+    steppingTrim: new THREE.MeshStandardMaterial({ color: 0x24bfa0, roughness: 0.35, metalness: 0.12 }),
+    leafNormal: new THREE.MeshStandardMaterial({ color: 0x15993e, roughness: 0.30, metalness: 0.04 }),
+    leafCharged: new THREE.MeshStandardMaterial({ color: 0x66db2c, roughness: 0.22, metalness: 0.08, emissive: 0x1e4a08, emissiveIntensity: 0.35 }),
+    leafOverload: new THREE.MeshStandardMaterial({ color: 0xe07b22, roughness: 0.32, metalness: 0.05, emissive: 0x4a1d00, emissiveIntensity: 0.3 }),
+    leafVein: new THREE.MeshStandardMaterial({ color: 0x9cf062, roughness: 0.30, metalness: 0.04 }),
+    water: new THREE.MeshStandardMaterial({ color: 0x1992c9, roughness: 0.15, metalness: 0.15, transparent: true, opacity: 0.90 }),
+    foam: new THREE.MeshBasicMaterial({ color: 0xdff7ff, transparent: true, opacity: 0.58 }),
+    cloud: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.90, metalness: 0.0 }),
+    eyeDark: new THREE.MeshStandardMaterial({ color: 0x181e29, roughness: 0.10, metalness: 0.08 }),
+    eyeHighlight: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    cheek: new THREE.MeshStandardMaterial({ color: 0xff3b63, roughness: 0.42, metalness: 0.0, transparent: true, opacity: 0.78 }),
+    starYellow: new THREE.MeshStandardMaterial({ color: 0xffd22b, roughness: 0.24, metalness: 0.16, emissive: 0xd98200, emissiveIntensity: 0.42 }),
+    airBubble: new THREE.MeshStandardMaterial({ color: 0xc2f2ff, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.82, emissive: 0x47ccff, emissiveIntensity: 0.38 }),
+    pearlCrystal: new THREE.MeshStandardMaterial({ color: 0x9eeeff, roughness: 0.12, metalness: 0.18, emissive: 0x24b8f0, emissiveIntensity: 0.45 })
+  };
+
+  /* =========================================================================
+   * 3D ISLAND TERRAIN CONSTRUCTION
+   * ========================================================================= */
+  const worldGroup = new THREE.Group();
+  scene.add(worldGroup);
+  const walkableMeshes = [];
+  const obstacleHitTargets = [];
+
+  const waterGeo = new THREE.PlaneGeometry(120, 120, 36, 36);
+  waterGeo.rotateX(-Math.PI / 2);
+  const waterPosAttr = waterGeo.attributes.position;
+  const waterBaseY = new Float32Array(waterPosAttr.count);
+  for (let i = 0; i < waterPosAttr.count; i++) {
+    waterBaseY[i] = waterPosAttr.getY(i);
+  }
+  const waterMesh = new THREE.Mesh(waterGeo, mats.water);
+  waterMesh.position.y = -0.42;
+  waterMesh.receiveShadow = true;
+  scene.add(waterMesh);
+
+  function addPlateau(x, topY, z, radiusTop, radiusBottom, height, rockMat, hasMoss, zoneTag) {
+    const grp = new THREE.Group();
+    const cylY = topY - height / 2;
+    const rock = new THREE.Mesh(
+      new THREE.CylinderGeometry(radiusTop, radiusBottom, height, 11),
+      rockMat || mats.rockWarm
+    );
+    const pos = rock.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      if (vy < height * 0.46) {
+        const ang = Math.atan2(vz, vx);
+        const jitter = 1 + 0.08 * Math.sin(ang * 3 + x) + 0.06 * Math.cos(ang * 5 + z);
+        pos.setX(i, vx * jitter);
+        pos.setZ(i, vz * jitter);
+      }
+    }
+    rock.geometry.computeVertexNormals();
+    rock.position.set(x, cylY, z);
+    rock.castShadow = true;
+    rock.receiveShadow = true;
+    rock.userData.zoneTag = zoneTag || 'FREE_TERRAIN';
+    rock.userData.topY = topY;
+    grp.add(rock);
+    walkableMeshes.push(rock);
+
+    if (hasMoss) {
+      const mossCap = new THREE.Mesh(
+        new THREE.CylinderGeometry(radiusTop * 0.96, radiusTop * 0.99, 0.14, 14),
+        mats.moss
+      );
+      mossCap.position.set(x, topY - 0.02, z);
+      mossCap.receiveShadow = true;
+      mossCap.castShadow = true;
+      mossCap.userData.zoneTag = zoneTag || 'FREE_TERRAIN';
+      mossCap.userData.topY = topY + 0.05;
+      grp.add(mossCap);
+      walkableMeshes.push(mossCap);
+    }
+    worldGroup.add(grp);
+    return grp;
+  }
+
+  // 1) Start Cove Plateau (y = 0.40)
+  addPlateau(-4.5, 0.40, 3.6, 3.5, 4.2, 1.4, mats.rockWarm, true, 'START_COVE');
+
+  // 2) Canyon Courtyard Plateau beyond Arch & Cliff Base (y = 0.40)
+  addPlateau(1.8, 0.40, 2.0, 2.5, 3.0, 1.4, mats.rockLight, true, 'COURTYARD_1');
+  addPlateau(4.3, 0.40, 0.2, 2.9, 3.5, 1.4, mats.rockWarm, true, 'COURTYARD_2');
+
+  // 3) Stage 2 Upper Canopy Terrace (y = 2.60)
+  addPlateau(3.8, 2.60, -3.1, 2.9, 3.4, 3.6, mats.rockDeep, true, 'UPPER_TERRACE');
+  addPlateau(1.5, 2.60, -3.5, 2.2, 2.7, 3.6, mats.rockWarm, true, 'UPPER_TERRACE');
+
+  // 4) Moss Recovery Shelf (y = 1.55)
+  addPlateau(-0.95, 1.55, -0.55, 1.50, 1.85, 2.5, mats.rockLight, true, 'MOSS_SHELF');
+  addPlateau(0.55, 0.95, 0.05, 0.95, 1.15, 1.9, mats.rockWarm, true, 'MOSS_RETURN_STEP');
+
+  // 5) Stage 3 High Summit Sanctuary (y = 5.40)
+  addPlateau(-3.65, 5.40, -3.15, 2.45, 3.15, 6.4, mats.rockDeep, true, 'SUMMIT_PAD');
+
+  const boulderSpecs = [
+    [-7.4, 0.7, 5.1, 1.3], [-6.8, 1.1, 1.2, 1.5], [-2.5, 0.5, 0.5, 1.0],
+    [0.2, 0.3, 5.9, 0.75], [6.8, 0.9, 2.4, 1.4], [7.2, 1.8, -1.6, 1.6],
+    [5.8, 3.1, -5.2, 1.5], [2.4, 3.0, -6.0, 1.4], [-0.4, 2.2, -5.5, 1.6],
+    [-5.5, 3.2, -4.6, 1.9], [-5.8, 1.4, -1.2, 1.5], [-3.8, 0.5, -0.7, 1.15],
+    [3.1, 0.3, 4.3, 0.85], [6.4, 0.4, -3.8, 1.3], [-3.2, 6.0, -5.1, 0.82],
+    [-4.9, 5.7, -2.5, 0.72], [-1.7, 0.25, 6.2, 0.72], [4.9, 0.4, 3.0, 0.9]
+  ];
+  boulderSpecs.forEach((b, idx) => {
+    const m = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(b[3], 1),
+      idx % 2 === 0 ? mats.rockWarm : mats.rockDeep
+    );
+    m.position.set(b[0], b[1], b[2]);
+    m.rotation.set(idx * 0.7, idx * 1.1, idx * 0.4);
+    m.scale.set(1.1, 0.82, 1.0);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    worldGroup.add(m);
+  });
+
+  [[-4.5, 3.6, 4.5], [3.8, 0.8, 4.2], [3.0, -3.3, 4.3], [-3.2, -3.0, 3.8]].forEach((f) => {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(f[2] * 0.93, f[2] * 1.03, 28), mats.foam);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(f[0], -0.39, f[1]);
+    worldGroup.add(ring);
+  });
+
+  /* =========================================================================
+   * STAGE 1 OBSTACLE: NARROW 3D ROCK ARCH TUNNEL (隙間穴が正面からくっきり見える立体石門)
+   * 通過ルート: (-2.55, 0.40, 3.25) -> (-1.45, 0.40, 2.85) -> (1.15, 0.40, 2.15)
+   * ========================================================================= */
+  const archGroup = new THREE.Group();
+  archGroup.position.set(-1.45, 0.40, 2.85);
+  // トンネル進行軸(X+方向)に対して門の柱が奥・手前(Z方向)に並び、カメラから隙間の穴と向こう側がはっきり見える向き
+  archGroup.rotation.y = 0.42;
+  worldGroup.add(archGroup);
+
+  // 石畳床（ローカルXが通過方向、ローカルZが左右の柱方向）
+  const archFloor = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.9, 2.8), mats.rockLight);
+  archFloor.position.set(0, -0.45, 0);
+  archFloor.receiveShadow = true;
+  archGroup.add(archFloor);
+
+  // 奥側・手前側の岩柱（間が半径 0.70m の狭い隙間になっている）
+  const backArchPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.86, 2.25, 9), mats.archStone);
+  backArchPillar.position.set(0, 1.10, -1.32);
+  backArchPillar.castShadow = true;
+  backArchPillar.receiveShadow = true;
+  archGroup.add(backArchPillar);
+
+  const frontArchPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.86, 2.25, 9), mats.archStone);
+  frontArchPillar.position.set(0, 1.10, 1.32);
+  frontArchPillar.castShadow = true;
+  frontArchPillar.receiveShadow = true;
+  archGroup.add(frontArchPillar);
+
+  // 低い石梁ルーフ（下端 y = 1.32m → 標準サイズ半径0.86m=全高1.72mは頭がつかえる！小粒サイズ半径0.55m=全高1.10mはすっと通れる！）
+  const archLintel = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.78, 3.55), mats.archStone);
+  archLintel.position.set(0, 1.72, 0);
+  archLintel.castShadow = true;
+  archLintel.receiveShadow = true;
+  archGroup.add(archLintel);
+
+  const archMossTop = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.14, 3.35), mats.moss);
+  archMossTop.position.set(0, 2.16, 0);
+  archMossTop.castShadow = true;
+  archGroup.add(archMossTop);
+
+  // 通過できるサイズを示す金色ストーンアーチ縁取り（ローカルYZ平面＝トンネル断面）
+  const archFrameFront = new THREE.Mesh(
+    new THREE.TorusGeometry(QUANTIFIED_SPEC.archClearanceRadius + 0.04, 0.07, 10, 24, Math.PI),
+    new THREE.MeshStandardMaterial({ color: 0xffd768, roughness: 0.35, metalness: 0.15, emissive: 0x6e4800, emissiveIntensity: 0.25 })
+  );
+  archFrameFront.rotation.y = Math.PI / 2;
+  archFrameFront.position.set(-0.68, 0.56, 0);
+  archGroup.add(archFrameFront);
+
+  const archHitBox = new THREE.Mesh(
+    new THREE.BoxGeometry(3.2, 2.6, 3.6),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  archHitBox.position.set(0, 1.1, 0);
+  archGroup.add(archHitBox);
+  obstacleHitTargets.push({ mesh: archHitBox, zoneId: 'ARCH_GAP' });
+
+  /* =========================================================================
+   * STAGE 2 OBSTACLE: MOSSY CUSHION PAD & HIGH CLIFF RIM
+   * ========================================================================= */
+  const CLIFF_PAD_POS = new THREE.Vector3(4.35, 0.45, -0.75);
+
+  const cushionPadGroup = new THREE.Group();
+  cushionPadGroup.position.copy(CLIFF_PAD_POS);
+  worldGroup.add(cushionPadGroup);
+
+  const cushionBaseDisc = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.15, 1.28, 0.14, 24),
+    new THREE.MeshStandardMaterial({ color: 0x2ec785, roughness: 0.48, metalness: 0.05 })
+  );
+  cushionBaseDisc.receiveShadow = true;
+  cushionPadGroup.add(cushionBaseDisc);
+
+  const cushionInnerRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.95, 0.075, 10, 28),
+    new THREE.MeshStandardMaterial({ color: 0xffdf6b, roughness: 0.32, emissive: 0x735200, emissiveIntensity: 0.32 })
+  );
+  cushionInnerRing.rotation.x = Math.PI / 2;
+  cushionInnerRing.position.y = 0.08;
+  cushionPadGroup.add(cushionInnerRing);
+
+  const cushionGhostSphere = new THREE.Mesh(
+    new THREE.SphereGeometry(1.06, 20, 16),
+    new THREE.MeshStandardMaterial({
+      color: 0x7affdf,
+      transparent: true,
+      opacity: 0.28,
+      roughness: 0.18,
+      depthWrite: false
+    })
+  );
+  cushionGhostSphere.position.y = 1.02;
+  cushionGhostSphere.visible = false;
+  cushionPadGroup.add(cushionGhostSphere);
+
+  const cliffPadHit = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.65, 1.65, 1.6, 16),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  cliffPadHit.position.y = 0.7;
+  cushionPadGroup.add(cliffPadHit);
+  obstacleHitTargets.push({ mesh: cliffPadHit, zoneId: 'CLIFF_BASE' });
+
+  const cliffWallHit = new THREE.Mesh(
+    new THREE.BoxGeometry(3.8, 3.4, 2.8),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  cliffWallHit.position.set(4.1, 2.2, -2.1);
+  worldGroup.add(cliffWallHit);
+  obstacleHitTargets.push({ mesh: cliffWallHit, zoneId: 'CLIFF_LEDGE' });
+
+  /* =========================================================================
+   * STAGE 3 OBSTACLE: GIANT 5-SEGMENT ARTICULATED 3D SPRING LEAF (鮮やかな巨大弾力葉っぱ3枚)
+   * ========================================================================= */
+  const LEAF_BASE_POS = new THREE.Vector3(1.55, 2.70, -2.25);
+  const leafRootGroup = new THREE.Group();
+  leafRootGroup.position.copy(LEAF_BASE_POS);
+  leafRootGroup.rotation.y = Math.atan2(-2.05 - (-2.25), -1.45 - 1.55);
+  worldGroup.add(leafRootGroup);
+
+  const leafJoints = [];
+  const leafBladeMeshes = [];
+  let parentLeafNode = leafRootGroup;
+  const segLengths = [0.66, 0.66, 0.64, 0.58, 0.50];
+  const segWidths = [0.85, 1.32, 1.42, 1.12, 0.62];
+
+  for (let s = 0; s < QUANTIFIED_SPEC.primaryLeafSegments; s++) {
+    const joint = new THREE.Group();
+    if (s > 0) {
+      joint.position.set(segLengths[s - 1], 0.02, 0);
+    }
+    parentLeafNode.add(joint);
+    leafJoints.push(joint);
+
+    const len = segLengths[s];
+    const wid = segWidths[s];
+    const blade = new THREE.Mesh(
+      new THREE.CylinderGeometry(wid * 0.48, wid * 0.52, 0.13, 14),
+      mats.leafNormal
+    );
+    blade.scale.set(len / Math.max(0.3, wid * 0.82), 1, 1.22);
+    blade.position.set(len * 0.5, 0, 0);
+    blade.castShadow = true;
+    blade.receiveShadow = true;
+    joint.add(blade);
+    leafBladeMeshes.push(blade);
+
+    const vein = new THREE.Mesh(
+      new THREE.BoxGeometry(len * 1.02, 0.16, 0.15),
+      mats.leafVein
+    );
+    vein.position.set(len * 0.5, 0.02, 0);
+    vein.castShadow = true;
+    joint.add(vein);
+
+    parentLeafNode = joint;
+  }
+
+  function createCompanionLeaf(offsetZ, rotY, scaleVal) {
+    const g = new THREE.Group();
+    g.position.set(0.1, -0.05, offsetZ);
+    g.rotation.set(0.12 * (offsetZ > 0 ? 1 : -1), rotY, 0.14);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.38, 0.10, 12), mats.mossBright);
+    m.scale.set(2.2 * scaleVal, 1, 1.15 * scaleVal);
+    m.position.set(0.68 * scaleVal, 0, 0);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    g.add(m);
+    leafRootGroup.add(g);
+    return g;
+  }
+  const companionLeaf1 = createCompanionLeaf(0.88, 0.52, 0.92);
+  const companionLeaf2 = createCompanionLeaf(-0.84, -0.48, 0.85);
+
+  const leafHitBox = new THREE.Mesh(
+    new THREE.BoxGeometry(3.5, 1.8, 2.7),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  leafHitBox.position.set(1.5, 0.35, 0);
+  leafRootGroup.add(leafHitBox);
+  obstacleHitTargets.push({ mesh: leafHitBox, zoneId: 'GIANT_LEAF' });
+
+  const summitHitBox = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.7, 2.7, 2.0, 16),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  summitHitBox.position.set(-3.65, 6.0, -3.15);
+  worldGroup.add(summitHitBox);
+  obstacleHitTargets.push({ mesh: summitHitBox, zoneId: 'SUMMIT_OR_LEAF' });
+
+  /* =========================================================================
+   * 3 STONE PRESSURE SWITCHES
+   * ========================================================================= */
+  const switchConfigs = [
+    { pos: new THREE.Vector3(1.15, 0.44, 2.15), color: 0xff4f6d, zoneId: 'ARCH_GAP' },
+    { pos: new THREE.Vector3(3.85, 2.64, -2.55), color: 0x18c4a0, zoneId: 'CLIFF_LEDGE' },
+    { pos: new THREE.Vector3(-3.60, 5.44, -3.10), color: 0xffb319, zoneId: 'SUMMIT_OR_LEAF' }
+  ];
+  const switchVisuals = switchConfigs.map((cfg) => {
+    const grp = new THREE.Group();
+    grp.position.copy(cfg.pos);
+    const rim = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.68, 0.76, 0.15, 20),
+      mats.steppingStone
+    );
+    rim.receiveShadow = true;
+    rim.castShadow = true;
+    grp.add(rim);
+
+    const btnMat = new THREE.MeshStandardMaterial({
+      color: cfg.color,
+      roughness: 0.28,
+      metalness: 0.08,
+      emissive: cfg.color,
+      emissiveIntensity: 0.28
+    });
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.50, 0.54, 0.20, 20), btnMat);
+    cap.position.y = 0.12;
+    cap.castShadow = true;
+    grp.add(cap);
+
+    const hit = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.98, 0.98, 0.8, 12),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hit.position.y = 0.3;
+    grp.add(hit);
+    obstacleHitTargets.push({ mesh: hit, zoneId: cfg.zoneId });
+
+    worldGroup.add(grp);
+    return { group: grp, cap: cap, mat: btnMat, targetY: 0.12 };
+  });
+
+  const crownArch = new THREE.Mesh(
+    new THREE.TorusGeometry(1.30, 0.18, 12, 28, Math.PI),
+    new THREE.MeshStandardMaterial({ color: 0xffcf5c, roughness: 0.38, metalness: 0.18 })
+  );
+  crownArch.position.set(-3.85, 5.40, -4.25);
+  crownArch.rotation.y = 0.45;
+  crownArch.castShadow = true;
+  worldGroup.add(crownArch);
+
+  /* =========================================================================
+   * ACCUMULATION 1: 12 STEPPING-STONE PLATFORMS (4+4+4=12基)
+   * ========================================================================= */
+  const platformSpecs = [
+    { stage: 1, x: -2.55, y: 0.40, z: 4.95, r: 0.72 },
+    { stage: 1, x: -1.25, y: 0.40, z: 5.15, r: 0.74 },
+    { stage: 1, x: 0.05,  y: 0.40, z: 4.75, r: 0.74 },
+    { stage: 1, x: 1.15,  y: 0.40, z: 3.85, r: 0.72 },
+    { stage: 2, x: 5.95,  y: 0.92, z: 0.35,  r: 0.72 },
+    { stage: 2, x: 6.35,  y: 1.46, z: -0.75, r: 0.72 },
+    { stage: 2, x: 6.10,  y: 2.02, z: -1.85, r: 0.72 },
+    { stage: 2, x: 5.35,  y: 2.52, z: -2.65, r: 0.74 },
+    { stage: 3, x: 0.55,  y: 3.22, z: -4.95, r: 0.70 },
+    { stage: 3, x: -0.65, y: 3.92, z: -5.25, r: 0.70 },
+    { stage: 3, x: -1.85, y: 4.62, z: -4.85, r: 0.70 },
+    { stage: 3, x: -2.65, y: 5.22, z: -4.15, r: 0.72 }
+  ];
+
+  const platformObjs = platformSpecs.map((sp, idx) => {
+    const grp = new THREE.Group();
+    const hiddenY = sp.y - 2.2;
+    grp.position.set(sp.x, hiddenY, sp.z);
+    grp.scale.set(0.01, 0.01, 0.01);
+
+    const stone = new THREE.Mesh(
+      new THREE.CylinderGeometry(sp.r, sp.r * 0.86, 0.42, 10),
+      mats.steppingStone
+    );
+    stone.castShadow = true;
+    stone.receiveShadow = true;
+    stone.userData.zoneTag = 'STEPPING_STONE';
+    stone.userData.topY = sp.y;
+    grp.add(stone);
+    walkableMeshes.push(stone);
+
+    const trimRing = new THREE.Mesh(
+      new THREE.TorusGeometry(sp.r * 0.76, 0.045, 8, 18),
+      mats.steppingTrim
+    );
+    trimRing.rotation.x = Math.PI / 2;
+    trimRing.position.y = 0.21;
+    grp.add(trimRing);
+
+    worldGroup.add(grp);
+    return {
+      group: grp,
+      stage: sp.stage,
+      targetY: sp.y,
+      hiddenY: hiddenY,
+      active: false,
+      delay: (idx % 4) * 0.11,
+      progress: 0
+    };
+  });
+
+  /* =========================================================================
+   * ACCUMULATION 2: 24 3D PUFFY WIND-FLOWERS (6+8+10=24輪)
+   * ========================================================================= */
+  const flowerCoords = [
+    [-3.1, 0.45, 2.2, 1], [-0.4, 0.45, 1.8, 1], [1.9, 0.45, 3.2, 1],
+    [2.5, 0.45, 1.1, 1], [-2.0, 0.45, 4.3, 1], [0.6, 0.45, 1.1, 1],
+    [3.2, 0.45, -0.9, 2], [5.4, 0.45, 1.1, 2], [5.1, 2.65, -3.8, 2],
+    [4.4, 2.65, -1.8, 2], [3.1, 2.65, -4.4, 2], [2.4, 2.65, -2.3, 2],
+    [1.9, 2.65, -4.6, 2], [3.5, 2.65, -3.3, 2],
+    [-2.2, 5.45, -2.1, 3], [-4.1, 5.45, -2.1, 3], [-4.4, 5.45, -3.5, 3],
+    [-2.3, 5.45, -3.9, 3], [-3.2, 5.45, -1.7, 3], [-3.7, 5.45, -4.3, 3],
+    [-2.7, 5.45, -4.4, 3], [-1.7, 1.60, -1.5, 3], [0.9, 2.65, -2.4, 3],
+    [4.8, 2.65, -2.3, 3]
+  ];
+  const flowerPalette = [0xff5c7c, 0xffca28, 0x2de0b8, 0xff8c38, 0xa87aff];
+  const windFlowers = flowerCoords.map((fc, idx) => {
+    const grp = new THREE.Group();
+    grp.position.set(fc[0], fc[1], fc[2]);
+    grp.scale.set(0.001, 0.001, 0.001);
+    grp.visible = false;
+
+    const stem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.035, 0.045, 0.46, 6),
+      mats.mossBright
+    );
+    stem.position.y = 0.23;
+    grp.add(stem);
+
+    const headColor = flowerPalette[idx % flowerPalette.length];
+    const puffHead = new THREE.Mesh(
+      new THREE.SphereGeometry(0.20, 14, 12),
+      new THREE.MeshStandardMaterial({
+        color: headColor,
+        roughness: 0.32,
+        emissive: headColor,
+        emissiveIntensity: 0.22
+      })
+    );
+    puffHead.position.y = 0.48;
+    puffHead.castShadow = true;
+    grp.add(puffHead);
+
+    worldGroup.add(grp);
+    return {
+      group: grp,
+      stage: fc[3],
+      bloomed: false,
+      bloomScale: 0,
+      phase: idx * 0.8
+    };
+  });
+
+  /* =========================================================================
+   * ACCUMULATION 3: 12 FLOATING AIR MEMORY PEARLS
+   * ========================================================================= */
+  const pearlTotemGroup = new THREE.Group();
+  pearlTotemGroup.position.set(-0.6, 3.3, -0.8);
+  worldGroup.add(pearlTotemGroup);
+  const airMemoryPearls = [];
+  for (let i = 0; i < QUANTIFIED_SPEC.airMemoryPearlsTotal; i++) {
+    const ang = (i / QUANTIFIED_SPEC.airMemoryPearlsTotal) * Math.PI * 2;
+    const pMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 12), mats.pearlCrystal);
+    pMesh.position.set(Math.cos(ang) * 2.2, Math.sin(i * 0.7) * 0.35, Math.sin(ang) * 2.2);
+    pMesh.scale.set(0.001, 0.001, 0.001);
+    pMesh.visible = false;
+    pearlTotemGroup.add(pMesh);
+    airMemoryPearls.push({ mesh: pMesh, active: false, scale: 0, angle: ang });
+  }
+
+  /* =========================================================================
+   * AMBIENT 3D CLOUDS
+   * ========================================================================= */
+  const clouds = [];
+  for (let c = 0; c < QUANTIFIED_SPEC.driftingClouds; c++) {
+    const cg = new THREE.Group();
+    const blobs = 3 + (c % 2);
+    for (let b = 0; b < blobs; b++) {
+      const sp = new THREE.Mesh(new THREE.SphereGeometry(0.85 + (b === 1 ? 0.35 : 0), 14, 12), mats.cloud);
+      sp.position.set((b - 1) * 0.85, (b === 1 ? 0.22 : 0), (b % 2) * 0.22);
+      cg.add(sp);
+    }
+    const radiusOrbit = 19 + (c % 3) * 4.5;
+    const angle = (c / QUANTIFIED_SPEC.driftingClouds) * Math.PI * 2;
+    const height = 9.2 + (c % 4) * 1.4;
+    cg.position.set(Math.cos(angle) * radiusOrbit, height, Math.sin(angle) * radiusOrbit);
+    scene.add(cg);
+    clouds.push({ group: cg, radius: radiusOrbit, angle: angle, height: height, speed: 0.025 + (c % 3) * 0.008 });
+  }
+
+  /* =========================================================================
+   * 3 COMICAL BALLOON / RUBBER-BALL BUDDIES (鮮やかなコーラル・ミント・サニー)
+   * ========================================================================= */
+  const buddyConfigs = [
+    { id: 0, color: 0xf44b6c, knotColor: 0xc92647, startPos: new THREE.Vector3(-4.0, 0.40, 3.0) },
+    { id: 1, color: 0x16bf9c, knotColor: 0x0c8f73, startPos: new THREE.Vector3(-5.3, 0.40, 4.0) },
+    { id: 2, color: 0xffb01f, knotColor: 0xd98200, startPos: new THREE.Vector3(-3.9, 0.40, 4.7) }
+  ];
+
+  const buddyEntities = [];
+  const buddyHitMeshes = [];
+
+  function createBuddyEntity(cfg) {
+    const root = new THREE.Group();
+    root.position.copy(cfg.startPos);
+    worldGroup.add(root);
+
+    const visualPivot = new THREE.Group();
+    root.add(visualPivot);
+
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: cfg.color,
+      roughness: 0.22,
+      metalness: 0.05
+    });
+
+    const bodySphere = new THREE.Mesh(new THREE.SphereGeometry(1.0, 28, 24), bodyMat);
+    bodySphere.castShadow = true;
+    bodySphere.receiveShadow = true;
+    visualPivot.add(bodySphere);
+
+    const knotMat = new THREE.MeshStandardMaterial({ color: cfg.knotColor, roughness: 0.30 });
+    const knotCone = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.20, 14), knotMat);
+    knotCone.position.set(0, 1.02, 0);
+    knotCone.rotation.x = Math.PI;
+    visualPivot.add(knotCone);
+    const knotLip = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.042, 8, 16), knotMat);
+    knotLip.rotation.x = Math.PI / 2;
+    knotLip.position.set(0, 1.11, 0);
+    visualPivot.add(knotLip);
+
+    const faceGroup = new THREE.Group();
+    visualPivot.add(faceGroup);
+
+    [-1, 1].forEach((side) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 12), mats.eyeDark);
+      eye.position.set(side * 0.30, 0.16, 0.89);
+      eye.scale.set(0.95, 1.15, 0.65);
+      faceGroup.add(eye);
+
+      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), mats.eyeHighlight);
+      glint.position.set(side * 0.30 + 0.04, 0.21, 0.96);
+      faceGroup.add(glint);
+
+      const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), mats.cheek);
+      cheek.position.set(side * 0.48, -0.02, 0.80);
+      cheek.scale.set(1.15, 0.78, 0.55);
+      faceGroup.add(cheek);
+    });
+
+    const smileArc = new THREE.Mesh(
+      new THREE.TorusGeometry(0.15, 0.038, 8, 16, Math.PI),
+      mats.eyeDark
+    );
+    smileArc.position.set(0, 0.02, 0.92);
+    smileArc.rotation.z = Math.PI;
+    faceGroup.add(smileArc);
+
+    const leftArm = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 10), bodyMat);
+    leftArm.position.set(-0.95, 0.0, 0.12);
+    leftArm.scale.set(1.1, 0.72, 0.72);
+    leftArm.castShadow = true;
+    visualPivot.add(leftArm);
+
+    const rightArm = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 10), bodyMat);
+    rightArm.position.set(0.95, 0.0, 0.12);
+    rightArm.scale.set(1.1, 0.72, 0.72);
+    rightArm.castShadow = true;
+    visualPivot.add(rightArm);
+
+    const leftFoot = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), knotMat);
+    leftFoot.position.set(-0.36, -0.92, 0.14);
+    leftFoot.scale.set(0.9, 0.55, 1.25);
+    leftFoot.castShadow = true;
+    visualPivot.add(leftFoot);
+
+    const rightFoot = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), knotMat);
+    rightFoot.position.set(0.36, -0.92, 0.14);
+    rightFoot.scale.set(0.9, 0.55, 1.25);
+    rightFoot.castShadow = true;
+    visualPivot.add(rightFoot);
+
+    const cushionHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.68, 0.06, 10, 24),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x62f5d2, emissiveIntensity: 0.75, transparent: true, opacity: 0.9 })
+    );
+    cushionHalo.rotation.x = Math.PI / 2;
+    cushionHalo.position.set(0, 0.96, 0);
+    cushionHalo.visible = false;
+    visualPivot.add(cushionHalo);
+
+    const dizzyGroup = new THREE.Group();
+    dizzyGroup.visible = false;
+    for (let st = 0; st < 3; st++) {
+      const a = (st / 3) * Math.PI * 2;
+      const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.15, 0), mats.starYellow);
+      star.position.set(Math.cos(a) * 0.55, 0, Math.sin(a) * 0.55);
+      dizzyGroup.add(star);
+    }
+    root.add(dizzyGroup);
+
+    const hitSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(1.38, 12, 10),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitSphere.userData.buddyId = cfg.id;
+    root.add(hitSphere);
+    buddyHitMeshes.push(hitSphere);
+
+    return {
+      id: cfg.id,
+      color: cfg.color,
+      root: root,
+      visualPivot: visualPivot,
+      bodyMat: bodyMat,
+      smileArc: smileArc,
+      leftArm: leftArm,
+      rightArm: rightArm,
+      leftFoot: leftFoot,
+      rightFoot: rightFoot,
+      cushionHalo: cushionHalo,
+      dizzyGroup: dizzyGroup,
+      hitSphere: hitSphere,
+      air: QUANTIFIED_SPEC.initialAirPerBuddy,
+      displayRadius: airToRadius(QUANTIFIED_SPEC.initialAirPerBuddy),
+      groundY: cfg.startPos.y,
+      hopOffset: 0,
+      squashAmt: 0,
+      squashVel: 0,
+      dizzyTimer: 0,
+      facingYaw: 0.9,
+      targetYaw: 0.9,
+      pathQueue: [],
+      pendingAction: null,
+      arcFlight: null,
+      atCliffBase: false,
+      onUpperTerrace: false,
+      onMossShelf: false,
+      onSummit: false
+    };
+  }
+
+  buddyConfigs.forEach((cfg) => {
+    buddyEntities.push(createBuddyEntity(cfg));
+  });
+
+  const selectionRing = new THREE.Mesh(
+    new THREE.TorusGeometry(1.0, 0.06, 10, 32),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 })
+  );
+  selectionRing.rotation.x = Math.PI / 2;
+  worldGroup.add(selectionRing);
+
+  const selectionCrystal = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.19, 0),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.15, emissive: 0xffd24d, emissiveIntensity: 0.65 })
+  );
+  worldGroup.add(selectionCrystal);
+
+  const tapRipple = new THREE.Mesh(
+    new THREE.TorusGeometry(0.55, 0.05, 8, 24),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0 })
+  );
+  tapRipple.rotation.x = Math.PI / 2;
+  tapRipple.visible = false;
+  worldGroup.add(tapRipple);
+  let tapRippleTimer = 0;
+
+  /* =========================================================================
+   * 3D AIR-TRANSFER BUBBLE STREAM & IDLE GESTURE HINT
+   * ========================================================================= */
+  const bubbleStreamPool = [];
+  const bubbleGeo = new THREE.SphereGeometry(0.15, 12, 10);
+  for (let i = 0; i < QUANTIFIED_SPEC.airStreamBubbles; i++) {
+    const bMesh = new THREE.Mesh(bubbleGeo, mats.airBubble);
+    bMesh.visible = false;
+    worldGroup.add(bMesh);
+    bubbleStreamPool.push({ mesh: bMesh, t: i / QUANTIFIED_SPEC.airStreamBubbles });
+  }
+
+  const tutorialOrb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.22, 16, 14),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      emissive: 0x4fd4ff,
+      emissiveIntensity: 0.8
+    })
+  );
+  worldGroup.add(tutorialOrb);
+
+  const burstParticles = [];
+  for (let i = 0; i < 36; i++) {
+    const pMat = new THREE.MeshStandardMaterial({
+      color: flowerPalette[i % flowerPalette.length],
+      roughness: 0.2,
+      emissive: flowerPalette[i % flowerPalette.length],
+      emissiveIntensity: 0.38
+    });
+    const pm = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), pMat);
+    pm.visible = false;
+    worldGroup.add(pm);
+    burstParticles.push({ mesh: pm, vel: new THREE.Vector3(), life: 0 });
+  }
+
+  function spawnCelebrationBurst(origin, count) {
+    let spawned = 0;
+    for (let i = 0; i < burstParticles.length && spawned < count; i++) {
+      const bp = burstParticles[i];
+      if (bp.life <= 0) {
+        bp.life = 1.15;
+        bp.mesh.visible = true;
+        bp.mesh.position.copy(origin);
+        const ang = (spawned / count) * Math.PI * 2 + (spawned * 0.37);
+        const spd = 2.2 + (spawned % 4) * 0.65;
+        bp.vel.set(Math.cos(ang) * spd, 3.6 + (spawned % 3) * 1.1, Math.sin(ang) * spd);
+        spawned++;
+      }
+    }
+  }
+
+  /* =========================================================================
+   * LIVE GAME STATE & DYNAMIC 3D PERSPECTIVE CAMERA CONTROLLER
+   * ========================================================================= */
+  let logicalModel = createFreshLogicalModel();
+  let selectedBuddyId = 0;
+  let hasTransferredAirEver = false;
+  let leafSpringAnim = { currentBend: 0, targetBend: 0, velBend: 0 };
+
+  const cameraCtrl = {
+    theta: 0.34,
+    phi: 0.82,
+    distance: 19.4,
+    targetTheta: 0.34,
+    targetPhi: 0.82,
+    targetDistance: 19.4,
+    lookAtPos: new THREE.Vector3(-0.3, 2.2, 0.4),
+    desiredLookAt: new THREE.Vector3(-0.3, 2.2, 0.4)
+  };
+
+  function focusCameraOnZone(pos, thetaHint, distHint) {
+    cameraCtrl.desiredLookAt.set(pos.x * 0.55, Math.max(1.4, pos.y * 0.65 + 1.1), pos.z * 0.55);
+    if (typeof thetaHint === 'number') {
+      cameraCtrl.targetTheta = thetaHint;
+    }
+    if (typeof distHint === 'number') {
+      cameraCtrl.targetDistance = distHint;
+    }
+  }
+
+  function resetCameraOverview() {
+    if (logicalModel.stage3Cleared) {
+      cameraCtrl.desiredLookAt.set(-1.0, 3.1, -1.5);
+      cameraCtrl.targetTheta = 0.25;
+      cameraCtrl.targetPhi = 0.78;
+      cameraCtrl.targetDistance = 19.8;
+    } else if (logicalModel.stage2Cleared) {
+      cameraCtrl.desiredLookAt.set(0.2, 2.8, -1.8);
+      cameraCtrl.targetTheta = 0.18;
+      cameraCtrl.targetPhi = 0.80;
+      cameraCtrl.targetDistance = 18.8;
+    } else if (logicalModel.stage1Cleared) {
+      cameraCtrl.desiredLookAt.set(1.6, 1.9, 0.1);
+      cameraCtrl.targetTheta = 0.34;
+      cameraCtrl.targetPhi = 0.82;
+      cameraCtrl.targetDistance = 18.5;
+    } else {
+      cameraCtrl.desiredLookAt.set(-0.2, 2.2, 0.4);
+      cameraCtrl.targetTheta = 0.34;
+      cameraCtrl.targetPhi = 0.82;
+      cameraCtrl.targetDistance = 19.4;
+    }
+  }
+
+  /* =========================================================================
+   * SYNC LOGICAL MODEL ACCUMULATIONS & UI PIPS TO 3D WORLD
+   * ========================================================================= */
+  function syncModelToWorldVisuals() {
+    for (let i = 0; i < QUANTIFIED_SPEC.buddyCount; i++) {
+      logicalModel.buddies[i].air = buddyEntities[i].air;
+      logicalModel.buddies[i].radius = airToRadius(buddyEntities[i].air);
+      logicalModel.buddies[i].atCliffBase = buddyEntities[i].atCliffBase;
+    }
+
+    document.getElementById('pip-stage-1').className = 'pip-dot' + (logicalModel.stage1Cleared ? ' done-1' : '');
+    document.getElementById('pip-stage-2').className = 'pip-dot' + (logicalModel.stage2Cleared ? ' done-2' : '');
+    document.getElementById('pip-stage-3').className = 'pip-dot' + (logicalModel.stage3Cleared ? ' done-3' : '');
+
+    switchVisuals[0].targetY = logicalModel.switches[0].pressed ? 0.02 : 0.12;
+    switchVisuals[1].targetY = logicalModel.switches[1].pressed ? 0.02 : 0.12;
+    switchVisuals[2].targetY = logicalModel.switches[2].pressed ? 0.02 : 0.12;
+
+    platformObjs.forEach((po) => {
+      if ((po.stage === 1 && logicalModel.stage1Cleared) ||
+          (po.stage === 2 && logicalModel.stage2Cleared) ||
+          (po.stage === 3 && logicalModel.stage3Cleared)) {
+        po.active = true;
+      }
+    });
+
+    windFlowers.forEach((wf) => {
+      if ((wf.stage === 1 && logicalModel.stage1Cleared) ||
+          (wf.stage === 2 && logicalModel.stage2Cleared) ||
+          (wf.stage === 3 && logicalModel.stage3Cleared)) {
+        wf.bloomed = true;
+        wf.group.visible = true;
+      }
+    });
+
+    const litPearls = Math.min(
+      QUANTIFIED_SPEC.airMemoryPearlsTotal,
+      Math.floor(logicalModel.airTransferCount / 2) +
+        (logicalModel.stage1Cleared ? 3 : 0) +
+        (logicalModel.stage2Cleared ? 3 : 0) +
+        (logicalModel.stage3Cleared ? 4 : 0)
+    );
+    for (let i = 0; i < airMemoryPearls.length; i++) {
+      if (i < litPearls) {
+        airMemoryPearls[i].active = true;
+        airMemoryPearls[i].mesh.visible = true;
+      }
+    }
+
+    const someoneBigOnPad = buddyEntities.some((b) => b.atCliffBase && b.air >= QUANTIFIED_SPEC.cliffSupportMinAirThreshold);
+    cushionGhostSphere.visible = logicalModel.stage1Cleared && !logicalModel.stage2Cleared && !someoneBigOnPad;
+
+    const leafMatToUse = logicalModel.giantLeaf.status === 'OVERLOADED_DROOP'
+      ? mats.leafOverload
+      : (logicalModel.giantLeaf.status === 'SNAP_LAUNCHED' ? mats.leafCharged : mats.leafNormal);
+    leafBladeMeshes.forEach((bm) => { bm.material = leafMatToUse; });
+  }
+
+  /* =========================================================================
+   * NAVIGATION & OBSTACLE INTERACTION DISPATCHER
+   * ========================================================================= */
+  function startArcFlight(buddy, targetPos, peakHeight, duration, onLandCallback) {
+    const p0 = buddy.root.position.clone();
+    const p2 = targetPos.clone();
+    const mid = p0.clone().lerp(p2, 0.5);
+    mid.y = Math.max(p0.y, p2.y) + peakHeight;
+    buddy.pathQueue = [];
+    buddy.pendingAction = null;
+    buddy.arcFlight = {
+      t: 0,
+      duration: Math.max(0.25, duration),
+      p0: p0,
+      p1: mid,
+      p2: p2,
+      onLand: onLandCallback || null
+    };
+  }
+
+  function triggerSquash(buddy, amount) {
+    buddy.squashAmt = amount;
+    buddy.squashVel = 0;
+  }
+
+  function buildWaypointsToUpperTerrace(buddy) {
+    const pts = [];
+    if (buddy.onMossShelf) {
+      pts.push(new THREE.Vector3(0.4, 0.95, -0.25));
+      pts.push(new THREE.Vector3(3.6, 0.40, 0.6));
+      buddy.onMossShelf = false;
+    } else if (buddy.root.position.x < -1.8 && buddy.groundY < 1.0) {
+      pts.push(new THREE.Vector3(-2.55, 0.40, 4.95));
+      pts.push(new THREE.Vector3(-1.25, 0.40, 5.15));
+      pts.push(new THREE.Vector3(0.05, 0.40, 4.75));
+      pts.push(new THREE.Vector3(1.15, 0.40, 3.85));
+      pts.push(new THREE.Vector3(3.8, 0.40, 1.2));
+    }
+    pts.push(new THREE.Vector3(5.95, 0.92, 0.35));
+    pts.push(new THREE.Vector3(6.35, 1.46, -0.75));
+    pts.push(new THREE.Vector3(6.10, 2.02, -1.85));
+    pts.push(new THREE.Vector3(5.35, 2.52, -2.65));
+    pts.push(new THREE.Vector3(3.5, 2.60, -3.0));
+    return pts;
+  }
+
+  function buildWaypointsToCourtyard(buddy) {
+    const pts = [];
+    if (buddy.onSummit) {
+      pts.push(new THREE.Vector3(-2.65, 5.22, -4.15));
+      pts.push(new THREE.Vector3(-1.85, 4.62, -4.85));
+      pts.push(new THREE.Vector3(-0.65, 3.92, -5.25));
+      pts.push(new THREE.Vector3(0.55, 3.22, -4.95));
+      pts.push(new THREE.Vector3(3.5, 2.60, -3.0));
+      buddy.onSummit = false;
+    }
+    if (buddy.onUpperTerrace || buddy.groundY > 2.0) {
+      pts.push(new THREE.Vector3(5.35, 2.52, -2.65));
+      pts.push(new THREE.Vector3(6.10, 2.02, -1.85));
+      pts.push(new THREE.Vector3(6.35, 1.46, -0.75));
+      pts.push(new THREE.Vector3(5.95, 0.92, 0.35));
+      buddy.onUpperTerrace = false;
+    }
+    if (buddy.onMossShelf) {
+      pts.push(new THREE.Vector3(0.4, 0.95, -0.25));
+      buddy.onMossShelf = false;
+    } else if (buddy.root.position.x < -1.8 && logicalModel.stage1Cleared) {
+      pts.push(new THREE.Vector3(-2.55, 0.40, 4.95));
+      pts.push(new THREE.Vector3(-1.25, 0.40, 5.15));
+      pts.push(new THREE.Vector3(0.05, 0.40, 4.75));
+      pts.push(new THREE.Vector3(1.15, 0.40, 3.85));
+    }
+    return pts;
+  }
+
+  function commandBuddyToZone(buddyId, zoneId, freeHitPoint) {
+    let actor = buddyEntities[buddyId];
+    if (!actor || actor.arcFlight) return;
+
+    if (logicalModel.giantLeaf.status === 'OVERLOADED_DROOP' && actor.air <= QUANTIFIED_SPEC.leafMaxLaunchAirThreshold) {
+      logicalModel.giantLeaf.status = 'IDLE';
+      logicalModel.giantLeaf.launchLocked = false;
+      leafSpringAnim.targetBend = 0;
+      syncModelToWorldVisuals();
+    }
+
+    if (zoneId === 'ARCH_GAP') {
+      actor.atCliffBase = false;
+      actor.dizzyTimer = 0;
+      actor.dizzyGroup.visible = false;
+      const archEntrance = new THREE.Vector3(-2.55, 0.40, 3.25);
+      actor.pathQueue = [archEntrance];
+      actor.pendingAction = () => {
+        syncModelToWorldVisuals();
+        const res = evaluateInteractionTransition(logicalModel, { zone: 'ARCH_GAP', actorId: actor.id });
+        if (res.outcomeId === OUTCOME_STATES.GAP_CLEARED) {
+          actor.pathQueue = [
+            new THREE.Vector3(-1.45, 0.40, 2.85),
+            new THREE.Vector3(1.15, 0.40, 2.15)
+          ];
+          actor.pendingAction = () => {
+            audio.playStageUnlockChime(1);
+            triggerSquash(actor, -0.32);
+            spawnCelebrationBurst(switchConfigs[0].pos, 14);
+            syncModelToWorldVisuals();
+            focusCameraOnZone(new THREE.Vector3(2.2, 1.2, 0.8), 0.34, 18.5);
+          };
+        } else {
+          audio.playBlockedBoing();
+          triggerSquash(actor, 0.48);
+          actor.dizzyTimer = 3.2;
+          actor.dizzyGroup.visible = true;
+          startArcFlight(
+            actor,
+            new THREE.Vector3(-3.45, 0.40, 3.65),
+            0.65,
+            0.38,
+            () => { triggerSquash(actor, -0.28); }
+          );
+          syncModelToWorldVisuals();
+        }
+      };
+      return;
+    }
+
+    if (zoneId === 'CLIFF_BASE') {
+      if (!logicalModel.stage1Cleared) {
+        commandBuddyToZone(actor.id, 'ARCH_GAP');
+        return;
+      }
+      buddyEntities.forEach((other) => {
+        if (other.id !== actor.id && other.atCliffBase) {
+          other.atCliffBase = false;
+          other.pathQueue = [new THREE.Vector3(3.1, 0.40, 0.85)];
+        }
+      });
+      actor.dizzyTimer = 0;
+      actor.dizzyGroup.visible = false;
+      const pts = buildWaypointsToCourtyard(actor);
+      pts.push(CLIFF_PAD_POS.clone().setY(0.40));
+      actor.pathQueue = pts;
+      actor.pendingAction = () => {
+        actor.atCliffBase = true;
+        actor.onUpperTerrace = false;
+        triggerSquash(actor, -0.22);
+        audio.playSelect(actor.air);
+        syncModelToWorldVisuals();
+      };
+      return;
+    }
+
+    if (zoneId === 'CLIFF_LEDGE') {
+      if (!logicalModel.stage1Cleared) {
+        commandBuddyToZone(actor.id, 'ARCH_GAP');
+        return;
+      }
+      if (actor.atCliffBase && actor.air >= QUANTIFIED_SPEC.cliffSupportMinAirThreshold) {
+        const jumperCandidate = buddyEntities.find((b) => b.id !== actor.id && !b.onSummit);
+        if (jumperCandidate) {
+          actor = jumperCandidate;
+          selectedBuddyId = actor.id;
+        }
+      }
+      if (logicalModel.stage2Cleared) {
+        actor.atCliffBase = false;
+        const pts = buildWaypointsToUpperTerrace(actor);
+        actor.pathQueue = pts;
+        actor.pendingAction = () => {
+          actor.onUpperTerrace = true;
+          actor.groundY = 2.60;
+        };
+        return;
+      }
+
+      actor.atCliffBase = false;
+      actor.dizzyTimer = 0;
+      actor.dizzyGroup.visible = false;
+      const approachPts = buildWaypointsToCourtyard(actor);
+      approachPts.push(new THREE.Vector3(3.55, 0.40, 0.35));
+      actor.pathQueue = approachPts;
+      actor.pendingAction = () => {
+        buddyEntities.forEach((b) => {
+          if (b.id !== actor.id && b.groundY < 1.0) {
+            const dPad = Math.hypot(b.root.position.x - CLIFF_PAD_POS.x, b.root.position.z - CLIFF_PAD_POS.z);
+            if (dPad < 2.2) {
+              b.atCliffBase = true;
+            }
+          }
+        });
+        syncModelToWorldVisuals();
+        const res = evaluateInteractionTransition(logicalModel, { zone: 'CLIFF_LEDGE', actorId: actor.id });
+        const cushionBuddy = buddyEntities.find((b) => b.id !== actor.id && b.atCliffBase);
+
+        if (res.outcomeId === OUTCOME_STATES.CLIFF_CUSHION_CLIMBED && cushionBuddy) {
+          const bellyTop = cushionBuddy.root.position.clone();
+          bellyTop.y = 0.40 + cushionBuddy.displayRadius * 1.65;
+          startArcFlight(actor, bellyTop, 0.95, 0.42, () => {
+            audio.playCushionBounce();
+            triggerSquash(cushionBuddy, -0.48);
+            triggerSquash(actor, -0.30);
+            startArcFlight(actor, new THREE.Vector3(3.85, 2.60, -2.55), 1.65, 0.62, () => {
+              actor.groundY = 2.60;
+              actor.onUpperTerrace = true;
+              audio.playStageUnlockChime(2);
+              triggerSquash(actor, -0.32);
+              spawnCelebrationBurst(switchConfigs[1].pos, 16);
+              syncModelToWorldVisuals();
+              focusCameraOnZone(new THREE.Vector3(0.4, 2.8, -2.2), 0.18, 18.8);
+            });
+          });
+        } else {
+          const midWall = new THREE.Vector3(4.0, 1.45, -1.35);
+          startArcFlight(actor, midWall, 0.55, 0.34, () => {
+            audio.playBlockedBoing();
+            triggerSquash(actor, 0.42);
+            actor.dizzyTimer = 3.2;
+            actor.dizzyGroup.visible = true;
+            startArcFlight(actor, new THREE.Vector3(3.25, 0.40, 0.65), 0.25, 0.34, () => {
+              actor.groundY = 0.40;
+              triggerSquash(actor, -0.35);
+            });
+          });
+          syncModelToWorldVisuals();
+        }
+      };
+      return;
+    }
+
+    if (zoneId === 'GIANT_LEAF' || zoneId === 'SUMMIT_OR_LEAF') {
+      if (!logicalModel.stage2Cleared) {
+        if (!logicalModel.stage1Cleared) {
+          commandBuddyToZone(actor.id, 'ARCH_GAP');
+        } else {
+          commandBuddyToZone(actor.id, 'CLIFF_LEDGE');
+        }
+        return;
+      }
+
+      if (zoneId === 'SUMMIT_OR_LEAF' && logicalModel.stage3Cleared && !actor.onSummit && actor.air < QUANTIFIED_SPEC.leafMinLaunchAirThreshold) {
+        actor.atCliffBase = false;
+        const pts = actor.onUpperTerrace ? [] : buildWaypointsToUpperTerrace(actor);
+        pts.push(new THREE.Vector3(0.55, 3.22, -4.95));
+        pts.push(new THREE.Vector3(-0.65, 3.92, -5.25));
+        pts.push(new THREE.Vector3(-1.85, 4.62, -4.85));
+        pts.push(new THREE.Vector3(-2.65, 5.22, -4.15));
+        pts.push(new THREE.Vector3(-2.8 + actor.id * 0.6, 5.40, -2.8));
+        actor.pathQueue = pts;
+        actor.pendingAction = () => {
+          actor.onSummit = true;
+          actor.onUpperTerrace = false;
+          actor.groundY = 5.40;
+          audio.playHop(actor.air);
+          spawnCelebrationBurst(actor.root.position, 8);
+        };
+        return;
+      }
+
+      actor.atCliffBase = false;
+      actor.onSummit = false;
+      actor.dizzyTimer = 0;
+      actor.dizzyGroup.visible = false;
+      const pts = actor.onUpperTerrace ? [] : buildWaypointsToUpperTerrace(actor);
+      pts.push(new THREE.Vector3(1.55, 2.68, -2.25));
+      pts.push(new THREE.Vector3(-0.75, 2.76, -2.08));
+      actor.pathQueue = pts;
+      actor.pendingAction = () => {
+        actor.onUpperTerrace = true;
+        syncModelToWorldVisuals();
+        const res = evaluateInteractionTransition(logicalModel, { zone: 'GIANT_LEAF', actorId: actor.id });
+        leafSpringAnim.targetBend = logicalModel.giantLeaf.bendAngle;
+
+        if (res.outcomeId === OUTCOME_STATES.LEAF_UNDERSHOOT) {
+          syncModelToWorldVisuals();
+          audio.playBlockedBoing();
+          leafSpringAnim.velBend = -1.6;
+          leafSpringAnim.targetBend = 0;
+          startArcFlight(actor, new THREE.Vector3(1.55, 2.60, -3.15), 0.72, 0.48, () => {
+            actor.groundY = 2.60;
+            actor.onUpperTerrace = true;
+            triggerSquash(actor, -0.24);
+          });
+        } else if (res.outcomeId === OUTCOME_STATES.SUMMIT_LAUNCH_SUCCESS) {
+          syncModelToWorldVisuals();
+          triggerSquash(actor, -0.35);
+          leafSpringAnim.currentBend = logicalModel.giantLeaf.bendAngle;
+          leafSpringAnim.velBend = -7.5;
+          leafSpringAnim.targetBend = 0;
+          audio.playLeafSuperLaunch();
+
+          const summitSpot = new THREE.Vector3(-3.60 + (actor.id - 1) * 0.55, 5.40, -3.10);
+          startArcFlight(actor, summitSpot, 3.15, 0.92, () => {
+            actor.groundY = 5.40;
+            actor.onUpperTerrace = false;
+            actor.onSummit = true;
+            triggerSquash(actor, -0.38);
+            audio.playStageUnlockChime(3);
+            spawnCelebrationBurst(switchConfigs[2].pos, 24);
+            syncModelToWorldVisuals();
+            focusCameraOnZone(new THREE.Vector3(-1.4, 3.8, -2.2), 0.25, 19.8);
+          });
+        } else if (res.outcomeId === OUTCOME_STATES.LEAF_OVERLOAD_SLIP) {
+          syncModelToWorldVisuals();
+          audio.playOverloadDroop();
+          leafSpringAnim.targetBend = 1.15;
+          actor.dizzyTimer = 3.8;
+          actor.dizzyGroup.visible = true;
+          startArcFlight(actor, new THREE.Vector3(-0.95, 1.55, -0.55), 0.28, 0.58, () => {
+            actor.groundY = 1.55;
+            actor.onUpperTerrace = false;
+            actor.onMossShelf = true;
+            triggerSquash(actor, -0.42);
+          });
+        }
+      };
+      return;
+    }
+
+    if (freeHitPoint) {
+      const targetY = freeHitPoint.y;
+      if (targetY > 4.2 && !logicalModel.stage3Cleared) {
+        commandBuddyToZone(actor.id, 'GIANT_LEAF');
+        return;
+      }
+      if (targetY > 1.9 && targetY <= 4.2 && !logicalModel.stage2Cleared) {
+        commandBuddyToZone(actor.id, 'CLIFF_LEDGE');
+        return;
+      }
+      if (freeHitPoint.x > -0.6 && actor.root.position.x < -1.6 && !logicalModel.stage1Cleared) {
+        commandBuddyToZone(actor.id, 'ARCH_GAP');
+        return;
+      }
+
+      actor.atCliffBase = false;
+      const pts = [];
+      if (targetY > 4.2 && logicalModel.stage3Cleared && !actor.onSummit) {
+        if (!actor.onUpperTerrace) {
+          pts.push(...buildWaypointsToUpperTerrace(actor));
+        }
+        pts.push(new THREE.Vector3(0.55, 3.22, -4.95));
+        pts.push(new THREE.Vector3(-0.65, 3.92, -5.25));
+        pts.push(new THREE.Vector3(-1.85, 4.62, -4.85));
+        pts.push(new THREE.Vector3(-2.65, 5.22, -4.15));
+        actor.onSummit = true;
+        actor.onUpperTerrace = false;
+      } else if (targetY > 1.9 && targetY <= 4.2 && logicalModel.stage2Cleared && !actor.onUpperTerrace) {
+        if (actor.onSummit) {
+          pts.push(...buildWaypointsToCourtyard(actor).slice(0, 5));
+        } else {
+          pts.push(...buildWaypointsToUpperTerrace(actor));
+        }
+        actor.onUpperTerrace = true;
+        actor.onSummit = false;
+      } else if (targetY < 1.2 && (actor.onUpperTerrace || actor.onSummit || actor.onMossShelf)) {
+        pts.push(...buildWaypointsToCourtyard(actor));
+      } else if (freeHitPoint.x > -0.4 && actor.root.position.x < -1.6 && logicalModel.stage1Cleared) {
+        pts.push(new THREE.Vector3(-2.55, 0.40, 4.95));
+        pts.push(new THREE.Vector3(-1.25, 0.40, 5.15));
+        pts.push(new THREE.Vector3(0.05, 0.40, 4.75));
+        pts.push(new THREE.Vector3(1.15, 0.40, 3.85));
+      } else if (freeHitPoint.x < -2.0 && actor.root.position.x > -0.8 && logicalModel.stage1Cleared) {
+        pts.push(new THREE.Vector3(1.15, 0.40, 3.85));
+        pts.push(new THREE.Vector3(0.05, 0.40, 4.75));
+        pts.push(new THREE.Vector3(-1.25, 0.40, 5.15));
+        pts.push(new THREE.Vector3(-2.55, 0.40, 4.95));
+      }
+
+      if (targetY < 1.0 && Math.hypot(freeHitPoint.x - CLIFF_PAD_POS.x, freeHitPoint.z - CLIFF_PAD_POS.z) < 1.45) {
+        commandBuddyToZone(actor.id, 'CLIFF_BASE');
+        return;
+      }
+
+      pts.push(new THREE.Vector3(freeHitPoint.x, targetY, freeHitPoint.z));
+      actor.pathQueue = pts;
+      actor.pendingAction = () => {
+        actor.groundY = targetY;
+      };
+    }
+  }
+
+  /* =========================================================================
+   * TAP & DRAG ONLY INPUT SYSTEM
+   * ========================================================================= */
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  const activePointers = new Map();
+
+  const gesture = {
+    mode: 'NONE',
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    currX: 0,
+    currY: 0,
+    movedDist: 0,
+    downTime: 0,
+    sourceBuddyId: null,
+    targetBuddyId: null,
+    transferredAmount: 0,
+    dragWorldPoint: new THREE.Vector3(),
+    pinchStartDist: 0,
+    pinchStartCamDist: 19.2
+  };
+
+  function updateNDC(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  function findBuddyNearScreenOrRay(clientX, clientY, excludeId) {
+    updateNDC(clientX, clientY);
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(buddyHitMeshes, false);
+    for (let i = 0; i < hits.length; i++) {
+      const bid = hits[i].object.userData.buddyId;
+      if (bid !== excludeId) return bid;
+    }
+    const rect = canvas.getBoundingClientRect();
+    let bestId = null;
+    let bestPx = 74;
+    for (let i = 0; i < buddyEntities.length; i++) {
+      if (i === excludeId) continue;
+      const b = buddyEntities[i];
+      const p = b.root.position.clone();
+      p.y += b.displayRadius * 0.9;
+      p.project(camera);
+      if (p.z > 1) continue;
+      const sx = (p.x * 0.5 + 0.5) * rect.width + rect.left;
+      const sy = (-p.y * 0.5 + 0.5) * rect.height + rect.top;
+      const d = Math.hypot(clientX - sx, clientY - sy);
+      if (d < bestPx) {
+        bestPx = d;
+        bestId = i;
+      }
+    }
+    return bestId;
+  }
+
+  function projectFingerTo3DPlane(clientX, clientY, refY, outVec) {
+    updateNDC(clientX, clientY);
+    raycaster.setFromCamera(ndc, camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -refY);
+    if (!raycaster.ray.intersectPlane(plane, outVec)) {
+      outVec.set(0, refY, 0);
+    }
+    return outVec;
+  }
+
+  function transferAirBetween(srcId, dstId, rawAmount) {
+    const src = buddyEntities[srcId];
+    const dst = buddyEntities[dstId];
+    if (!src || !dst || srcId === dstId) return 0;
+    const avail = Math.max(0, src.air - QUANTIFIED_SPEC.minAirPerBuddy);
+    const room = Math.max(0, QUANTIFIED_SPEC.maxAirPerBuddy - dst.air);
+    const delta = Math.min(rawAmount, avail, room);
+    if (delta <= 0.0001) return 0;
+
+    src.air = Number((src.air - delta).toFixed(4));
+    dst.air = Number((dst.air + delta).toFixed(4));
+    hasTransferredAirEver = true;
+    audio.playAirBubble(dst.air);
+
+    if (logicalModel.giantLeaf.status === 'OVERLOADED_DROOP' && src.air <= QUANTIFIED_SPEC.leafMaxLaunchAirThreshold) {
+      logicalModel.giantLeaf.status = 'IDLE';
+      logicalModel.giantLeaf.launchLocked = false;
+      leafSpringAnim.targetBend = 0;
+    }
+    syncModelToWorldVisuals();
+    return delta;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    audio.unlock();
+    canvas.setPointerCapture(e.pointerId);
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      gesture.mode = 'PINCH_ZOOM';
+      gesture.pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      gesture.pinchStartCamDist = cameraCtrl.targetDistance;
+      return;
+    }
+
+    const hitBuddyId = findBuddyNearScreenOrRay(e.clientX, e.clientY, -1);
+    gesture.pointerId = e.pointerId;
+    gesture.startX = e.clientX;
+    gesture.startY = e.clientY;
+    gesture.currX = e.clientX;
+    gesture.currY = e.clientY;
+    gesture.movedDist = 0;
+    gesture.downTime = performance.now();
+    gesture.transferredAmount = 0;
+    gesture.targetBuddyId = null;
+
+    if (hitBuddyId !== null) {
+      gesture.mode = 'BUDDY_DRAG';
+      gesture.sourceBuddyId = hitBuddyId;
+      selectedBuddyId = hitBuddyId;
+      const b = buddyEntities[hitBuddyId];
+      triggerSquash(b, -0.18);
+      audio.playSelect(b.air);
+      projectFingerTo3DPlane(e.clientX, e.clientY, b.root.position.y + b.displayRadius, gesture.dragWorldPoint);
+    } else {
+      gesture.mode = 'CAMERA_ORBIT';
+      gesture.sourceBuddyId = null;
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (gesture.mode === 'PINCH_ZOOM' && activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (gesture.pinchStartDist > 10) {
+        const ratio = gesture.pinchStartDist / Math.max(20, dist);
+        cameraCtrl.targetDistance = Math.min(26.5, Math.max(11.0, gesture.pinchStartCamDist * ratio));
+      }
+      return;
+    }
+
+    if (e.pointerId !== gesture.pointerId) return;
+    const dx = e.clientX - gesture.currX;
+    const dy = e.clientY - gesture.currY;
+    gesture.currX = e.clientX;
+    gesture.currY = e.clientY;
+    gesture.movedDist = Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY);
+
+    if (gesture.mode === 'CAMERA_ORBIT' && gesture.movedDist > 8) {
+      cameraCtrl.targetTheta -= dx * 0.0072;
+      cameraCtrl.targetPhi = Math.min(1.22, Math.max(0.38, cameraCtrl.targetPhi - dy * 0.0052));
+    } else if (gesture.mode === 'BUDDY_DRAG' && gesture.sourceBuddyId !== null) {
+      const src = buddyEntities[gesture.sourceBuddyId];
+      projectFingerTo3DPlane(e.clientX, e.clientY, src.root.position.y + src.displayRadius, gesture.dragWorldPoint);
+      if (gesture.movedDist > 14) {
+        const hoveredTarget = findBuddyNearScreenOrRay(e.clientX, e.clientY, gesture.sourceBuddyId);
+        gesture.targetBuddyId = hoveredTarget;
+        if (hoveredTarget !== null) {
+          const moveBoost = Math.hypot(dx, dy) * 0.012;
+          if (moveBoost > 0) {
+            const sent = transferAirBetween(gesture.sourceBuddyId, hoveredTarget, moveBoost);
+            gesture.transferredAmount += sent;
+          }
+        }
+      }
+    }
+  });
+
+  function resolveTerrainOrObstacleTap(clientX, clientY) {
+    updateNDC(clientX, clientY);
+    raycaster.setFromCamera(ndc, camera);
+
+    const obstacleMeshes = obstacleHitTargets.map((o) => o.mesh);
+    const obsHits = raycaster.intersectObjects(obstacleMeshes, false);
+    if (obsHits.length > 0) {
+      const hitMesh = obsHits[0].object;
+      const found = obstacleHitTargets.find((o) => o.mesh === hitMesh);
+      if (found) {
+        showTapRipple(obsHits[0].point);
+        commandBuddyToZone(selectedBuddyId, found.zoneId, obsHits[0].point);
+        return true;
+      }
+    }
+
+    const walkHits = raycaster.intersectObjects(walkableMeshes, false);
+    if (walkHits.length > 0) {
+      const hit = walkHits[0];
+      const topY = typeof hit.object.userData.topY === 'number' ? hit.object.userData.topY : hit.point.y;
+      const pt = new THREE.Vector3(hit.point.x, topY, hit.point.z);
+      showTapRipple(pt);
+      commandBuddyToZone(selectedBuddyId, 'FREE_TERRAIN', pt);
+      return true;
+    }
+    return false;
+  }
+
+  function showTapRipple(pt) {
+    tapRipple.position.set(pt.x, pt.y + 0.06, pt.z);
+    tapRipple.scale.set(0.3, 0.3, 0.3);
+    tapRipple.material.opacity = 0.85;
+    tapRipple.visible = true;
+    tapRippleTimer = 0.45;
+  }
+
+  function finishPointerGesture(e) {
+    activePointers.delete(e.pointerId);
+    if (e.pointerId !== gesture.pointerId) {
+      if (activePointers.size === 0) gesture.mode = 'NONE';
+      return;
+    }
+
+    if (gesture.mode === 'BUDDY_DRAG' && gesture.sourceBuddyId !== null) {
+      if (gesture.targetBuddyId !== null) {
+        if (gesture.transferredAmount < 1.45) {
+          const extra = transferAirBetween(
+            gesture.sourceBuddyId,
+            gesture.targetBuddyId,
+            1.5 - gesture.transferredAmount
+          );
+          gesture.transferredAmount += extra;
+        }
+        if (gesture.transferredAmount > 0.01) {
+          logicalModel.airTransferCount += 1;
+          triggerSquash(buddyEntities[gesture.targetBuddyId], 0.26);
+          triggerSquash(buddyEntities[gesture.sourceBuddyId], -0.22);
+          syncModelToWorldVisuals();
+        }
+      } else if (gesture.movedDist > 26 && gesture.transferredAmount === 0) {
+        selectedBuddyId = gesture.sourceBuddyId;
+        resolveTerrainOrObstacleTap(e.clientX, e.clientY);
+      } else if (gesture.movedDist <= 16) {
+        selectedBuddyId = gesture.sourceBuddyId;
+        const b = buddyEntities[selectedBuddyId];
+        cameraCtrl.desiredLookAt.lerp(new THREE.Vector3(b.root.position.x * 0.5, b.root.position.y * 0.5 + 1.5, b.root.position.z * 0.5), 0.38);
+      }
+    } else if (gesture.mode === 'CAMERA_ORBIT' && gesture.movedDist <= 14) {
+      resolveTerrainOrObstacleTap(e.clientX, e.clientY);
+    }
+
+    gesture.mode = 'NONE';
+    gesture.pointerId = null;
+    gesture.sourceBuddyId = null;
+    gesture.targetBuddyId = null;
+  }
+
+  canvas.addEventListener('pointerup', finishPointerGesture);
+  canvas.addEventListener('pointercancel', finishPointerGesture);
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    cameraCtrl.targetDistance = Math.min(26.5, Math.max(11.0, cameraCtrl.targetDistance + e.deltaY * 0.012));
+  }, { passive: false });
+
+  /* =========================================================================
+   * TOP-RIGHT PURE ICON CONTROLS
+   * ========================================================================= */
+  document.getElementById('btn-camera').addEventListener('click', () => {
+    audio.unlock();
+    resetCameraOverview();
+  });
+
+  document.getElementById('btn-sound').addEventListener('click', () => {
+    const isMuted = audio.toggleMute();
+    document.getElementById('svg-sound-on').style.display = isMuted ? 'none' : 'block';
+    document.getElementById('svg-sound-off').style.display = isMuted ? 'block' : 'none';
+  });
+
+  function resetWholeGame() {
+    audio.unlock();
+    logicalModel = createFreshLogicalModel();
+    selectedBuddyId = 0;
+    hasTransferredAirEver = false;
+    leafSpringAnim = { currentBend: 0, targetBend: 0, velBend: 0 };
+
+    buddyConfigs.forEach((cfg, idx) => {
+      const b = buddyEntities[idx];
+      b.air = QUANTIFIED_SPEC.initialAirPerBuddy;
+      b.displayRadius = airToRadius(b.air);
+      b.root.position.copy(cfg.startPos);
+      b.groundY = cfg.startPos.y;
+      b.pathQueue = [];
+      b.pendingAction = null;
+      b.arcFlight = null;
+      b.atCliffBase = false;
+      b.onUpperTerrace = false;
+      b.onMossShelf = false;
+      b.onSummit = false;
+      b.dizzyTimer = 0;
+      b.dizzyGroup.visible = false;
+      b.squashAmt = 0;
+    });
+
+    platformObjs.forEach((po) => {
+      po.active = false;
+      po.progress = 0;
+      po.group.position.y = po.hiddenY;
+      po.group.scale.set(0.01, 0.01, 0.01);
+    });
+
+    windFlowers.forEach((wf) => {
+      wf.bloomed = false;
+      wf.bloomScale = 0;
+      wf.group.visible = false;
+      wf.group.scale.set(0.001, 0.001, 0.001);
+    });
+
+    airMemoryPearls.forEach((pr) => {
+      pr.active = false;
+      pr.scale = 0;
+      pr.mesh.visible = false;
+    });
+
+    syncModelToWorldVisuals();
+    resetCameraOverview();
+  }
+
+  document.getElementById('btn-reset').addEventListener('click', resetWholeGame);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  /* =========================================================================
+   * REALTIME ANIMATION & PHYSICS UPDATE LOOP
+   * ========================================================================= */
+  let prevTime = performance.now();
+
+  function animateFrame(nowMs) {
+    requestAnimationFrame(animateFrame);
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - prevTime) / 1000));
+    prevTime = nowMs;
+    const elapsed = nowMs * 0.001;
+
+    if (gesture.mode === 'BUDDY_DRAG' && gesture.sourceBuddyId !== null && gesture.targetBuddyId !== null) {
+      const pumped = transferAirBetween(gesture.sourceBuddyId, gesture.targetBuddyId, 2.55 * dt);
+      gesture.transferredAmount += pumped;
+    }
+
+    for (let i = 0; i < waterPosAttr.count; i++) {
+      const wx = waterPosAttr.getX(i);
+      const wz = waterPosAttr.getZ(i);
+      waterPosAttr.setY(i, waterBaseY[i] + Math.sin(wx * 0.28 + elapsed * 1.6) * 0.06 + Math.cos(wz * 0.25 + elapsed * 1.3) * 0.06);
+    }
+    waterPosAttr.needsUpdate = true;
+
+    clouds.forEach((cl) => {
+      cl.angle += cl.speed * dt;
+      cl.group.position.x = Math.cos(cl.angle) * cl.radius;
+      cl.group.position.z = Math.sin(cl.angle) * cl.radius;
+      cl.group.position.y = cl.height + Math.sin(elapsed * 0.6 + cl.angle) * 0.18;
+      cl.group.lookAt(0, cl.height, 0);
+    });
+
+    switchVisuals.forEach((sv) => {
+      sv.cap.position.y += (sv.targetY - sv.cap.position.y) * Math.min(1, dt * 10);
+    });
+
+    platformObjs.forEach((po) => {
+      if (po.active && po.progress < 1) {
+        po.progress = Math.min(1, po.progress + dt * 1.8);
+        const ease = 1 - Math.pow(1 - po.progress, 3);
+        const bounce = Math.sin(po.progress * Math.PI) * 0.18;
+        po.group.position.y = po.hiddenY + (po.targetY - po.hiddenY) * ease + bounce;
+        const sc = Math.max(0.01, ease);
+        po.group.scale.set(sc, sc, sc);
+      }
+    });
+
+    windFlowers.forEach((wf) => {
+      if (wf.bloomed) {
+        wf.bloomScale += (1.0 - wf.bloomScale) * Math.min(1, dt * 6.5);
+        const s = wf.bloomScale;
+        wf.group.scale.set(s, s, s);
+        wf.group.rotation.z = Math.sin(elapsed * 2.1 + wf.phase) * 0.12;
+        wf.group.rotation.x = Math.cos(elapsed * 1.7 + wf.phase) * 0.08;
+      }
+    });
+
+    pearlTotemGroup.rotation.y = elapsed * 0.35;
+    airMemoryPearls.forEach((pr, idx) => {
+      if (pr.active) {
+        pr.scale += (1.0 - pr.scale) * Math.min(1, dt * 6);
+        pr.mesh.scale.setScalar(pr.scale);
+        pr.mesh.position.y = Math.sin(elapsed * 2.2 + idx * 0.7) * 0.25;
+      }
+    });
+
+    if (cushionGhostSphere.visible) {
+      const pulse = 1.0 + Math.sin(elapsed * 3.2) * 0.07;
+      cushionGhostSphere.scale.set(pulse * 1.08, pulse * 0.92, pulse * 1.08);
+    }
+
+    const springK = 42.0;
+    const damping = 7.2;
+    const force = (leafSpringAnim.targetBend - leafSpringAnim.currentBend) * springK;
+    leafSpringAnim.velBend = (leafSpringAnim.velBend + force * dt) * Math.exp(-damping * dt);
+    leafSpringAnim.currentBend += leafSpringAnim.velBend * dt;
+
+    const ambientSway = Math.sin(elapsed * 1.8) * 0.025;
+    const perJointBend = (leafSpringAnim.currentBend + ambientSway) / QUANTIFIED_SPEC.primaryLeafSegments;
+    for (let s = 0; s < leafJoints.length; s++) {
+      leafJoints[s].rotation.z = -perJointBend * (1 + s * 0.16);
+    }
+    companionLeaf1.rotation.z = 0.14 + Math.sin(elapsed * 2.0) * 0.06;
+    companionLeaf2.rotation.z = 0.14 + Math.cos(elapsed * 2.2) * 0.06;
+
+    buddyEntities.forEach((b, idx) => {
+      const targetR = airToRadius(b.air);
+      b.displayRadius += (targetR - b.displayRadius) * Math.min(1, dt * 11);
+
+      const sqForce = -b.squashAmt * 58.0;
+      b.squashVel = (b.squashVel + sqForce * dt) * Math.exp(-8.5 * dt);
+      b.squashAmt += b.squashVel * dt;
+
+      if (b.arcFlight) {
+        const af = b.arcFlight;
+        af.t = Math.min(1, af.t + dt / af.duration);
+        const u = 1 - af.t;
+        b.root.position.x = u * u * af.p0.x + 2 * u * af.t * af.p1.x + af.t * af.t * af.p2.x;
+        b.root.position.y = u * u * af.p0.y + 2 * u * af.t * af.p1.y + af.t * af.t * af.p2.y;
+        b.root.position.z = u * u * af.p0.z + 2 * u * af.t * af.p1.z + af.t * af.t * af.p2.z;
+        b.hopOffset = 0;
+
+        const dx = af.p2.x - af.p0.x;
+        const dz = af.p2.z - af.p0.z;
+        if (Math.hypot(dx, dz) > 0.05) {
+          b.targetYaw = Math.atan2(dx, dz);
+        }
+        if (af.t >= 1) {
+          const cb = af.onLand;
+          b.arcFlight = null;
+          if (cb) cb();
+        }
+      } else if (b.pathQueue.length > 0) {
+        const wp = b.pathQueue[0];
+        const dx = wp.x - b.root.position.x;
+        const dz = wp.z - b.root.position.z;
+        const distXZ = Math.hypot(dx, dz);
+        const moveSpeed = Math.max(2.1, 4.4 - b.air * 0.21);
+
+        if (distXZ <= moveSpeed * dt + 0.05) {
+          b.root.position.copy(wp);
+          b.groundY = wp.y;
+          b.pathQueue.shift();
+          b.hopOffset = 0;
+          if (b.pathQueue.length === 0 && b.pendingAction) {
+            const act = b.pendingAction;
+            b.pendingAction = null;
+            act();
+          }
+        } else {
+          const step = moveSpeed * dt;
+          b.root.position.x += (dx / distXZ) * step;
+          b.root.position.z += (dz / distXZ) * step;
+          b.root.position.y += (wp.y - b.root.position.y) * Math.min(1, dt * 10);
+          b.targetYaw = Math.atan2(dx, dz);
+          const hopFreq = Math.max(7.5, 13.5 - b.air * 0.55);
+          b.hopOffset = Math.abs(Math.sin(elapsed * hopFreq + idx)) * (0.18 + b.displayRadius * 0.12);
+        }
+      } else {
+        const breathe = Math.sin(elapsed * 2.4 + idx * 2.1) * 0.025;
+        b.squashAmt += breathe * dt * 4;
+        if (b.onSummit && logicalModel.stage3Cleared) {
+          b.hopOffset = Math.abs(Math.sin(elapsed * 4.2 + idx * 1.4)) * 0.26;
+        } else {
+          b.hopOffset *= Math.exp(-10 * dt);
+        }
+      }
+
+      let diffYaw = b.targetYaw - b.facingYaw;
+      while (diffYaw > Math.PI) diffYaw -= Math.PI * 2;
+      while (diffYaw < -Math.PI) diffYaw += Math.PI * 2;
+      b.facingYaw += diffYaw * Math.min(1, dt * 10);
+
+      const isBigCushion = b.atCliffBase && b.air >= QUANTIFIED_SPEC.cliffSupportMinAirThreshold;
+      b.cushionHalo.visible = isBigCushion;
+      if (isBigCushion) {
+        b.cushionHalo.rotation.z = elapsed * 1.4;
+      }
+
+      const cushionWide = isBigCushion ? 1.14 : 1.0;
+      const cushionFlat = isBigCushion ? 0.86 : 1.0;
+      const sy = Math.max(0.52, (1 + b.squashAmt) * cushionFlat);
+      const sxz = Math.max(0.55, (1 - b.squashAmt * 0.52) * cushionWide);
+
+      b.visualPivot.scale.set(b.displayRadius * sxz, b.displayRadius * sy, b.displayRadius * sxz);
+      b.visualPivot.position.y = b.displayRadius * sy + b.hopOffset;
+      b.visualPivot.rotation.y = b.facingYaw;
+
+      if (b.air <= QUANTIFIED_SPEC.archMaxAirThreshold) {
+        b.smileArc.scale.set(0.62, 0.75, 1);
+      } else if (b.air >= QUANTIFIED_SPEC.cliffSupportMinAirThreshold) {
+        b.smileArc.scale.set(1.35, 1.25, 1);
+      } else {
+        b.smileArc.scale.set(1.0, 1.0, 1);
+      }
+
+      const flap = Math.sin(elapsed * 6.5 + idx) * (b.hopOffset > 0.03 ? 0.35 : 0.08);
+      b.leftArm.rotation.z = 0.35 + flap;
+      b.rightArm.rotation.z = -0.35 - flap;
+
+      const hitScale = Math.max(1.15, b.displayRadius * 1.48) / 1.38;
+      b.hitSphere.scale.setScalar(hitScale);
+      b.hitSphere.position.y = b.displayRadius;
+
+      if (b.dizzyTimer > 0) {
+        b.dizzyTimer -= dt;
+        b.dizzyGroup.position.y = b.displayRadius * 2.15 + 0.25;
+        b.dizzyGroup.rotation.y = elapsed * 4.5;
+        if (b.dizzyTimer <= 0) {
+          b.dizzyGroup.visible = false;
+        }
+      }
+    });
+
+    const selBuddy = buddyEntities[selectedBuddyId];
+    if (selBuddy) {
+      selectionRing.position.set(selBuddy.root.position.x, selBuddy.root.position.y + 0.05, selBuddy.root.position.z);
+      const rScale = selBuddy.displayRadius * 1.18 + Math.sin(elapsed * 4.0) * 0.05;
+      selectionRing.scale.set(rScale, rScale, 1);
+
+      selectionCrystal.position.set(
+        selBuddy.root.position.x,
+        selBuddy.root.position.y + selBuddy.displayRadius * 2.25 + 0.32 + Math.sin(elapsed * 4.2) * 0.10,
+        selBuddy.root.position.z
+      );
+      selectionCrystal.rotation.y = elapsed * 2.4;
+    }
+
+    if (gesture.mode === 'BUDDY_DRAG' && gesture.sourceBuddyId !== null && gesture.movedDist > 14) {
+      const srcB = buddyEntities[gesture.sourceBuddyId];
+      const pStart = srcB.root.position.clone();
+      pStart.y += srcB.displayRadius;
+
+      const pEnd = new THREE.Vector3();
+      if (gesture.targetBuddyId !== null) {
+        const dstB = buddyEntities[gesture.targetBuddyId];
+        pEnd.copy(dstB.root.position);
+        pEnd.y += dstB.displayRadius;
+      } else {
+        pEnd.copy(gesture.dragWorldPoint);
+      }
+      const pMid = pStart.clone().lerp(pEnd, 0.5);
+      pMid.y += 1.15;
+
+      bubbleStreamPool.forEach((bs, idx) => {
+        bs.t = (bs.t + dt * 1.65) % 1.0;
+        const t = bs.t;
+        const u = 1 - t;
+        bs.mesh.visible = true;
+        bs.mesh.position.set(
+          u * u * pStart.x + 2 * u * t * pMid.x + t * t * pEnd.x,
+          u * u * pStart.y + 2 * u * t * pMid.y + t * t * pEnd.y,
+          u * u * pStart.z + 2 * u * t * pMid.z + t * t * pEnd.z
+        );
+        const pulse = Math.sin(t * Math.PI) * (gesture.targetBuddyId !== null ? 1.25 : 0.85) + 0.25;
+        bs.mesh.scale.setScalar(pulse * (0.8 + (idx % 3) * 0.2));
+      });
+    } else {
+      bubbleStreamPool.forEach((bs) => { bs.mesh.visible = false; });
+    }
+
+    if (!hasTransferredAirEver && gesture.mode === 'NONE') {
+      tutorialOrb.visible = true;
+      const gt = (elapsed * 0.65) % 1.0;
+      const u = 1 - gt;
+      const p0 = buddyEntities[0].root.position;
+      const p2 = buddyEntities[1].root.position;
+      tutorialOrb.position.set(
+        u * u * p0.x + 2 * u * gt * ((p0.x + p2.x) * 0.5) + gt * gt * p2.x,
+        0.95 + Math.sin(gt * Math.PI) * 0.95,
+        u * u * p0.z + 2 * u * gt * ((p0.z + p2.z) * 0.5) + gt * gt * p2.z
+      );
+      tutorialOrb.scale.setScalar(0.65 + Math.sin(gt * Math.PI) * 0.55);
+    } else {
+      tutorialOrb.visible = false;
+    }
+
+    if (tapRippleTimer > 0) {
+      tapRippleTimer -= dt;
+      const prog = 1 - Math.max(0, tapRippleTimer / 0.45);
+      const sc = 0.35 + prog * 1.35;
+      tapRipple.scale.set(sc, sc, 1);
+      tapRipple.material.opacity = (1 - prog) * 0.8;
+      if (tapRippleTimer <= 0) tapRipple.visible = false;
+    }
+
+    burstParticles.forEach((bp) => {
+      if (bp.life > 0) {
+        bp.life -= dt;
+        bp.vel.y -= 7.8 * dt;
+        bp.mesh.position.addScaledVector(bp.vel, dt);
+        bp.mesh.scale.setScalar(Math.max(0.01, bp.life));
+        if (bp.life <= 0) bp.mesh.visible = false;
+      }
+    });
+
+    cameraCtrl.theta += (cameraCtrl.targetTheta - cameraCtrl.theta) * Math.min(1, dt * 7.5);
+    cameraCtrl.phi += (cameraCtrl.targetPhi - cameraCtrl.phi) * Math.min(1, dt * 7.5);
+    cameraCtrl.distance += (cameraCtrl.targetDistance - cameraCtrl.distance) * Math.min(1, dt * 7.5);
+    cameraCtrl.lookAtPos.lerp(cameraCtrl.desiredLookAt, Math.min(1, dt * 5.0));
+
+    const sinPhi = Math.sin(cameraCtrl.phi);
+    camera.position.set(
+      cameraCtrl.lookAtPos.x + cameraCtrl.distance * sinPhi * Math.sin(cameraCtrl.theta),
+      cameraCtrl.lookAtPos.y + cameraCtrl.distance * Math.cos(cameraCtrl.phi),
+      cameraCtrl.lookAtPos.z + cameraCtrl.distance * sinPhi * Math.cos(cameraCtrl.theta)
+    );
+    camera.lookAt(cameraCtrl.lookAtPos);
+
+    renderer.render(scene, camera);
+  }
+
+  /* =========================================================================
+   * COMPLETION CONDITION 4 VERIFICATION ASSERTION FUNCTION
+   * ========================================================================= */
+  function verifyInteractiveCompletionConditions() {
+    function makeStage2ReadyClone() {
+      const m = createFreshLogicalModel();
+      evaluateInteractionTransition(m, { zone: 'ARCH_GAP', actorId: 0, draggedAirDelta: -2.4 });
+      m.buddies[1].atCliffBase = true;
+      evaluateInteractionTransition(m, { zone: 'CLIFF_LEDGE', actorId: 0 });
+      m.buddies[0].air = 4.0;
+      m.buddies[1].air = 4.0;
+      m.buddies[2].air = 4.0;
+      return m;
+    }
+
+    const modelLow = makeStage2ReadyClone();
+    const resLow = evaluateInteractionTransition(modelLow, {
+      zone: 'GIANT_LEAF',
+      actorId: 0,
+      draggedAirDelta: -2.2
+    });
+
+    const modelMid = makeStage2ReadyClone();
+    const resMid = evaluateInteractionTransition(modelMid, {
+      zone: 'GIANT_LEAF',
+      actorId: 0,
+      draggedAirDelta: +3.2
+    });
+
+    const modelHigh = makeStage2ReadyClone();
+    const resHigh = evaluateInteractionTransition(modelHigh, {
+      zone: 'GIANT_LEAF',
+      actorId: 0,
+      draggedAirDelta: +5.6
+    });
+
+    const assertionsPassed =
+      resLow.outcomeId === 'STATE_LEAF_UNDERSHOOT' &&
+      resLow.goalAchieved === false &&
+      resLow.visiblePlatforms === 8 &&
+      resMid.outcomeId === 'STATE_SUMMIT_LAUNCH_SUCCESS' &&
+      resMid.goalAchieved === true &&
+      resMid.visiblePlatforms === 12 &&
+      resMid.visibleFlowers === 24 &&
+      resHigh.outcomeId === 'STATE_LEAF_OVERLOAD_SLIP' &&
+      resHigh.goalAchieved === false &&
+      modelHigh.giantLeaf.launchLocked === true &&
+      modelHigh.buddies[0].logicalStatus === 'SLIPPED_ON_MOSS_SHELF';
+
+    console.assert(assertionsPassed, 'Interactive completion condition assertions failed');
+
+    const report = [
+      {
+        caseId: 1,
+        concreteInput: { zone: 'GIANT_LEAF', draggedAirDelta: -2.2, evaluatedActorAir: resLow.actorAir },
+        firingCondition: 'zone === "GIANT_LEAF" && stage2Cleared && actor.air < 5.5',
+        terminalStateId: resLow.outcomeId,
+        structuralChanges: {
+          displayComposition: '葉しなり角0.153rad(小)、頂上螺旋足場4基・頂上風花10輪は未出現(累積足場8基・風花14輪のまま)',
+          logicalPhysicalStatus: 'giantLeaf.status="UNDERSHOOT_IDLE", actor.logicalStatus="TERRACE_SHORT_HOP", stage3Cleared=false(自動補正なし)',
+          nextExecutableOperations: resLow.nextExecutableOps
+        }
+      },
+      {
+        caseId: 2,
+        concreteInput: { zone: 'GIANT_LEAF', draggedAirDelta: +3.2, evaluatedActorAir: resMid.actorAir },
+        firingCondition: 'zone === "GIANT_LEAF" && stage2Cleared && actor.air >= 5.5 && actor.air <= 9.0',
+        terminalStateId: resMid.outcomeId,
+        structuralChanges: {
+          displayComposition: '葉しなり角0.612radから大反発、頂上スイッチ3押下変形、螺旋足場3Dメッシュ4基(累積12基)隆起＋頂上風花10輪(累積24輪)開花',
+          logicalPhysicalStatus: 'giantLeaf.status="SNAP_LAUNCHED", actor.logicalStatus="ON_SUMMIT", stage3Cleared=true(最終目標成立)',
+          nextExecutableOperations: resMid.nextExecutableOps
+        }
+      },
+      {
+        caseId: 3,
+        concreteInput: { zone: 'GIANT_LEAF', draggedAirDelta: +5.6, evaluatedActorAir: resHigh.actorAir },
+        firingCondition: 'zone === "GIANT_LEAF" && stage2Cleared && actor.air > 9.0',
+        terminalStateId: resHigh.outcomeId,
+        structuralChanges: {
+          displayComposition: '葉が1.152radまで地面方向へ折れ曲がり琥珀色化、キャラが中段苔棚(y=1.55)へ滑落し頭上に3D回転星リング出現、頂上足場未出現',
+          logicalPhysicalStatus: 'giantLeaf.status="OVERLOADED_DROOP", giantLeaf.launchLocked=true, actor.logicalStatus="SLIPPED_ON_MOSS_SHELF"(過負荷破綻・自動補正なし)',
+          nextExecutableOperations: resHigh.nextExecutableOps
+        }
+      }
+    ];
+
+    window.__COMPLETION_VERIFICATION__ = {
+      passed: assertionsPassed,
+      quantifiedSpec: QUANTIFIED_SPEC,
+      cases: report
+    };
+    return window.__COMPLETION_VERIFICATION__;
+  }
+
+  window.onload = function () {
+    verifyInteractiveCompletionConditions();
+    syncModelToWorldVisuals();
+    resetCameraOverview();
+    prevTime = performance.now();
+    requestAnimationFrame(animateFrame);
+  };
+
+  /* =========================================================================
+   * 【完了条件4 明記：具体的入力値・発火条件式・到達状態ID・発生する構造変化の3件対応関係】
+   *
+   * 1. [低域入力値 / 空振り不成立]
+   *    - 具体的入力値: zone = "GIANT_LEAF", draggedAirDelta = -2.2 (評価される空気量 actor.air = 1.8)
+   *    - 発火条件式: zone === "GIANT_LEAF" && stage2Cleared === true && actor.air < 5.5
+   *    - 到達状態ID: "STATE_LEAF_UNDERSHOOT" (目標不成立・自動補正なし)
+   *    - 発生する構造変化:
+   *        ・表示要素の構成: 葉のしなりが0.153radに留まり、頂上螺旋足場4基・頂上風花10輪は非表示のまま維持。
+   *        ・物理/論理ステータス: giantLeaf.status = "UNDERSHOOT_IDLE", actor.logicalStatus = "TERRACE_SHORT_HOP", stage3Cleared = false。
+   *        ・次に実行可能な操作: 頂上移動はロック維持。テラス上の仲間からドラッグで空気を追加注入する操作が必要。
+   *
+   * 2. [中央適正域入力値 / 目標成立]
+   *    - 具体的入力値: zone = "GIANT_LEAF", draggedAirDelta = +3.2 (評価される空気量 actor.air = 7.2)
+   *    - 発火条件式: zone === "GIANT_LEAF" && stage2Cleared === true && actor.air >= 5.5 && actor.air <= 9.0
+   *    - 到達状態ID: "STATE_SUMMIT_LAUNCH_SUCCESS" (目標成立)
+   *    - 発生する構造変化:
+   *        ・表示要素の構成: 葉が0.612radしなってスナップ反発し、頂上スイッチ押下・螺旋足場4基(計12基)隆起・頂上風花10輪(計24輪)開花。
+   *        ・物理/論理ステータス: giantLeaf.status = "SNAP_LAUNCHED", actor.logicalStatus = "ON_SUMMIT", stage3Cleared = true。
+   *        ・次に実行可能な操作: 全3体の仲間の頂上聖域への合流登頂および頂上祝祭ジャンプ操作が新規解放。
+   *
+   * 3. [最大域入力値 / 過負荷破綻不成立]
+   *    - 具体的入力値: zone = "GIANT_LEAF", draggedAirDelta = +5.6 (評価される空気量 actor.air = 9.6)
+   *    - 発火条件式: zone === "GIANT_LEAF" && stage2Cleared === true && actor.air > 9.0
+   *    - 到達状態ID: "STATE_LEAF_OVERLOAD_SLIP" (目標不成立・過負荷破綻・自動補正なし)
+   *    - 発生する構造変化:
+   *        ・表示要素の構成: 5関節の巨大葉が1.152radまで折れ曲がり琥珀色に変化、キャラは下の苔棚(y=1.55)へ滑り落ち頭上に3D星リングが出現。
+   *        ・物理/論理ステータス: giantLeaf.status = "OVERLOADED_DROOP", giantLeaf.launchLocked = true, actor.logicalStatus = "SLIPPED_ON_MOSS_SHELF"。
+   *        ・次に実行可能な操作: 葉っぱの発射がロックされ、他キャラへ空気をドラッグ放出して減圧(air<=9.0)しテラスへ戻す操作が必須となる。
+   * ========================================================================= */
+})();
+</script>
+</body>
+</html>
